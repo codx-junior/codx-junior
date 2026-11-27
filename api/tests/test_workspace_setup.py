@@ -121,3 +121,15 @@ def test_project_sandbox_is_an_optional_coworking_flow():
     assert "openSandbox(project)" in new_project
     app = read(CLIENT / "src" / "App.vue")
     assert "$ui.sandboxProject" in app
+
+
+def test_installer_generates_a_secrets_vault_key():
+    installer = read(ROOT / "codx-junior-installer" / "install.sh")
+    assert "generate_vault_key()" in installer
+    assert "ensure_vault_key()" in installer
+    assert "CODX_JUNIOR_VAULT_KEY" in installer
+    assert "ensure_vault_key \"${ENV_FILE}\"" in installer
+    assert "ensure_vault_key \"${envfile}\"" in installer
+    demo = read(ROOT / "codx-junior-installer" / "demo" / "up.sh")
+    assert "CODX_JUNIOR_VAULT_KEY" in demo
+    assert "openssl rand -base64 32" in demo

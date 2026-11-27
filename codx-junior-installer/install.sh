@@ -402,6 +402,10 @@ write_dind_instance_files() {
         log "Keeping existing ${envfile}"
     fi
 
+    # Existing installations created before the vault key existed get one on
+    # upgrade; a present key is never rotated.
+    ensure_vault_key "${envfile}"
+
     if [[ "${write_state}" == "1" ]]; then
         if [[ "${STATE_FILE}" != "${envfile}" ]]; then
             cp "${envfile}" "${STATE_FILE}"
@@ -1767,6 +1771,32 @@ drop_env_var() {
     chmod 600 "${file}" 2>/dev/null || true
 }
 
+# A Fernet key is 32 random bytes, URL-safe base64 encoded (44 chars ending in
+# "="). The secrets vault cannot open without it, so a fresh install must
+# generate one instead of leaving an empty/undefined value behind.
+generate_vault_key() {
+    local key=""
+    if command -v openssl >/dev/null 2>&1; then
+        key="$(openssl rand -base64 32 2>/dev/null | tr '+/' '-_' | tr -d '\n')"
+    fi
+    if [[ -z "${key}" ]]; then
+        key="$(head -c 32 /dev/urandom 2>/dev/null | base64 2>/dev/null | tr '+/' '-_' | tr -d '\n')"
+    fi
+    [[ -n "${key}" ]] || die "cannot generate the secrets vault key"
+    printf '%s' "${key}"
+}
+
+# Add the vault key to an existing env file without rotating a key that is
+# already there (rotating would make every stored secret unreadable).
+ensure_vault_key() {
+    local file="$1" current=""
+    current="$(sed -n 's/^CODX_JUNIOR_VAULT_KEY=//p' "${file}" 2>/dev/null | head -n1)"
+    if [[ -z "${current}" ]]; then
+        set_env_var CODX_JUNIOR_VAULT_KEY "$(generate_vault_key)" "${file}"
+        log "Generated the secrets vault key in ${file}"
+    fi
+}
+
 # Save the resolved selections before any slow work (Docker install, image build,
 # pull). A failed/aborted install therefore still offers the same answers next
 # time. This is deliberately separate from the instance settings file.
@@ -1889,6 +1919,7 @@ write_settings() {
         set_env_var CODX_JUNIOR_ADMIN_PASSWORD "${ADMIN_PASSWORD}" "${ENV_FILE}"
         [[ -n "${ADMIN_EMAIL}" ]] && set_env_var CODX_JUNIOR_ADMIN_EMAIL "${ADMIN_EMAIL}" "${ENV_FILE}"
     fi
+    ensure_vault_key "${ENV_FILE}"
     if ! chmod 600 "${ENV_FILE}" 2>/dev/null; then
         warn "could not restrict ${ENV_FILE} to the service user (the filesystem ignores chmod)"
     fi

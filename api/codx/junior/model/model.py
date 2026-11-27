@@ -307,6 +307,49 @@ class HumanWorkingHours(BaseModel):
     end: str = Field(default="18:00")
 
 
+class ApiToken(BaseModel):
+    """
+    An installation-wide personal access token (PAT) for the OpenAI API.
+
+    A PAT belongs to the INSTALLATION, never to a user: it keeps working when
+    the person who created it leaves, it is not part of any user login and it
+    is not revoked by a password change. What it authorises is a set of
+    profiles (``profiles``), because the profile is the routing unit of the
+    OpenAI-compatible endpoint: the client sends the profile name in the
+    ``model`` field of the request.
+
+    Attributes:
+        id: Stable identifier, used by the admin API to edit/revoke it.
+        name: Human label ("n8n workflow", "laptop CLI").
+        description: Free text note.
+        token_hash: SHA-256 hex digest of the secret. The secret itself is
+            returned ONCE, at creation, and is never persisted or logged.
+        prefix: Non-secret beginning of the secret, to recognise it in a list.
+        profiles: Profiles this token can reach. Each entry is a profile name,
+            ``<project>/<profile>`` or the profile's ``api_settings.model_name``.
+            Empty (or ``["*"]``) grants every profile that is already exposed
+            through the API (``api_settings.active``).
+        enabled: A disabled token authenticates nothing.
+        created_at: ISO-8601 UTC creation instant.
+        last_used_at: ISO-8601 UTC instant of the last authenticated request.
+        expires_at: Optional ISO-8601 UTC expiry.
+    """
+
+    id: str = Field(default="", description="Stable token id")
+    name: str = Field(default="", description="Human label of the token")
+    description: str = Field(default="", description="Free text note")
+    token_hash: str = Field(default="", description="SHA-256 digest of the secret")
+    prefix: str = Field(default="", description="Non-secret prefix of the secret")
+    profiles: List[str] = Field(
+        default_factory=list,
+        description="Profiles (models) this token is allowed to use",
+    )
+    enabled: bool = Field(default=True, description="Revoked tokens are disabled")
+    created_at: str = Field(default="", description="Creation instant (ISO-8601 UTC)")
+    last_used_at: Optional[str] = Field(default=None, description="Last use instant")
+    expires_at: Optional[str] = Field(default=None, description="Optional expiry")
+
+
 class GlobalSettings(BaseModel):
     log_ai: bool = Field(default=True)
     
@@ -407,6 +450,14 @@ class GlobalSettings(BaseModel):
     env: Optional[dict] = Field(default={})
 
     plugins: List[Plugin] = Field(default=[])
+
+    # Installation-wide personal access tokens (PATs) for the OpenAI-compatible
+    # API. They are NOT tied to a user (see ApiToken): a PAT authorises a set of
+    # profiles and the client selects one in the ``model`` field.
+    api_tokens: List[ApiToken] = Field(
+        default_factory=list,
+        description="Global PATs for the OpenAI-compatible API",
+    )
 
     chat_global_instructions: str = Field(default="")
     

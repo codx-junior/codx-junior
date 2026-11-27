@@ -588,11 +588,18 @@ class CODXJuniorSession:
 
     @profile_function
     async def api_chat_with_project(
-        self, profile_name: str, messages: list
+        self,
+        profile_name: str,
+        messages: list,
+        chat_name: str = "api-chat",
+        chat: Chat = None,
     ) -> Chat:
-        """Chat with the project via the API."""
+        """Chat with the project via the API, continuing *chat* when given."""
         return await self._chat_engine_actions.api_chat_with_project(
-            profile_name=profile_name, messages=messages
+            profile_name=profile_name,
+            messages=messages,
+            chat_name=chat_name,
+            chat=chat,
         )
 
     def find_chat(self, chat_id: str, owner_project_id: str):

@@ -162,7 +162,11 @@ class ChatEngineActions:
 
     @profile_function
     async def api_chat_with_project(
-        self, profile_name: str, messages: list
+        self,
+        profile_name: str,
+        messages: list,
+        chat_name: str = "api-chat",
+        chat: Chat = None,
     ) -> Chat:
         """
         Chat with the project via the API using a named profile.
@@ -170,17 +174,29 @@ class ChatEngineActions:
         Args:
             profile_name: Profile to apply.
             messages: List of dicts with 'role' and 'content'.
+            chat_name: Name used for a NEW persisted chat. The public API passes
+                a per-request name so concurrent third-party calls do not all
+                share one ``api-chat`` document.
+            chat: Existing chat to continue. When given, *messages* are appended
+                to it and no chat is created: that is how an OpenAI client
+                resumes a conversation from a previous request.
 
         Returns:
             Updated Chat object.
         """
-        chat = Chat(
-            name="api-chat",
-            profiles=[profile_name],
-            messages=[
+        if chat is None:
+            chat = Chat(
+                name=chat_name or "api-chat",
+                profiles=[profile_name],
+                messages=[
+                    Message(role=m["role"], content=m["content"]) for m in messages
+                ],
+            )
+        else:
+            chat.profiles = [profile_name]
+            chat.messages = list(chat.messages or []) + [
                 Message(role=m["role"], content=m["content"]) for m in messages
-            ],
-        )
+            ]
         await self.session.chat_with_project(chat=chat)
         return chat
 

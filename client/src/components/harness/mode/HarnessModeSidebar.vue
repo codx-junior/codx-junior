@@ -12,11 +12,12 @@
  *   • chat documents → the regular chats store (unread counts, previews)
  *   • project delete → `api.chats.delete` (the same call the chat UI uses)
  */
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import moment from 'moment'
 import { $storex } from '@/store'
 import { countUnreadMessages } from '@/utils/chatUnread'
+import { harnessTreeRows } from '@/utils/harnessTree'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
@@ -36,7 +37,7 @@ const emit = defineEmits([
   'diagnostics',
   'settings',
   'refresh',
-  'remove-session',
+  'archive-session',
   'exit'
 ])
 
@@ -84,6 +85,149 @@ const filteredSessions = computed(() => {
     session.model
   ].some(value => String(value || '').toLowerCase().includes(term)))
 })
+
+// ── Branch tree (project → branch → tasks) ──────────────────────────────────
+// A session is bound to a ticket branch and that value is saved in the chat
+// model (backend `branch`), so the left bar groups the tasks by it and several
+// tickets can run per branch. A ticket WITHOUT a recorded branch is never
+// guessed: it lands in the "Unknown" node of its project. A collapsed branch
+// renders only its header row.
+const branches = ref([])
+const currentBranch = ref('')
+const collapsedBranches = ref([])
+const menuBranch = ref('')
+const projectMenuOpen = ref(false)
+const branchBusy = ref('')
+
+function notify(text, type = 'error') {
+  $storex.ui?.addNotification?.({ text: String(text || ''), type })
+}
+
+function apiError(error) {
+  return error?.response?.data?.detail || error?.message || String(error)
+}
+
+function projectApi() {
+  return rootProject.value?.$api || $storex.api
+}
+
+/** Branches of the project and the one checked out (the merge target). */
+async function loadBranches() {
+  const api = projectApi()
+  if (!api?.repo?.branches) return
+  try {
+    const payload = await api.repo.branches()
+    const list = (payload?.branches || payload || [])
+      .filter(item => typeof item === 'string' || !item?.type || item.type === 'local')
+      .map(item => (typeof item === 'string' ? item : item?.name))
+      .filter(Boolean)
+    branches.value = [...new Set(list)]
+    currentBranch.value = String(payload?.active_branch || '').trim() || currentBranch.value
+  } catch (error) {
+    branches.value = []
+  }
+}
+
+onMounted(() => { loadBranches() })
+
+const treeRows = computed(() => harnessTreeRows(sortedSessions.value, {
+  currentBranch: currentBranch.value,
+  search: search.value,
+  collapsed: collapsedBranches.value
+}))
+
+// ── Branch node actions ─────────────────────────────────────────────────────
+
+function toggleBranch(branch) {
+  collapsedBranches.value = collapsedBranches.value.includes(branch)
+    ? collapsedBranches.value.filter(item => item !== branch)
+    : [...collapsedBranches.value, branch]
+}
+
+function toggleBranchMenu(branch) {
+  projectMenuOpen.value = false
+  menuBranch.value = menuBranch.value === branch ? '' : branch
+}
+
+function toggleProjectMenu() {
+  menuBranch.value = ''
+  projectMenuOpen.value = !projectMenuOpen.value
+}
+
+function closeMenus() {
+  menuBranch.value = ''
+  projectMenuOpen.value = false
+}
+
+/** View diff: the Git view, Review (compare) tab, branch vs the current one. */
+function viewBranchDiff(branch) {
+  closeMenus()
+  $storex.ui.openGitView({
+    tab: 'review',
+    compareBranch: String(branch || ''),
+    compareTo: currentBranch.value || ''
+  })
+}
+
+/** Merge a branch into the checked out one. No worktree to delete. */
+async function mergeBranch(branch, { close = false } = {}) {
+  closeMenus()
+  const source = String(branch || '').trim()
+  const target = String(currentBranch.value || '').trim()
+  if (!source || !target) return
+  if (source === target) {
+    notify(`'${source}' is already the current branch.`, 'warning')
+    return
+  }
+  branchBusy.value = source
+  try {
+    const result = await projectApi().repo.merge({
+      from_branch: source,
+      to_branch: target,
+      delete_branch: !!close,
+      delete_worktree: false
+    })
+    if (result?.conflicted) {
+      notify(`Merge of '${source}' has conflicts: resolve them in the Git view.`, 'warning')
+    }
+    await loadBranches()
+    await $storex.harness?.loadSessions?.({ limit: 50 })
+  } catch (error) {
+    notify(apiError(error))
+  } finally {
+    branchBusy.value = ''
+  }
+}
+
+/** Archive every task of a branch. */
+async function archiveBranch(branch) {
+  closeMenus()
+  const name = String(branch || '').trim()
+  if (!name) return
+  branchBusy.value = name
+  try {
+    await $storex.harness.archiveSessions({ branch: name })
+  } catch (error) {
+    notify(apiError(error))
+  } finally {
+    branchBusy.value = ''
+  }
+}
+
+/**
+ * Project node menu: archive the done tasks of THIS project, or every task.
+ *
+ * The archive is scoped to the project of the node (the harness API is the
+ * project API), so it never touches the chats of another project.
+ */
+async function archiveProject({ all = false } = {}) {
+  closeMenus()
+  try {
+    await $storex.harness.archiveSessions(all ? { allSessions: true } : { phase: 'done' })
+  } catch (error) {
+    notify(apiError(error))
+  }
+}
 
 function chatDocument(sessionId) {
   return $storex.chats?.chats?.[sessionId] || null
@@ -178,22 +322,22 @@ function cancelRemove() {
 }
 
 /**
- * Remove a chat (session) through the regular chats API: a harness session *is*
- * a chat, so the same call the chat UI uses deletes it. The list is reloaded so
- * the root stops showing it immediately.
+ * Archive a chat (session).
+ *
+ * A harness session *is* a task chat, so it is ARCHIVED, never deleted: the
+ * task is compressed out of the live tree and can be restored from the project
+ * archive. The store drops it from the list as soon as the API confirms.
  */
-async function removeSession(session) {
+async function archiveSession(session) {
   const id = session.session_id
-  const project = rootProject.value
   if (!id || deletingId.value) return
   deletingId.value = id
   confirmId.value = ''
   try {
-    await project?.$api?.chats?.delete({ id })
-    emit('remove-session', id)
-    await $storex.harness?.loadSessions?.({ limit: 50 })
+    await $storex.harness.archiveSessions({ sessionIds: [id] })
+    emit('archive-session', id)
   } catch (error) {
-    console.error('[harness sidebar] Failed to remove chat:', error)
+    notify(apiError(error))
   } finally {
     deletingId.value = ''
   }
@@ -307,24 +451,58 @@ function exitHarness() {
         </div>
       </div>
 
-      <!-- Root (the selected project) -->
-      <button
-        type="button"
-        class="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left bg-base-content/10 text-base-content"
-        :title="rootName"
-        @click="toggleRoot"
-      >
-        <img
-          v-if="!collapsed && projectIcon(rootProject)"
-          :src="projectIcon(rootProject)"
-          alt=""
-          class="w-4 h-4 rounded shrink-0 object-cover"
-        />
-        <i v-else class="fa-solid fa-folder-open text-[11px] shrink-0"></i>
-        <span v-if="!collapsed" class="text-xs truncate grow">{{ rootName }}</span>
-        <span v-if="!collapsed && sessions.length" class="text-[10px] text-base-content/40 tabular-nums">{{ sessions.length }}</span>
-        <span v-if="runningCount" class="badge badge-success badge-xs border-0 text-[9px]">{{ runningCount }}</span>
-      </button>
+      <!-- Project node: the project menu belongs to THIS node, not to the header -->
+      <div class="group/project">
+        <div class="flex items-center gap-1 rounded-md px-2 py-1.5 bg-base-content/10 text-base-content">
+          <button
+            type="button"
+            class="flex items-center gap-2 min-w-0 flex-1 text-left"
+            :title="rootName"
+            @click="toggleRoot"
+          >
+            <img
+              v-if="!collapsed && projectIcon(rootProject)"
+              :src="projectIcon(rootProject)"
+              alt=""
+              class="w-4 h-4 rounded shrink-0 object-cover"
+            />
+            <i v-else class="fa-solid fa-folder-open text-[11px] shrink-0"></i>
+            <span v-if="!collapsed" class="text-xs truncate grow">{{ rootName }}</span>
+            <span v-if="!collapsed && sessions.length" class="text-[10px] text-base-content/40 tabular-nums">{{ sessions.length }}</span>
+            <span v-if="runningCount" class="badge badge-success badge-xs border-0 text-[9px]">{{ runningCount }}</span>
+          </button>
+          <button
+            v-if="!collapsed"
+            type="button"
+            class="btn btn-ghost btn-xs btn-square opacity-0 group-hover/project:opacity-100 focus:opacity-100"
+            :title="`Project actions: ${rootName}`"
+            @click.stop="toggleProjectMenu"
+          >
+            <i class="fa-solid fa-ellipsis text-[10px] text-base-content/40"></i>
+          </button>
+        </div>
+
+        <!-- Project node menu: archives the chats of THIS project only -->
+        <div
+          v-if="!collapsed && projectMenuOpen"
+          class="mx-1.5 mb-1 rounded-md border border-base-content/10 bg-base-100/90 py-0.5 shadow-sm"
+        >
+          <button
+            type="button"
+            class="w-full flex items-center gap-2 px-2 py-1 text-left text-[11px] text-base-content/70 hover:bg-base-content/10"
+            @click="archiveProject()"
+          >
+            <i class="fa-solid fa-box-archive text-[9px]"></i> Archive done
+          </button>
+          <button
+            type="button"
+            class="w-full flex items-center gap-2 px-2 py-1 text-left text-[11px] text-base-content/70 hover:bg-base-content/10"
+            @click="archiveProject({ all: true })"
+          >
+            <i class="fa-solid fa-boxes-stacked text-[9px]"></i> Archive all
+          </button>
+        </div>
+      </div>
 
       <template v-if="!collapsed && !rootCollapsed">
         <!-- Chat search -->
@@ -341,11 +519,67 @@ function exitHarness() {
         <!-- Chats under the project root -->
         <div class="mt-1 flex flex-col">
           <div
-            v-for="session in filteredSessions"
+            v-for="session in treeRows"
             :key="session.session_id"
             class="group rounded-md transition-colors"
-            :class="session.session_id === activeSessionId ? 'bg-base-content/10' : 'hover:bg-base-content/5'"
+            :class="session.__branchHeader
+              ? ''
+              : (session.session_id === activeSessionId ? 'bg-base-content/10' : 'hover:bg-base-content/5')"
           >
+            <!-- Branch node: collapsible, with its own submenu -->
+            <template v-if="session.__branchHeader">
+              <div class="flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-base-content/5">
+                <button
+                  type="button"
+                  class="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                  :title="session.__branchLabel"
+                  @click="toggleBranch(session.__branchKey)"
+                >
+                  <i
+                    :class="session.__branchCollapsed ? 'fa-solid fa-chevron-right' : 'fa-solid fa-chevron-down'"
+                    class="text-[8px] text-base-content/35 shrink-0"
+                  ></i>
+                  <i class="fa-solid fa-code-branch text-[10px] text-base-content/40 shrink-0"></i>
+                  <span
+                    class="text-[11px] font-medium truncate"
+                    :class="session.__branchCurrent ? 'text-base-content' : 'text-base-content/70'"
+                  >{{ session.__branchLabel }}</span>
+                  <span class="text-[10px] text-base-content/35 tabular-nums">{{ session.__branchCount }}</span>
+                  <span v-if="session.__branchRunning" class="badge badge-success badge-xs border-0 text-[9px]">{{ session.__branchRunning }}</span>
+                </button>
+                <button
+                  v-if="!session.__branchUnknown"
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  :title="`Branch actions: ${session.__branchLabel}`"
+                  @click.stop="toggleBranchMenu(session.__branchKey)"
+                >
+                  <i class="fa-solid fa-ellipsis text-[10px] text-base-content/40"></i>
+                </button>
+              </div>
+
+              <!-- Branch submenu -->
+              <div
+                v-if="menuBranch === session.__branchKey"
+                class="mx-1.5 mb-1 rounded-md border border-base-content/10 bg-base-100/90 py-0.5 shadow-sm"
+              >
+                <button type="button" class="w-full flex items-center gap-2 px-2 py-1 text-left text-[11px] text-base-content/70 hover:bg-base-content/10" @click="viewBranchDiff(session.__branch)">
+                  <i class="fa-solid fa-code-compare text-[9px]"></i> View diff
+                </button>
+                <button type="button" class="w-full flex items-center gap-2 px-2 py-1 text-left text-[11px] text-base-content/70 hover:bg-base-content/10" :disabled="!!branchBusy" @click="mergeBranch(session.__branch)">
+                  <i class="fa-solid fa-code-merge text-[9px]"></i> Merge
+                </button>
+                <button type="button" class="w-full flex items-center gap-2 px-2 py-1 text-left text-[11px] text-base-content/70 hover:bg-base-content/10" :disabled="!!branchBusy" @click="mergeBranch(session.__branch, { close: true })">
+                  <i class="fa-solid fa-code-merge text-[9px]"></i> Merge and close
+                </button>
+                <div class="my-0.5 border-t border-base-content/10"></div>
+                <button type="button" class="w-full flex items-center gap-2 px-2 py-1 text-left text-[11px] text-base-content/50 hover:bg-base-content/10" :disabled="!!branchBusy" @click="archiveBranch(session.__branch)">
+                  <i class="fa-solid fa-box-archive text-[9px]"></i> Archive
+                </button>
+              </div>
+            </template>
+
+            <template v-else>
             <div class="flex items-start gap-2 px-2 py-1.5">
               <button
                 type="button"
@@ -377,25 +611,26 @@ function exitHarness() {
               <button
                 type="button"
                 class="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 focus:opacity-100"
-                title="Remove chat"
+                title="Archive chat"
                 :disabled="deletingId === session.session_id"
                 @click.stop="askRemove(session)"
               >
-                <i class="fa-solid fa-trash-can text-[9px] text-base-content/40"></i>
+                <i class="fa-solid fa-box-archive text-[9px] text-base-content/40"></i>
               </button>
             </div>
 
-            <!-- Confirm removal -->
+            <!-- Confirm archive: the chat is compressed, never deleted -->
             <div
               v-if="confirmId === session.session_id"
-              class="mx-2 mb-1.5 rounded-md border border-error/30 bg-error/5 px-2 py-1.5"
+              class="mx-2 mb-1.5 rounded-md border border-base-content/20 bg-base-content/5 px-2 py-1.5"
             >
-              <div class="text-[10px] text-base-content/60 mb-1">Remove this chat?</div>
+              <div class="text-[10px] text-base-content/60 mb-1">Archive this chat?</div>
               <div class="flex items-center gap-1 justify-end">
                 <button type="button" class="btn btn-ghost btn-xs text-[10px]" @click="cancelRemove">Cancel</button>
-                <button type="button" class="btn btn-error btn-xs text-[10px]" @click="removeSession(session)">Remove</button>
+                <button type="button" class="btn btn-xs text-[10px]" @click="archiveSession(session)">Archive</button>
               </div>
             </div>
+            </template>
           </div>
 
           <div v-if="!filteredSessions.length && !loading" class="px-2 py-3 text-[11px] text-base-content/35 leading-relaxed">

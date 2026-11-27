@@ -111,7 +111,10 @@ def _candidate_projects(principal: PATPrincipal) -> List[Any]:
         find_project_by_id,
     )
 
-    if principal.token.project_id:
+    # A GLOBAL token is not bound to a project: the profiles it grants are the
+    # only limit, so every project exposing them is a candidate. Only a legacy
+    # user-bound token keeps its single-project scope.
+    if principal.token.project_id and not principal.token.is_global():
         project = find_project_by_id(project_id=principal.token.project_id)
         return [project] if project is not None and _project_allowed(principal, project) else []
 

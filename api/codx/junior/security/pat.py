@@ -148,7 +148,13 @@ class PATRecord(BaseModel):
 
     id: str = Field(description="Stable token handle (also embedded in the token).")
     name: str = Field(default="", description="Human label chosen by the owner.")
-    username: str = Field(description="Owner account.")
+    username: Optional[str] = Field(
+        default="",
+        description=(
+            "Legacy owner account. Empty means a GLOBAL token: it is not tied "
+            "to a user, so its permissions come from scopes + profiles only."
+        ),
+    )
     token_hash: str = Field(description="SHA-256 digest of the whole token.")
     prefix: str = Field(
         default="",
@@ -195,6 +201,10 @@ class PATRecord(BaseModel):
         """``True`` when the token was revoked."""
         return bool(self.revoked_at)
 
+    def is_global(self) -> bool:
+        """``True`` when the token belongs to nobody, only to its grants."""
+        return not str(self.username or "").strip()
+
     def is_expired(self, now: Optional[datetime] = None) -> bool:
         """``True`` when the token has an expiry in the past (or is unreadable)."""
         expires = _parse_iso(self.expires_at)
@@ -227,8 +237,8 @@ class PATPrincipal(BaseModel):
 
     @property
     def username(self) -> str:
-        """Owner of the token."""
-        return self.token.username
+        """Owner of the token ("" for a global token)."""
+        return str(self.token.username or "")
 
     @property
     def project_id(self) -> Optional[str]:
@@ -450,7 +460,7 @@ class PATStore:
 
     def create(
         self,
-        username: str,
+        username: Optional[str] = "",
         name: str = "",
         scopes: Optional[Iterable[str]] = None,
         project_id: Optional[str] = None,
@@ -465,14 +475,12 @@ class PATStore:
         The clear token is not recoverable afterwards: only its digest is
         stored.
         """
+        # A token is GLOBAL by default: it is not tied to a user and it is not
+        # tied to a project. What it may do comes from its scopes and from the
+        # profiles it grants. ``username`` is kept only for legacy tokens that
+        # were created before the global model.
         owner = str(username or "").strip()
-        if not owner:
-            raise ValueError("username is required")
         normalized_scopes = normalize_scopes(scopes)
-        if SCOPE_CHAT in normalized_scopes and not project_id:
-            raise ValueError(
-                "a project_id is required when the token can chat with profiles"
-            )
 
         now = utc_now()
         token_id = secrets.token_hex(8)
@@ -645,22 +653,27 @@ def get_pat_principal(request: Any, required_scopes: Optional[Iterable[str]] = N
             messages.get(reason, "Invalid personal access token."),
         )
 
-    from codx.junior.security.user_management import UserSecurityManager
+    # A global token (no owner) authenticates on its own grants: there is no
+    # account to look up and no account that can disable it. A legacy token
+    # keeps the owner check.
+    user = None
+    if record.username:
+        from codx.junior.security.user_management import UserSecurityManager
 
-    user = UserSecurityManager().find_user(username=record.username)
-    if user is None:
-        raise _unauthorized(
-            "invalid_credentials",
-            "The account that owns this token no longer exists.",
-        )
-    if getattr(user, "disabled", False):
-        raise HTTPException(
-            status_code=403,
-            detail=pat_error(
-                "pat_owner_disabled",
-                "The account that owns this token is disabled.",
-            ),
-        )
+        user = UserSecurityManager().find_user(username=record.username)
+        if user is None:
+            raise _unauthorized(
+                "invalid_credentials",
+                "The account that owns this token no longer exists.",
+            )
+        if getattr(user, "disabled", False):
+            raise HTTPException(
+                status_code=403,
+                detail=pat_error(
+                    "pat_owner_disabled",
+                    "The account that owns this token is disabled.",
+                ),
+            )
 
     required = [scope for scope in (required_scopes or []) if scope]
     missing = [scope for scope in required if not record.has_scope(scope)]

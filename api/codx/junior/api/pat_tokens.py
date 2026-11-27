@@ -128,12 +128,21 @@ def list_tokens(
     user: CodxUser = Depends(get_authenticated_user),
 ):
     """List token metadata (never the token or its digest)."""
-    target = str(username or user.username or "").strip()
-    if not target:
-        raise _error(400, "invalid_user", "The authenticated account has no username.")
-    if target != user.username and getattr(user, "role", "") != "admin":
-        raise _error(403, "access_denied", "Admins only can list another account's tokens.")
-    records = PATStore().list(target)
+    is_admin = getattr(user, "role", "") == "admin"
+    # Global tokens have no owner, so an admin lists the whole catalogue
+    # (``username`` filters on the legacy owner field).
+    target = str(username or "").strip()
+    if not is_admin:
+        target = target or str(user.username or "").strip()
+        if not target:
+            raise _error(
+                400, "invalid_user", "The authenticated account has no username."
+            )
+        if target != str(user.username or "").strip():
+            raise _error(
+                403, "access_denied", "Admins only can list another account's tokens."
+            )
+    records = PATStore().list(target or None)
     if not include_revoked:
         records = [record for record in records if not record.is_revoked()]
     return {
@@ -154,25 +163,19 @@ def create_token(
     payload: PATCreate,
     user: CodxUser = Depends(get_authenticated_user),
 ):
-    """Create a personal access token for the authenticated account."""
+    """
+    Create a GLOBAL personal access token.
+
+    The token is not tied to the creating account and not tied to a project:
+    what it may reach is decided by its scopes and by the profiles it grants
+    (``profiles``). ``project_id`` is accepted only to validate the profiles
+    against the project where they are defined.
+    """
     if not str(user.username or "").strip():
         raise _error(400, "invalid_user", "The authenticated account has no username.")
     project = None
     if payload.project_id:
         project = _project_for_token(payload.project_id, user)
-    elif SCOPE_CHAT in payload.scopes or "*" in payload.scopes:
-        raise _error(
-            400,
-            "project_required",
-            "A token with chat permission must be bound to a project.",
-        )
-
-    if payload.profiles and project is None:
-        raise _error(
-            400,
-            "project_required",
-            "Selecting profiles requires a project binding.",
-        )
 
     if project is not None:
         _validate_profiles(
@@ -183,7 +186,8 @@ def create_token(
 
     try:
         token, record = PATStore().create(
-            username=user.username,
+            # Global token: not owned by the account that created it.
+            username="",
             name=payload.name,
             scopes=payload.scopes,
             project_id=payload.project_id,
@@ -221,22 +225,32 @@ def revoke_token(
     user: CodxUser = Depends(get_authenticated_user),
 ):
     """Revoke one token. Admins may revoke another account's token."""
-    target = str(username or user.username or "").strip()
-    if not target:
-        raise _error(400, "invalid_user", "The authenticated account has no username.")
-    if target != user.username and getattr(user, "role", "") != "admin":
-        raise _error(403, "access_denied", "Admins only can revoke another account's tokens.")
+    is_admin = getattr(user, "role", "") == "admin"
+    target = str(username or "").strip()
+    if not is_admin:
+        target = target or str(user.username or "").strip()
+        if not target:
+            raise _error(
+                400, "invalid_user", "The authenticated account has no username."
+            )
+        if target != str(user.username or "").strip():
+            raise _error(
+                403,
+                "access_denied",
+                "Admins only can revoke another account's tokens.",
+            )
 
     store = PATStore()
-    record = store.find(token_id, username=target)
+    # An admin revokes by id, which is the only way to revoke a global token.
+    record = store.find(token_id) if is_admin else store.find(token_id, username=target)
     if record is None:
         # Do not distinguish "not yours" from "does not exist" for non-admins.
         raise _error(404, "token_not_found", "Token not found.")
     try:
         revoked = store.revoke(
             token_id,
-            username=target if getattr(user, "role", "") != "admin" else None,
-            allow_any=getattr(user, "role", "") == "admin",
+            username=None if is_admin else target,
+            allow_any=is_admin,
         )
     except OSError as ex:
         logger.error("Cannot revoke the personal access token: %s", ex)

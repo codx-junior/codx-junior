@@ -44,11 +44,11 @@ export const APP_FEATURES = Object.freeze({
   // Privileged / privileged-runtime surfaces.
   workspaces: 'workspaces',
   workspace: 'workspaces',
-  'browser-sessions': 'browser-use',
+  'browser-sessions': 'workspace-shell',
   'browser-viewer': 'browser-use',
   infra: 'infra',
   // Documentation and observability.
-  wiki: 'wiki',
+  wiki: 'workspace-shell',
   docs: 'wiki',
   metrics: 'analytics',
   analytics: 'analytics',

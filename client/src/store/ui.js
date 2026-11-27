@@ -61,6 +61,8 @@ export const state = () => ({
   // opening a file never survives a reload. Opened by $ui.openFileViewer from
   // the markdown file references (utils/markdownFileLinks.js).
   filePreview: null,
+  // Project whose optional sandbox wizard is open (one-shot).
+  sandboxProject: null,
   activeTeam: null,
   teamBarCollapsed: false,
   panelWidths: {
@@ -344,6 +346,12 @@ export const mutations = mutationTree(state, {
   },
   showNewProject(state, show) {
     state.newProject = show
+  },
+  openSandbox(state, project) {
+    state.sandboxProject = project || null
+  },
+  closeSandbox(state) {
+    state.sandboxProject = null
   },
   // One-shot request: the New-task dialog clears the flag as soon as it opens
   showNewTask(state, show) {

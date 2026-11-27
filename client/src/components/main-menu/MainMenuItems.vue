@@ -114,6 +114,10 @@ function featureEnabled(featureId) {
     <i class="fa-solid fa-people-group"></i>
     Team
   </MenubarItem>
+  <MenubarItem v-if="appEnabled('team')" @click="$ui.openApp('browser-sessions')">
+    <i class="fa-regular fa-window-maximize"></i>
+    Coworking
+  </MenubarItem>
   <MenubarItem v-if="featureEnabled('meetings')" @click="$ui.openMeetingSetup({ source: 'manual' })">
     <i class="fa-solid fa-video"></i>
     New meeting

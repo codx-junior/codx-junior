@@ -184,7 +184,7 @@
 
 <script>
 export default {
-  emits: ['close'],
+  emits: ['close', 'created'],
   data() {
     return {
       loading: false,
@@ -376,7 +376,7 @@ Project goal: <describe what this app will do>`
       try {
         // Build the project path: use explicit path or derive from name
         const projectPath = this.formData.projectPath || this.formData.projectName
-        await this.$storex.projects.createNewProject({
+        const project = await this.$storex.projects.createNewProject({
           project_name: this.formData.projectName,
           project_path: projectPath,
           codx_path: this.formData.codxPath || null,
@@ -384,6 +384,11 @@ Project goal: <describe what this app will do>`
           description: this.formData.projectDescription || null,
           prompt: this.formData.projectPrompt || null
         })
+        // Offer the optional sandbox for the project that was just added.
+        if (project) {
+          this.$emit('created', project)
+          this.$storex.ui.openSandbox(project)
+        }
         // Close modal via ui store on success
         this.$storex.ui.showNewProject(false)
       } catch (err) {

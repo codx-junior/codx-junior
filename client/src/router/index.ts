@@ -116,19 +116,19 @@ const PROJECT_ROUTES = [
     component: WorkspaceView,
     meta: { feature: 'workspaces', ...mobile('Workspace', 'more', { hideTabs: true }) }
   },
-  { path: '/browsers', name: 'browsers', component: BrowsersSessionManager, meta: { feature: 'browser-use' } },
+  { path: '/browsers', name: 'browsers', component: BrowsersSessionManager, meta: { feature: 'workspace-shell' } },
   {
     path: '/browsers/:sessionId/:sessionName',
     name: 'browser-session',
     component: BrowsersSessionManager,
-    meta: { feature: 'browser-use', ...mobile('Computer', 'desktop', { hideTabs: true }) }
+    meta: { feature: 'workspace-shell', ...mobile('Computer', 'desktop', { hideTabs: true }) }
   },
-  { path: '/computers', name: 'computers', component: BrowsersSessionManager, meta: { feature: 'browser-use' } },
+  { path: '/computers', name: 'computers', component: BrowsersSessionManager, meta: { feature: 'workspace-shell' } },
   {
     path: '/computers/:sessionId/:sessionName',
     name: 'computer-session',
     component: BrowsersSessionManager,
-    meta: { feature: 'browser-use', ...mobile('Computer', 'desktop', { hideTabs: true }) }
+    meta: { feature: 'workspace-shell', ...mobile('Computer', 'desktop', { hideTabs: true }) }
   },
   {
     path: '/board-management',
@@ -158,7 +158,7 @@ const PROJECT_ROUTES = [
     path: '/team/:teamId?',
     name: 'team',
     component: TeamView,
-    meta: { feature: 'teams' }
+    meta: { feature: 'profiles' }
   },
   {
     path: '/profiles/:name/edit',
@@ -169,7 +169,7 @@ const PROJECT_ROUTES = [
 
   // ── Generic app routes ────────────────────────────────────────────────
   { path: '/vibe-coding', name: 'vibe-coding', component: AppRouteView, meta: { app: 'vibe-coding' } },
-  { path: '/wiki', name: 'wiki', component: AppRouteView, meta: { app: 'wiki', feature: 'wiki' } },
+  { path: '/wiki', name: 'wiki', component: AppRouteView, meta: { app: 'wiki', feature: 'workspace-shell' } },
   {
     path: '/channel',
     name: 'channel',

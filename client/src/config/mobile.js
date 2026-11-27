@@ -191,8 +191,8 @@ export const MOBILE_APP_GROUPS = [
       },
       {
         key: 'browser-sessions',
-        title: 'Browsers',
-        description: 'Live browser sessions',
+        title: 'Coworking',
+        description: 'Sandboxes and shared sessions',
         icon: 'fa-regular fa-compass',
         tone: 'accent'
       },

@@ -18,7 +18,10 @@ The QA fallback is deliberately deterministic: a fresh install must be usable
 """
 
 import asyncio
+import json
 import logging
+import os
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -70,6 +73,12 @@ class AssistantRequest(BaseModel):
     message: str = Field(description="User message")
     context: Optional[Dict[str, Any]] = Field(default=None, description="Wizard step, project count, ...")
     history: Optional[List[Dict[str, str]]] = Field(default=None, description="Previous turns")
+
+
+class SandboxSuggestionRequest(BaseModel):
+    project_id: str = Field(description="Project to create the sandbox for")
+    catalog: List[Dict[str, Any]] = Field(default_factory=list, description="Desktop image catalog")
+    notes: Optional[str] = Field(default=None, description="User notes / feedback for the suggestion")
 
 
 def _project_count() -> int:
@@ -317,4 +326,202 @@ async def setup_assistant(
         "answer": _qa_answer(message, payload.context),
         "source": "qa",
         "configured": bool(ai["configured"]),
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# Sandbox suggestion
+# ---------------------------------------------------------------------------
+#: Files that describe the stack; read a bounded prefix so a huge repository
+#: file can never delay the setup request.
+SANDBOX_MANIFESTS = (
+    "package.json",
+    "pnpm-workspace.yaml",
+    "requirements.txt",
+    "pyproject.toml",
+    "Pipfile",
+    "go.mod",
+    "Cargo.toml",
+    "Gemfile",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "composer.json",
+    "Dockerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "README.md",
+)
+
+
+def _sandbox_project_files(project_id: str) -> tuple[str, List[str], str]:
+    """Return ``(path, top-level files, manifest excerpts)`` for a project."""
+    projects = find_all_projects()
+    project = next((item for item in projects.values() if item.project_id == project_id), None)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    path = project.abs_project_path or ""
+    try:
+        files = sorted(os.listdir(path))
+    except OSError:
+        files = []
+    excerpts: List[str] = []
+    for name in SANDBOX_MANIFESTS:
+        full = os.path.join(path, name)
+        if not os.path.isfile(full):
+            continue
+        try:
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                excerpts.append(f"--- {name} ---\n{handle.read(6000)}")
+        except OSError:
+            continue
+    return path, files[:80], "\n".join(excerpts)[:18000]
+
+
+def _sandbox_heuristic(files: List[str], manifests: str, catalog: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Pick a desktop image from the project's stack when AI is unavailable."""
+    haystack = (" ".join(files) + "\n" + manifests).lower()
+
+    def has(*words: str) -> bool:
+        return any(word in haystack for word in words)
+
+    keywords: List[str] = []
+    label = "development"
+    if has("next.config", '"next"', "next@") or has("next.js"):
+        keywords, label = ["next", "node", "javascript"], "Next.js"
+    elif has("nuxt.config", "nuxt@"):
+        keywords, label = ["nuxt", "node", "javascript"], "Nuxt"
+    elif has("package.json", "pnpm-lock", "yarn.lock", "vite.config", "typescript"):
+        keywords, label = ["node", "javascript", "typescript"], "Node.js / frontend"
+    elif has("pyproject.toml", "requirements.txt", "manage.py", "fastapi", "django", "flask"):
+        keywords, label = ["python", "fastapi", "django"], "Python"
+    elif has("go.mod", "go.sum"):
+        keywords, label = ["go", "golang"], "Go"
+    elif has("cargo.toml", "rust"):
+        keywords, label = ["rust", "cargo"], "Rust"
+    elif has("gemfile", "ruby"):
+        keywords, label = ["ruby", "rails"], "Ruby"
+    elif has("pom.xml", "build.gradle", "java"):
+        keywords, label = ["java", "maven", "gradle"], "Java"
+    elif has("composer.json", "php"):
+        keywords, label = ["php", "composer"], "PHP"
+    elif has("dockerfile", "docker-compose"):
+        keywords, label = ["docker", "desktop"], "Docker"
+
+    for item in catalog:
+        blob = " ".join(
+            str(item.get(key) or "")
+            for key in ("id", "name", "image", "description", "kind", "tags")
+        ).lower()
+        if any(word in blob for word in keywords):
+            return {
+                "image_id": item.get("id"),
+                "reason": f"The project looks like a {label} stack; this image matches it.",
+                "needs_custom": False,
+            }
+    reason = (
+        f"The project looks like a {label} stack, but none of the current desktop "
+        "images targets it. Create a custom coworking image with the project's "
+        "toolchain installed."
+    )
+    return {"image_id": None, "reason": reason, "needs_custom": True}
+
+
+def _sandbox_ai(prompt: str) -> Optional[str]:
+    """Ask the configured model for a sandbox image choice."""
+    settings = read_global_settings()
+    model_name = (settings.llm_model or "").strip()
+    model = get_model(model_name, settings) if model_name else None
+    if model is None:
+        models = [
+            item for item in (settings.ai_models or [])
+            if getattr(item, "model_type", None) in (AIModelType.llm, "llm")
+        ]
+        model = models[0] if models else None
+    if model is None:
+        return None
+    provider = get_provider_settings(model.ai_provider, settings)
+    if not (provider.api_key or "").strip():
+        return None
+    from openai import OpenAI
+
+    client = OpenAI(api_key=provider.api_key, base_url=provider.api_url or None, timeout=45.0)
+    response = client.chat.completions.create(
+        model=model.ai_model or model.name,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You choose a desktop/coworking image for a project sandbox. "
+                    "Answer ONLY with JSON: {\"image_id\": \"<catalog id or empty>\", "
+                    "\"reason\": \"<one sentence>\", \"needs_custom\": false}. "
+                    "Use an id from the supplied catalog. If none matches, leave "
+                    "image_id empty, set needs_custom true and explain what the "
+                    "custom image must install."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.1,
+    )
+    return (response.choices[0].message.content or "").strip() if response.choices else None
+
+
+@router.post("/sandbox/suggest")
+async def sandbox_suggest(
+    payload: SandboxSuggestionRequest,
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """Suggest a coworking/desktop image for a project sandbox.
+
+    AI is used when configured; otherwise a deterministic stack heuristic picks
+    an image or recommends a custom one. The sandbox itself is optional and the
+    UI never creates it without an explicit user action.
+    """
+    _, files, manifests = _sandbox_project_files(payload.project_id)
+    catalog = [item for item in (payload.catalog or []) if item.get("id")][:40]
+    heuristic = _sandbox_heuristic(files, manifests, catalog)
+    ai = _ai_state()
+    if ai["configured"] and catalog:
+        listing = "\n".join(
+            f"- id={item.get('id')} | name={item.get('name')} | image={item.get('image')} "
+            f"| kind={item.get('kind')} | tags={item.get('tags')}"
+            for item in catalog
+        )
+        prompt = (
+            f"Project files (top level): {', '.join(files)}\n\n"
+            f"Manifests:\n{manifests[:12000]}\n\n"
+            f"Available desktop image catalog:\n{listing}\n\n"
+            f"User notes: {payload.notes or 'none'}\n"
+            "Choose the best image for a sandbox that can run and test this project."
+        )
+        try:
+            raw = await asyncio.to_thread(_sandbox_ai, prompt)
+            if raw:
+                match = re.search(r"\{.*\}", raw, re.S)
+                data = json.loads(match.group(0) if match else raw)
+                image_id = str(data.get("image_id") or "").strip()
+                valid = next((item for item in catalog if str(item.get("id")) == image_id), None)
+                if valid is not None:
+                    return {
+                        "image_id": image_id,
+                        "reason": str(data.get("reason") or heuristic["reason"]),
+                        "needs_custom": False,
+                        "source": "ai",
+                    }
+                if data.get("needs_custom"):
+                    return {
+                        "image_id": None,
+                        "reason": str(data.get("reason") or heuristic["reason"]),
+                        "needs_custom": True,
+                        "source": "ai",
+                    }
+        except Exception as ex:
+            logger.warning("sandbox suggestion AI failed, using heuristic: %s", ex)
+    return {
+        "image_id": heuristic.get("image_id"),
+        "reason": heuristic["reason"],
+        "needs_custom": bool(heuristic["needs_custom"]),
+        "source": "heuristic",
     }

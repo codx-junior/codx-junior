@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { API } from '@/api/api'
 import { $storex } from '@/store'
 import SetupAssistantPanel from './SetupAssistantPanel.vue'
+import SandboxWizard from './SandboxWizard.vue'
 
 /**
  * First-run setup and always-available setup assistant for the `core`
@@ -33,6 +34,7 @@ const projectPath = ref('')
 // desktop and at the bottom on mobile, with a fixed height so its answers can
 // never grow over the form.
 const assistantVisible = ref(true)
+const sandboxOpen = ref(false)
 // Responsive layout is driven by the shared shell flag instead of only the
 // `lg:` classes: the app CSS ships a duplicated `.flex-col` utility that can
 // override `lg:flex-row`, so the first-run assistant must be laid out here.
@@ -280,11 +282,8 @@ onMounted(() => { if (props.open) load() })
       </div>
     </section>
 
-    <div
-      v-else
-      class="fixed inset-0 z-[120] flex items-center justify-center bg-base-100/80 p-2 backdrop-blur-sm"
-    >
-      <div class="flex h-[90vh] max-h-[900px] w-[96vw] max-w-6xl flex-col overflow-hidden rounded-2xl bg-base-100 p-0 shadow-2xl">
+    <div v-else class="h-full w-full overflow-y-auto bg-base-100">
+      <div class="mx-auto flex min-h-full w-full max-w-6xl flex-col bg-base-100">
         <div class="flex items-center gap-3 border-b border-base-300 px-5 py-3">
           <div class="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-xl bg-primary/10">
             <img src="/only_icon.png" alt="codx-junior" class="h-7 w-7 rounded-lg" />
@@ -314,7 +313,7 @@ onMounted(() => { if (props.open) load() })
           </button>
         </div>
 
-        <div class="flex min-h-0 flex-1 flex-col lg:flex-row" :style="{ flexDirection: isDesktopLayout ? 'row' : 'column' }">
+        <div class="flex min-h-0 flex-1 flex-col">
           <div class="flex min-h-0 flex-1 flex-col overflow-y-auto p-5 sm:p-7">
             <div v-if="error" class="alert alert-warning mb-4 py-2 text-xs">
               <i class="fa-solid fa-triangle-exclamation"></i>
@@ -515,6 +514,32 @@ onMounted(() => { if (props.open) load() })
                   The setup assistant is still available from the codx-junior button in the
                   bottom-right corner. It answers from the preconfigured guide until a model is connected.
                 </p>
+
+                <div class="mt-5 rounded-2xl border border-primary/25 bg-primary/5 p-4">
+                  <div class="flex items-start gap-2">
+                    <i class="fa-solid fa-cube mt-0.5 text-primary"></i>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-sm font-bold">Create a project sandbox <span class="font-normal text-base-content/50">(optional)</span></div>
+                      <p class="mt-1 text-xs text-base-content/60">
+                        A coworking space with the project mounted in a shared desktop. Use it to run and test the project.
+                        Sandboxes can also be created later from CoWorking.
+                      </p>
+                      <button
+                        type="button"
+                        class="btn btn-outline btn-primary btn-sm mt-3 gap-2"
+                        :disabled="!ai.configured"
+                        @click="sandboxOpen = true"
+                      >
+                        <i class="fa-solid fa-cube"></i>
+                        Create sandbox
+                      </button>
+                      <p v-if="!ai.configured" class="mt-2 text-[11px] text-base-content/50">
+                        Sandbox suggestions need an AI model. Connect one in Settings → AI Models.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
                 <div class="mt-6 flex gap-2">
                   <button class="btn btn-ghost btn-sm" @click="back"><i class="fa-solid fa-arrow-left"></i> Back</button>
                   <button class="btn btn-primary" :disabled="loading" @click="finish">
@@ -531,12 +556,9 @@ onMounted(() => { if (props.open) load() })
                settings above. -->
           <aside
             v-if="assistantVisible"
-            class="shrink-0 border-t border-base-300 bg-base-100 p-3 lg:w-[390px] lg:self-start lg:border-l lg:border-t-0"
-            :style="isDesktopLayout
-              ? { width: '390px', alignSelf: 'flex-start', borderLeft: '1px solid var(--color-base-300, #3b4252)', borderTop: '0' }
-              : { width: '100%' }"
+            class="w-full shrink-0 border-t border-base-300 bg-base-100 p-3 sm:p-5"
           >
-            <div class="flex h-[320px] flex-col overflow-hidden rounded-2xl border border-base-300 bg-base-100 shadow-sm lg:h-[520px]" :style="{ height: isDesktopLayout ? '520px' : '320px' }">
+            <div class="flex h-[420px] w-full flex-col overflow-hidden rounded-2xl border border-base-300 bg-base-100 shadow-sm">
               <div class="flex items-center gap-2 border-b border-base-300 bg-base-100 px-3 py-2">
                 <img src="/only_icon.png" alt="codx-junior" class="h-7 w-7 rounded-lg" />
                 <div class="min-w-0 flex-1">
@@ -566,4 +588,11 @@ onMounted(() => { if (props.open) load() })
       </div>
     </div>
   </template>
+
+    <SandboxWizard
+      v-if="sandboxOpen"
+      :open="sandboxOpen"
+      :project="selected"
+      @close="sandboxOpen = false"
+    />
 </template>

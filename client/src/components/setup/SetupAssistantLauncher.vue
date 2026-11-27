@@ -37,7 +37,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 <template>
   <button
     type="button"
-    class="btn btn-primary btn-circle fixed bottom-20 right-4 z-[114] h-12 w-12 shadow-lg lg:bottom-5 lg:right-5"
+    class="btn btn-circle fixed bottom-20 right-4 z-[114] h-12 w-12 border border-base-300 bg-base-300 text-base-content shadow-lg hover:bg-base-200 lg:bottom-5 lg:right-5"
+    style="background-color: var(--color-base-300); color: var(--color-base-content)"
     :title="open ? 'Hide setup assistant' : 'Setup assistant'"
     :aria-label="open ? 'Hide setup assistant' : 'Open setup assistant'"
     :aria-expanded="open"

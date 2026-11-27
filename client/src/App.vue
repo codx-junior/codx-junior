@@ -7,6 +7,7 @@ import Login from './components/user/Login.vue'
 import CompanyWizard from './components/company/CompanyWizard.vue'
 import WorkspaceWizard from './components/setup/WorkspaceWizard.vue'
 import SetupAssistantLauncher from './components/setup/SetupAssistantLauncher.vue'
+import SandboxWizard from './components/setup/SandboxWizard.vue'
 import Toast from './components/Toast.vue'
 import DesktopSidebar from './components/layout/DesktopSidebar.vue'
 import NewProject from './components/project/NewProject.vue'
@@ -120,6 +121,7 @@ function onWorkspaceSetupDone() {
   setupError.value = ''
   onboardingChecked.value = true
 }
+
 
 watch(isLogin, value => {
   if (value) {
@@ -366,6 +368,14 @@ onMounted(() => {
            owns both the button and the floating card, so it works on desktop
            and mobile and can be opened/closed repeatedly. -->
       <SetupAssistantLauncher v-if="!companyEnabled" />
+
+      <SandboxWizard
+        v-if="$ui.sandboxProject"
+        :open="true"
+        :project="$ui.sandboxProject"
+        @close="$ui.closeSandbox()"
+        @done="$ui.closeSandbox()"
+      />
     </template>
   </div>
 

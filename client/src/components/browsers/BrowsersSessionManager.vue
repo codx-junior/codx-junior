@@ -3,6 +3,7 @@ import BrowserSessionList from './BrowserSessionList.vue'
 import BrowserSessionPanel from './BrowserSessionPanel.vue'
 import ComputerGridView from './ComputerGridView.vue'
 import ComputerGridPicker from './ComputerGridPicker.vue'
+import SandboxWizard from '../setup/SandboxWizard.vue'
 import { SESSION_LABELS } from '@/utils/sessionLabels'
 </script>
 
@@ -30,6 +31,14 @@ import { SESSION_LABELS } from '@/utils/sessionLabels'
         <i class="fa-solid fa-list-check"></i>
       </button>
       <button
+        class="btn btn-sm btn-ghost btn-square"
+        title="Create a project sandbox"
+        aria-label="Create a project sandbox"
+        @click="openSandbox"
+      >
+        <i class="fa-solid fa-cube"></i>
+      </button>
+      <button
         @click="toggleViewMode"
         class="btn btn-sm btn-ghost btn-square"
         :title="isGridView ? 'Single view' : 'Grid view'"
@@ -47,6 +56,20 @@ import { SESSION_LABELS } from '@/utils/sessionLabels'
         class="flex-shrink-0 flex flex-col rounded-2xl border border-base-content/10 bg-base-100 shadow-sm overflow-hidden transition-[width] duration-200 ease-out"
         :class="sidebarCollapsed ? 'w-[68px]' : 'w-80'"
       >
+        <div class="border-b border-base-content/10 p-2">
+          <button
+            class="btn btn-sm w-full gap-2 border border-base-content/15"
+            :class="sidebarCollapsed ? 'btn-square' : 'justify-start'"
+            :title="sidebarCollapsed ? 'Create a project sandbox' : undefined"
+            @click="openSandbox"
+          >
+            <i class="fa-solid fa-cube"></i>
+            <span v-if="!sidebarCollapsed">Create sandbox</span>
+          </button>
+          <p v-if="!sidebarCollapsed" class="mt-1 px-1 text-[10px] leading-snug text-base-content/45">
+            Sandboxes are coworking spaces: run and test the active project here.
+          </p>
+        </div>
         <BrowserSessionList
           :collapsed="sidebarCollapsed"
           @toggle-collapse="toggleSidebar"
@@ -110,6 +133,14 @@ import { SESSION_LABELS } from '@/utils/sessionLabels'
       @clear="clearGridSessions"
       @close="showPicker = false"
     />
+
+    <SandboxWizard
+      v-if="sandboxOpen"
+      :open="sandboxOpen"
+      :project="sandboxProject"
+      @close="sandboxOpen = false"
+      @done="sandboxOpen = false"
+    />
   </div>
 </template>
 <script>
@@ -133,6 +164,9 @@ export default {
     }
   },
   computed: {
+    sandboxProject() {
+      return this.$storex.projects.activeProject || null
+    },
     // Section/item names of the concept live in utils/sessionLabels.js
     sessionLabels() {
       return SESSION_LABELS
@@ -208,6 +242,13 @@ export default {
     }
   },
   methods: {
+    openSandbox() {
+      if (!this.sandboxProject) {
+        this.$ui.addNotification({ text: 'Open a project before creating a sandbox', type: 'warning' })
+        return
+      }
+      this.sandboxOpen = true
+    },
     toggleSidebar() {
       this.sidebarCollapsed = !this.sidebarCollapsed
     },

@@ -99,3 +99,25 @@ def test_project_list_is_the_core_landing_and_shows_every_project():
     catalogue = read(CLIENT / "src" / "views" / "ProjectsView.vue")
     assert "ProjectList" in catalogue
     assert "$storex.projects.allProjects" in catalogue
+
+
+def test_project_sandbox_is_an_optional_coworking_flow():
+    setup = read(API / "codx" / "junior" / "api" / "setup.py")
+    assert '@router.post("/sandbox/suggest")' in setup
+    assert "needs_custom" in setup
+    assert "SANDBOX_MANIFESTS" in setup
+    wizard = read(CLIENT / "src" / "components" / "setup" / "WorkspaceWizard.vue")
+    assert "SandboxWizard" in wizard
+    assert "Create a project sandbox" in wizard
+    sandbox = read(CLIENT / "src" / "components" / "setup" / "SandboxWizard.vue")
+    assert "createSpace" in sandbox
+    assert "createSession" in sandbox
+    assert "share_project: true" in sandbox
+    assert "Update suggestion" in sandbox
+    coworking = read(CLIENT / "src" / "components" / "browsers" / "BrowsersSessionManager.vue")
+    assert "SandboxWizard" in coworking
+    assert "Sandboxes are coworking spaces" in coworking
+    new_project = read(CLIENT / "src" / "components" / "project" / "NewProject.vue")
+    assert "openSandbox(project)" in new_project
+    app = read(CLIENT / "src" / "App.vue")
+    assert "$ui.sandboxProject" in app

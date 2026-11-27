@@ -990,7 +990,8 @@ export const actions = actionTree(
         return null
       }
       await $storex.projects.loadAllProjects()
-      $storex.projects.activeProjectChanged(newProject)
+      await $storex.projects.activeProjectChanged(newProject)
+      return newProject
     },
     async fetchAPILogs() {
       try {

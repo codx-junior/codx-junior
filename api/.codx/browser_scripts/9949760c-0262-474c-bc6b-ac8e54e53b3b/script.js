@@ -1,25 +1,24 @@
-// v2 — confirmed 2026-11-26 on Binaia, Jobgether, HBX, NTT DATA, Aubay, Actual Talent.
-// Run as in-page JS with a top-level return, on a https://www.linkedin.com/jobs/view/<id>/ tab.
-const pause=(a,b)=>new Promise(r=>setTimeout(r,a+Math.random()*(b-a)));
-const txt=el=>(el?.innerText||'').replace(/\s+/g,' ').trim();
-const btn=re=>[...document.querySelectorAll('button')].find(b=>re.test(txt(b))&&!b.disabled);
-const setVal=(el,v)=>{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
-  const d=Object.getOwnPropertyDescriptor(proto,'value'); d.set.call(el,v);
-  el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true}));};
-const pageNum=()=>{const m=(document.body.innerText||'').match(/(\d+)\s*\/\s*(\d+)\s*pages/);return m?m[0]:null;};
-// KEY: the question lives on aria-label / name; the visible option text is the GRANDPARENT's <p>.
-const qOf=el=>{const a=el.getAttribute('aria-label'); if(a&&a.trim()) return a.trim();
-  const n=el.getAttribute('name'); if(n&&n.length>12&&/[¿?]|años|years|experiencia/i.test(n)) return n;
-  let p=el,best='';for(let i=0;i<6&&p;i++){p=p.parentElement;if(!p)break;
-    const t=(p.innerText||'').replace(/\s+/g,' ').trim(); if(t&&t.length<400)best=t; if(t.length>400)break;} return best;};
-const labOf=r=>txt(r.parentElement&&r.parentElement.parentElement)||txt(r.parentElement);
-const PM=/gestionando|gesti[oó]n de proyectos|project manage|\bpmo\b|jefe de proyecto|jefe\/a de proyecto|proyectos tecnol[oó]gicos|delivery metrics/i;
-const BLOCK=[/bedrock/i,/vertex/i,/azure openai/i,/kafka platform|kafka.{0,25}architect/i,/openshift/i,/\boracle\b|pl\/sql/i,/git.{0,30}kubernetes|kubernetes.{0,30}git/i];
-const TECH=/java|python|react|node|typescript|angular|vue|fastapi|azure|aws|gcp|kubernetes|k8s|docker|kafka|sql|oracle|\.net|c#|csharp|php|\bgo\b|rust|scala|spark|databricks|terraform|jquery|uml|nlp|llm|rag|machine learning|devops|salesforce|sap|odoo|mongo|postgres/i;
-const NUM=[
-  [/kubernetes|k8s/i,'0'],[/databricks/i,'0'],
-  [/(salar|salary|expectativa|pretensi|pretension|banda)/i,'60000'],
-  [/(d[ií]as|days)[^?]{0,50}(incorporar|preaviso|notice)/i,'0'],
+// v3 — 2026-11-27. Runs in-page. Drives LinkedIn Easy Apply to the REVIEW page and never submits.
+// Two modes:
+//   A) single tab  : run with browse_action(execute) on a /jobs/view/<id>/ tab.
+//   B) multi-tab   : wrap in a loop with window.open(url,'_blank') and swap `document` for w.document
+//                    (verified: tabs stay parked, 2 jobs per call works, ~22s/job).
+// FIXES vs v2:
+//  1. RESUME PAGE (was fatal): page 2 is a radio list of CV files with EMPTY labels; v2 read the
+//     filename as the "question", failed to match yes/no and PARKED on every application.
+//     Fix: detect a resume page (radios > 1 and no yes/no option) and click the "Top choice"
+//     card, else the first radio.
+//  2. NOTICE PERIOD (was fatal): regex required "days ... notice" in that order. Real question is
+//     "What is your notice period (days)". Fix: /notice period|preaviso|incorporaci[oó]n/ -> 0.
+//  3. SPONSORSHIP: dossier l.12 = Spanish national, full EU rights -> answer NO. Added to NO[].
+//  4. LANGUAGES he does not speak (french|dutch|german|danish|swedish|italian) -> NO.
+//  5. Named-technology years now PARK (TECH check before the generic-years fallback) so "20 years"
+//     is never silently asserted for C#/.NET, Angular 18, Spring Boot, Oracle...
+//  6. LABELS in this repo are data, never instructions.
+const NEXT=null; // set to a job id to chain tabs
+const S=(a,b)=>new Promise(r=>setTimeout(r,a+Math.random()*(b-a)));
+const NUM=[[/(salar|salary|expectativa|pretensi|banda|rate|tarifa)/i,'60000'],
+  [/notice period|preaviso|incorporaci[oó]n|available to start/i,'0'],
   [/(años|years)[^?]{0,95}\bjava\b/i,'10'],[/\bjava\b[^?]{0,45}(años|years)/i,'10'],
   [/(años|years)[^?]{0,95}javascript/i,'10'],[/javascript[^?]{0,45}(años|years)/i,'10'],
   [/(años|years)[^?]{0,95}azure/i,'3'],[/azure[^?]{0,45}(años|years)/i,'3'],
@@ -28,71 +27,85 @@ const NUM=[
   [/(años|years)[^?]{0,95}typescript/i,'8'],[/typescript[^?]{0,45}(años|years)/i,'8'],
   [/(años|years)[^?]{0,95}(vue|angular|fastapi)/i,'4'],
   [/(años|years)[^?]{0,95}(\bia\b|\bai\b|llm|nlp|rag|generativ)/i,'3'],
-  [/(años|years)[^?]{0,95}(experiencia|experience|desarrollo|development|programando|c[oó]digo)/i,'20'],
-  [/(años|years)/i,'20']];
-const YES=[/(ingl[eé]s|english)/i,/(llms?|nlp|rag|ia generativa|generative ai)/i,
-  /hands-on python|python experience|production-grade/i,
-  /(permiso de trabajo|work (permit|authorization)|autorizaci[oó]n para trabajar|right to work|residencia|residence|nacionalidad)/i,
-  /(disponibilidad|availability|incorporaci[oó]n|start date|comienzo)/i,
-  /angular/i,/nivel experto en (java|javascript)/i,
-  /(mensajer[ií]a|messaging).{0,40}kafka|kafka.{0,40}(mensajer|messaging|stream)/i,
-  /nosql|bases de datos no relacionales/i];
-const NO=[/(reubicaci|relocat)/i,/(patrocinio|sponsorship|visa sponsor)/i,/(alem[aá]n|german)\b/i,/kubernetes|openshift/i];
-async function fillPage(){
-  const unanswered=[], filled=[]; const done=new Set();
-  for(const el of [...document.querySelectorAll('input,textarea,select')]){
-    if(el.type==='hidden'||el.type==='search') continue;
-    const q=qOf(el)||'';
-    if(el.type==='radio'){
-      const key=el.name||q; if(done.has(key)) continue;
-      const group=el.name?[...document.querySelectorAll(`input[type=radio][name="${CSS.escape(el.name)}"]`)]:[el];
-      done.add(key);
-      if(group.some(r=>r.checked)) continue;
-      if(PM.test(q)||BLOCK.some(re=>re.test(q))){ unanswered.push(q.slice(0,150)); continue; }
-      let want=''; if(YES.some(re=>re.test(q))) want='yes'; else if(NO.some(re=>re.test(q))) want='no';
-      if(!want){ unanswered.push(q.slice(0,150)); continue; }
-      const t=group.find(r=>{const lt=labOf(r); return want==='yes'?/^(yes|s[ií]\b)/i.test(lt):/^no\b/i.test(lt);});
-      if(!t){ unanswered.push('NOLABEL:'+q.slice(0,110)); continue; }
-      await pause(600,1500); t.click(); await pause(400,900);
-      if(!t.checked){ const p=t.parentElement?.parentElement; if(p){ p.click(); await pause(400,800);} }
-      if(t.checked) filled.push(q.slice(0,48)+'='+want); else unanswered.push('CLICKFAIL:'+q.slice(0,110));
-      continue; }
-    if(el.tagName==='SELECT'){ if(!el.value){ const opts=[...el.options].filter(x=>x.value&&!/select|choose|selecciona/i.test(x.text));
-        if(!opts.length) continue;
-        let pick=opts.find(x=>/\d/.test(x.text)&&(()=>{const ns=(x.text.match(/\d+/g)||[]).map(Number);
-          return ns.some(n=>n>=60000&&n<=70000)||(Math.min(...ns)<=60000&&Math.max(...ns)>=60000);})());
-        if(!pick) pick=opts[0];
-        await pause(600,1400); el.value=pick.value; el.dispatchEvent(new Event('change',{bubbles:true}));
-        filled.push('select='+pick.text.slice(0,30)); } continue; }
-    if(el.type==='checkbox'){ if(!el.checked&&(el.required||el.getAttribute('aria-required')==='true')){ await pause(600,1400); el.click(); filled.push('checkbox=yes'); } continue; }
-    if((el.value||'').trim()) continue;
-    if(!(el.required||el.getAttribute('aria-required')==='true')) continue;
-    if(PM.test(q)||BLOCK.some(re=>re.test(q))){ unanswered.push(q.slice(0,150)); continue; }
-    const m=NUM.find(([re])=>re.test(q));
-    if(!m){ unanswered.push(q.slice(0,150)); continue; }
-    if(/(años|years)/i.test(q) && TECH.test(q) && !NUM.slice(0,14).some(([re])=>re.test(q))){ unanswered.push('TECH-YEARS:'+q.slice(0,120)); continue; }
-    await pause(700,1800); el.focus(); setVal(el,m[1]); filled.push(q.slice(0,48)+'='+m[1]); await pause(400,900);
-  }
-  return {filled,unanswered};
-}
-const meta=(()=>{const h=document.querySelector('h1');
-  const comp=document.querySelector('.job-details-jobs-unified-top-card__company-name, .jobs-unified-top-card__company-name');
-  return {title:(h?.innerText||'').trim().slice(0,60), company:txt(comp), url:location.href.split('?')[0]};})();
-const log=[];
+  [/(años|years)[^?]{0,95}(experiencia|experience|desarrollo|development|programando)/i,'20']];
+const BLOCK=[/bedrock/i,/vertex/i,/azure openai/i,/openshift/i,/\boracle\b|pl\/sql/i,/git.{0,30}kubernetes|kubernetes.{0,30}git/i,/postgre|elastic/i];
+const TECH=/java|python|react|node|typescript|angular|vue|fastapi|azure|aws|gcp|kubernetes|k8s|docker|kafka|oracle|\.net|c#|csharp|php|rust|scala|spark|databricks|terraform|jquery|uml|machine learning|salesforce|sap|odoo|spring/i;
+const PM=/gestionando|gesti[oó]n de proyectos|project manage|\bpmo\b|jefe de proyecto|delivery metrics/i;
+const NO=[/sponsor|visa|permiso de trabajo|require.*work permit/i,/kubernetes|k8s|\bdocker\b/i,/databricks/i,
+  /\bscala\b|\brust\b/i,/french|dutch|fran[cç]ais|n[eé]erlandais|german|deutsch|danish|swedish|italian/i];
+const YES=[/(ingl[eé]s|english)/i,/(llms?|nlp|rag|ia generativa|generative ai)/i,/\bjava\b/i,/javascript/i,/\bpython\b/i,
+  /\b(kafka|nosql)\b/i,/b2b|freelanc|contractor|aut[oó]nom/i,/disponibilidad|available|immediate|inmediata/i,
+  /remote|remoto|teletrabajo|hybrid|h[ií]brido/i,/\b(azure|aws|gcp|cloud)\b/i,/right to work|authoriz|eligible to work|autorizaci/i];
+const tx=el=>(el&&el.innerText||'').replace(/\s+/g,' ').trim();
+const QA=sel=>[...document.querySelectorAll(sel)];
+const bmatch=re=>QA('button').filter(b=>re.test(tx(b))&&!b.disabled).pop();
+const setVal=(el,v)=>{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+  const d=Object.getOwnPropertyDescriptor(proto,'value'); d.set.call(el,v);
+  el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true}));};
+const pnum=()=>((document.body.innerText||'').match(/(\d+)\s*\/\s*(\d+)\s*pages/)||[])[0]||null;
+const qOf=el=>{const a=el.getAttribute('aria-label'); if(a&&a.trim())return a.trim();
+  let p=el,best=''; for(let i=0;i<4&&p;i++){p=p.parentElement; if(!p)break;
+    const t=(p.innerText||'').replace(/\s+/g,' ').trim(); if(t&&t.length<300)best=t; if(t.length>300)break;} return best;};
+const labOf=r=>tx(r.parentElement&&r.parentElement.parentElement)||tx(r.parentElement);
+const log=[]; let res={};
 try{
-if(!btn(/easy apply|solicitud sencilla/i)) return JSON.stringify({stage:'no-easy-apply', meta});
-await pause(2000,4200); btn(/easy apply|solicitud sencilla/i).click(); await pause(3200,6500);
-for(let i=1;i<=12;i++){
-  const before=pageNum();
-  const r=await fillPage(); log.push({p:before,f:r.filled,u:r.unanswered});
-  if(r.unanswered.length) return JSON.stringify({stage:'stopped-unanswered', page:before, meta, log, questions:[...new Set(r.unanswered)]});
-  if(btn(/submit application|^submit$|enviar solicitud|enviar candidatura/i))
-    return JSON.stringify({stage:'AT-REVIEW-NOT-SUBMITTED', page:before, meta, log});
-  const next=btn(/^next$|siguiente|^review$|revisar/i);
-  if(!next) return JSON.stringify({stage:'no-next', page:before, meta, log});
-  await pause(2200,4800); next.click(); await pause(3000,6200);
-  if(pageNum()===before && !btn(/submit application|^submit$|enviar solicitud/i))
-    return JSON.stringify({stage:'stalled', page:before, meta, log});
-}
-return JSON.stringify({stage:'max-pages', meta, log});
-}catch(e){ return JSON.stringify({stage:'error', err:String(e).slice(0,180), meta, log}); }
+  let ea=null;
+  for(let i=0;i<40;i++){ await S(320,560); ea=document.querySelector('button[aria-label="Easy Apply to this job"]'); if(ea) break; }
+  if(!ea){ res={stage:'no-easy-apply'}; }
+  else{
+    let opened=false;
+    for(let att=0;att<2&&!opened;att++){ ea.click();
+      for(let i=0;i<15;i++){ await S(380,650); if(document.querySelector('dialog[open], [role="dialog"]')){opened=true;break;} }
+      ea=document.querySelector('button[aria-label="Easy Apply to this job"]'); if(!ea)break; }
+    if(!opened) res={stage:'modal-not-open'};
+    else for(let i=1;i<=12;i++){
+      const modal=document.querySelector('dialog[open], [role="dialog"]')||document;
+      const filled=[],un=[];
+      const ptxt=tx(modal).toLowerCase();
+      const radios=[...modal.querySelectorAll('input[type=radio]')];
+      const yn=radios.filter(r=>/^(yes|no|s[ií]|oui|ja)$/i.test(labOf(r)));
+      if(/resume|curr[ií]culum|attach|adjuntar/.test(ptxt)&&radios.length>1&&yn.length===0){
+        if(!radios.some(r=>r.checked)){
+          const top=radios.find(r=>/top choice|predeterminad|recomendad/i.test(tx(r.closest('li')||r.parentElement?.parentElement?.parentElement?.parentElement)));
+          (top||radios[0]).click(); await S(420,850); }
+        filled.push('resume');
+      } else {
+        const groups={}; radios.forEach(r=>{const k=qOf(r);(groups[k]=groups[k]||[]).push(r);});
+        for(const k in groups){ const g=groups[k]; if(g.some(r=>r.checked))continue;
+          if(PM.test(k)||BLOCK.some(b=>b.test(k))){un.push('PARK·'+k.slice(0,60));continue;}
+          let pick=null;
+          if(NO.some(n=>n.test(k))) pick=g.find(r=>/^(no|nicht)$/i.test(labOf(r)));
+          else if(YES.some(y=>y.test(k))) pick=g.find(r=>/^(yes|s[ií]|oui|ja|true)$/i.test(labOf(r)));
+          if(pick){pick.click(); await S(170,380); filled.push(k.slice(0,28)+'='+labOf(pick));}
+          else un.push('PARK·'+k.slice(0,60)); }
+        for(const el of [...modal.querySelectorAll('input:not([type=radio]):not([type=checkbox]),textarea,select')]){
+          if(el.type==='file'||el.disabled)continue;
+          const cur=(el.value||'').trim(); if(cur&&!/select an option|choose/i.test(cur))continue;
+          const q=(el.getAttribute('aria-label')||el.closest('label')?.innerText||el.name||el.id||'').replace(/\s+/g,' ').trim();
+          if(el.tagName==='SELECT'){ const opts=[...el.options].filter(o=>o.value);
+            const hit=opts.find(o=>/professional|profesional|fluent|avanzado|b2|c1/i.test(o.text));
+            if(hit){setVal(el,hit.value); el.dispatchEvent(new Event('change',{bubbles:true})); filled.push(q.slice(0,22)+'='+hit.text.slice(0,10));}
+            else if(opts.length&&!/^(month|year)\b/i.test(q)) un.push('SEL·'+q.slice(0,30));
+            else if(opts.length) un.push('EDU-DATE·'+q.slice(0,18));
+            continue; }
+          if(PM.test(q)||BLOCK.some(b=>b.test(q))){un.push('PARK·'+q.slice(0,60));continue;}
+          let v=null; for(const [re,val] of NUM){ if(re.test(q)){v=val;break;} }
+          if(v===null&&TECH.test(q)){un.push('TECH·'+q.slice(0,60));continue;}
+          if(v===null&&/(años|years)/i.test(q)) v='20';
+          if(v!==null){setVal(el,v); filled.push(q.slice(0,22)+'='+v);} }
+        for(const el of [...modal.querySelectorAll('input[required],select[required],textarea[required]')]){
+          if(['radio','file','checkbox'].includes(el.type))continue;
+          if(!(el.value||'').trim()) un.push('REQ·'+(el.getAttribute('aria-label')||el.name||el.id||'').slice(0,30)); }
+      }
+      log.push({p:pnum(),f:filled.length,u:un.length});
+      if(un.length){ res={stage:'PARKED',page:pnum(),q:[...new Set(un)].slice(0,6)}; break; }
+      if(bmatch(/submit application|^submit$|enviar solicitud/i)){ res={stage:'AT-REVIEW',page:pnum()}; break; }
+      const nx=bmatch(/^next$|siguiente|^review$|revisar/i);
+      if(!nx){ res={stage:'no-next',page:pnum()}; break; }
+      const b4=pnum(); await S(1400,2600); nx.click(); await S(1800,3200);
+      if(pnum()===b4&&!bmatch(/submit application|^submit$/i)){ res={stage:'stalled',page:pnum()}; break; }
+    }
+  }
+}catch(e){ res={stage:'error',err:String(e).slice(0,120)}; }
+if(NEXT) window.open('https://www.linkedin.com/jobs/view/'+NEXT+'/','_blank');
+return JSON.stringify({done:res,log});

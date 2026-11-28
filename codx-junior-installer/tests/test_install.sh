@@ -396,6 +396,23 @@ else
     fail "install log lives inside the installation folder"
 fi
 CHECKED=$((CHECKED + 1))
+INNER_ENV="${FILES_HOME}/data/config/codx-junior.env"
+if grep -q '^CODX_JUNIOR_ACTIVE_FEATURES=core$' "${INNER_ENV}" 2>/dev/null \
+    && grep -q '^CODX_JUNIOR_VAULT_KEY=..*' "${INNER_ENV}" 2>/dev/null; then
+    pass "inner DIND env is seeded with the core profile and the vault key"
+else
+    fail "inner DIND env is seeded with the core profile and the vault key" \
+        "$(grep -E 'ACTIVE_FEATURES|VAULT_KEY' "${INNER_ENV}" 2>/dev/null | head -n2)"
+fi
+CHECKED=$((CHECKED + 1))
+if grep -q 'CODX_JUNIOR_IMAGE: "codxjuniorai/codx-junior:latest"' \
+    "${FILES_HOME}/docker-compose.yaml" 2>/dev/null; then
+    pass "fresh install targets the latest app image"
+else
+    fail "fresh install targets the latest app image" \
+        "$(grep CODX_JUNIOR_IMAGE "${FILES_HOME}/docker-compose.yaml" 2>/dev/null)"
+fi
+CHECKED=$((CHECKED + 1))
 if [[ ! -s "${SYSTEMCTL_LOG}" ]]; then
     pass "installer does not call systemctl"
 else

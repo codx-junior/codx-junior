@@ -2252,6 +2252,52 @@ sync_dind_wrapper_image() {
     log "Updated the DIND wrapper image: ${current} -> ${image}"
 }
 
+# The inner installer is baked into the :dind image, which is published
+# separately from the app and may be older than this installer. It forwards only
+# the settings it knows, so newer keys would never reach the app. The inner
+# compose reads /data/config/codx-junior.env through env_file (a bind mount of
+# ${DATA_DIR}) and the inner installer preserves keys it does not know, so seed
+# them here: a fresh install then runs the core profile and can open its vault
+# on whatever app image was pulled.
+seed_dind_inner_env() {
+    [[ "${MODE}" == "dind" && "${DRY_RUN}" != "1" ]] || return 0
+    local inner_env="${DATA_DIR}/config/codx-junior.env"
+    if ! mkdir -p "$(dirname "${inner_env}")" 2>/dev/null; then
+        warn "could not create $(dirname "${inner_env}"); the inner app may run the default profile"
+        return 0
+    fi
+    set_env_var CODX_JUNIOR_ACTIVE_FEATURES "${ACTIVE_FEATURES}" "${inner_env}"
+    local vault_key=""
+    vault_key="$(sed -n 's/^CODX_JUNIOR_VAULT_KEY=//p' "${ENV_FILE}" 2>/dev/null | head -n1)"
+    if [[ -n "${vault_key}" ]]; then
+        set_env_var CODX_JUNIOR_VAULT_KEY "${vault_key}" "${inner_env}"
+    else
+        warn "no vault key in ${ENV_FILE}; the inner app cannot open the secrets vault"
+    fi
+    log "Seeded inner DIND settings in ${inner_env}"
+}
+
+# Profile the running app reports ("core", "all" or "custom"), best effort.
+# Empty when the app cannot be reached (e.g. still starting).
+app_feature_profile() {
+    local raw=""
+    if [[ "${MODE}" == "dind" ]]; then
+        raw="$(docker exec "${INSTANCE}" docker exec codx-junior \
+            sh -c 'curl -s -m 5 http://127.0.0.1:19980/api/features' 2>/dev/null || true)"
+    else
+        raw="$(docker exec "${INSTANCE}" \
+            sh -c 'curl -s -m 5 http://127.0.0.1:19980/api/features' 2>/dev/null || true)"
+    fi
+    printf '%s' "${raw}" | sed -n 's/.*"profile":"\([^"]*\)".*/\1/p'
+}
+
+expected_feature_profile() {
+    case "${ACTIVE_FEATURES}" in
+        core|all) printf '%s' "${ACTIVE_FEATURES}" ;;
+        *) printf 'custom' ;;
+    esac
+}
+
 install_dind() {
     if [[ -z "${RUNTIME_DIR}" ]]; then
         resolve_runtime
@@ -2341,6 +2387,7 @@ install_dind() {
     fi
 
     write_settings
+    seed_dind_inner_env
     write_compose_wrapper
 
     log "Starting DIND instance ${INSTANCE} (app=${DIND_MODE}, traefik=${TRAEFIK_MODE})"
@@ -2353,6 +2400,16 @@ install_dind() {
     wait_health
     if [[ "${MODE}" == "dind" ]]; then
         log "Inner installer log: docker logs ${INSTANCE} (it also writes /var/log/inner-install.log inside the wrapper)"
+    fi
+    local reported_profile="" expected_profile=""
+    expected_profile="$(expected_feature_profile)"
+    reported_profile="$(app_feature_profile)"
+    if [[ -z "${reported_profile}" ]]; then
+        : # the app may still be starting; `doctor` reports the profile later
+    elif [[ "${reported_profile}" == "${expected_profile}" ]]; then
+        log "Feature profile: ${reported_profile}"
+    else
+        warn "the app reports feature profile '${reported_profile}', expected '${expected_profile}'"
     fi
     write_cli
     cleanup_legacy_outside_files
@@ -2925,6 +2982,17 @@ run_doctor() {
         echo "unless-stopped (Docker starts it at boot)"
     else
         echo "${restart_policy:-unknown} (expected unless-stopped)"
+    fi
+    printf 'features      : '
+    local reported_profile="" expected_profile=""
+    expected_profile="$(expected_feature_profile)"
+    reported_profile="$(app_feature_profile)"
+    if [[ -z "${reported_profile}" ]]; then
+        echo "unknown (app not reachable)"
+    elif [[ "${reported_profile}" == "${expected_profile}" ]]; then
+        echo "${reported_profile}"
+    else
+        echo "${reported_profile} (expected ${expected_profile})"
     fi
     printf 'proxy network : '
     if docker network inspect "${PROXY_NETWORK}" >/dev/null 2>&1; then echo "${PROXY_NETWORK} exists"; else echo "${PROXY_NETWORK} missing"; [[ "${TRAEFIK_MODE}" == "slave" ]] && rc=1; fi

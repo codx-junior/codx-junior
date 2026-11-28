@@ -73,7 +73,8 @@ instance settings file and preserved on upgrade; re-run with
 
 `CODX_JUNIOR_ACTIVE_FEATURES` may also be set in the environment. An
 **unset** value means `all` (the historical developer behaviour); the installer
-always writes an explicit `core` for a new 0.0.1 installation.
+always writes an explicit `core` for a new 0.0.1 installation, including the
+inner stack of a DIND instance started by an older wrapper image.
 
 ## Development option
 
@@ -223,6 +224,14 @@ Every DIND install/update pulls the latest
 local image. Use `--no-pull` only when you intentionally run a local image, or
 `--build-dind` to build it. If the pulled digest changes, the wrapper is
 force-recreated.
+
+The `:dind` wrapper is published separately from the app, so the inner installer
+baked into it can be older than this installer. Before starting the wrapper, the
+installer seeds the inner settings file (`<data>/config/codx-junior.env`, which
+the inner compose reads through `env_file`) with the feature profile and the
+vault key. A fresh install therefore ends with the requested profile — `core`
+by default — and a working vault, on whichever app image was pulled (`latest`
+unless `--image` is given).
 
 `--update` (or the `update` command) **always** recreates the DIND wrapper,
 even when the DIND digest did not change: the wrapper entrypoint is what pulls

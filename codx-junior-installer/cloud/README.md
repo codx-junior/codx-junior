@@ -208,7 +208,6 @@ Flags of the same name exist for everything (`--provider`, `--key`, `--port`,
 | `/opt/codx-junior/projects` | your projects |
 | `/etc/codx-junior/settings.env` | the input settings when the caller passes it (mode 600) |
 | `/opt/codx-junior/bin/codx-junior` | operations CLI (add `bin/` to `PATH` for the short name) |
-| `/opt/codx-junior/systemd/codx-junior.service` | optional unit template (not installed or enabled) |
 | `/var/log/codx-junior-install.log` | full install log (`bootstrap.sh` sets `CODX_JUNIOR_LOG`) |
 
 The key lives in the settings file (and in the input file when one is passed);

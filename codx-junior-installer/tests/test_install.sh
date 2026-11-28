@@ -5,7 +5,7 @@
 # No Docker, no network, no writes outside a throw-away directory:
 #   * shell functions `docker` and `systemctl` (exported to the installer)
 #     record every call and answer the probes;
-#   * installs run with --no-wait (some also with --no-systemd);
+#   * installs run with --no-wait;
 #   * --help / validation / dry-run cases never reach the daemon.
 #
 # Run from anywhere:
@@ -255,7 +255,7 @@ DIND_UP_HOME="$(new_home dind-upgrade)"
 DIND_ARGS=(--mode dind --traefik master --domain dind.example.com
            --acme-email ops@example.com --provider deepseek --key sk-test
            --home "${DIND_UP_HOME}" --instance cjdinupdate
-           --no-wait --no-systemd --no-pull)
+           --no-wait --no-pull)
 run "${ROOT}" bash "${INSTALLER}" "${DIND_ARGS[@]}"
 : >"${STUB_LOG}"
 run "${ROOT}" bash "${INSTALLER}" "${DIND_ARGS[@]}" --update \
@@ -279,7 +279,7 @@ fi
 HOME_DIR="$(new_home installed)"
 : >"${STUB_LOG}"
 run "${ROOT}" bash "${INSTALLER}" --mode local --provider deepseek --key sk-test \
-    --home "${HOME_DIR}" --instance cjinstalled --port 18081 --no-wait --no-systemd --no-pull
+    --home "${HOME_DIR}" --instance cjinstalled --port 18081 --no-wait --no-pull
 CHECKED=$((CHECKED + 1))
 if [[ ${RUN_RC} -eq 0 ]]; then pass "stubbed local install exits 0"; else fail "stubbed local install exits 0" "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"; fi
 CHECKED=$((CHECKED + 1))
@@ -346,8 +346,9 @@ else
 fi
 
 # --- 8b. nothing is written outside the installation folder ------------------
-# Older versions copied a CLI to /usr/local/bin and a systemd unit to
-# /etc/systemd/system. Both live inside --home now, and the unit is a template:
+# Containers carry restart: unless-stopped, so Docker starts them at boot and
+# there is no systemd unit at all. Older versions copied a CLI to
+# /usr/local/bin and a unit to /etc/systemd/system: neither may come back, and
 # the installer must not call systemctl.
 FILES_HOME="$(new_home files-home)"
 : >"${STUB_LOG}"
@@ -359,9 +360,9 @@ run "${ROOT}" bash "${INSTALLER}" --mode dind --traefik slave \
     --instance cjfiles --no-wait --no-pull
 CHECKED=$((CHECKED + 1))
 if [[ ${RUN_RC} -eq 0 ]]; then
-    pass "install without --no-systemd exits 0"
+    pass "dind install with the Docker restart policy exits 0"
 else
-    fail "install without --no-systemd exits 0" "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"
+    fail "dind install with the Docker restart policy exits 0" "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"
 fi
 CHECKED=$((CHECKED + 1))
 if [[ -x "${FILES_HOME}/bin/codx-junior-cjfiles" ]]; then
@@ -370,10 +371,16 @@ else
     fail "CLI is created inside the installation folder"
 fi
 CHECKED=$((CHECKED + 1))
-if [[ -f "${FILES_HOME}/systemd/codx-junior-cjfiles.service" ]]; then
-    pass "systemd unit is written as a template inside --home"
+if grep -q 'restart: unless-stopped' "${FILES_HOME}/docker-compose.yaml" 2>/dev/null; then
+    pass "containers restart with Docker, not systemd"
 else
-    fail "systemd unit is written as a template inside --home"
+    fail "containers restart with Docker, not systemd"
+fi
+CHECKED=$((CHECKED + 1))
+if [[ ! -e "${FILES_HOME}/systemd" ]]; then
+    pass "no systemd unit is written"
+else
+    fail "no systemd unit is written"
 fi
 CHECKED=$((CHECKED + 1))
 if [[ ! -e /usr/local/bin/codx-junior-cjfiles ]] \
@@ -471,7 +478,7 @@ fi
 FEATURES_HOME="$(new_home features)"
 run "${ROOT}" bash "${INSTALLER}" --mode local --provider deepseek --key sk-test \
     --home "${FEATURES_HOME}" --instance cjfeatures --port 18087 \
-    --no-wait --no-systemd --no-pull
+    --no-wait --no-pull
 CHECKED=$((CHECKED + 1))
 if [[ ${RUN_RC} -eq 0 ]] && grep -q '^CODX_JUNIOR_ACTIVE_FEATURES=core$' "${FEATURES_HOME}/config/cjfeatures.env" 2>/dev/null; then
     pass "a default install writes the core (workspace-mode) feature profile"
@@ -489,7 +496,7 @@ fi
 FEATURES_ALL_HOME="$(new_home features-all)"
 run "${ROOT}" bash "${INSTALLER}" --mode local --provider deepseek --key sk-test \
     --home "${FEATURES_ALL_HOME}" --instance cjfeaturesall --port 18088 \
-    --features all --no-wait --no-systemd --no-pull
+    --features all --no-wait --no-pull
 CHECKED=$((CHECKED + 1))
 if [[ ${RUN_RC} -eq 0 ]] && grep -q '^CODX_JUNIOR_ACTIVE_FEATURES=all$' "${FEATURES_ALL_HOME}/config/cjfeaturesall.env" 2>/dev/null; then
     pass "--features all opts into the full product"
@@ -501,7 +508,7 @@ fi
 FEATURES_FULL_HOME="$(new_home features-full)"
 run "${ROOT}" bash "${INSTALLER}" --mode local --provider deepseek --key sk-test \
     --home "${FEATURES_FULL_HOME}" --instance cjfeaturesfull --port 18089 \
-    --full-featured --no-wait --no-systemd --no-pull
+    --full-featured --no-wait --no-pull
 CHECKED=$((CHECKED + 1))
 if [[ ${RUN_RC} -eq 0 ]] && grep -q '^CODX_JUNIOR_ACTIVE_FEATURES=all$' "${FEATURES_FULL_HOME}/config/cjfeaturesfull.env" 2>/dev/null; then
     pass "--full-featured is the full-product alias"

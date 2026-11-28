@@ -296,12 +296,13 @@ irreversible and always asks for confirmation unless `--confirm-delete` is set.
 
 `--update` is the only refresh command; `--upgrade` is not accepted.
 
-Everything the installer creates stays inside `--home`: the optional systemd
-unit is written as a template to `<home>/systemd/` and the
-`codx-junior-<instance>` CLI to `<home>/bin/`. Nothing is written to
-`/usr/local/bin` or `/etc/systemd/system`; copy the unit there yourself if you
-want systemd to start the stack on boot. Upgrading removes the
-`/usr/local/bin` and `/etc/systemd/system` copies that older versions left
+codx-junior installs as Docker containers only (DIND or a host Docker server).
+Every service carries `restart: unless-stopped`, so Docker starts the stack
+again after a reboot: there is no systemd unit and the installer never calls
+`systemctl`. Everything the installer creates stays inside `--home` — the
+`codx-junior-<instance>` CLI in `<home>/bin/` and the install log in
+`<home>/install.log`. Nothing is written to `/usr/local/bin` or
+`/etc/systemd/system`; upgrading removes the copies that older versions left
 behind.
 
 ### Whole-repo security scans

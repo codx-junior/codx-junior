@@ -196,7 +196,7 @@ Features:
   --sysbox                  DIND: runtime sysbox-runc, privileged=false
 
 Lifecycle:
-  --systemd / --no-systemd  write the optional unit inside --home / skip it
+  --systemd / --no-systemd  deprecated no-ops (Docker restarts the containers)
   --no-cli                  do not create <home>/bin/codx-junior-<instance>
   --no-wait                 do not wait for the health check
   --skip-tls-wait           wait for the app, not for the public certificate
@@ -1057,7 +1057,6 @@ MODE_CLI=0
 NO_TLS_CLI=0
 COWORKING="${CODX_JUNIOR_COWORKING:-0}"
 ALLOW_PRIVILEGED="${CODX_ALLOW_PRIVILEGED:-0}"
-SYSTEMD="${CODX_SYSTEMD:-}"
 NO_WAIT="${CODX_NO_WAIT:-0}"
 SKIP_TLS_WAIT="${CODX_SKIP_TLS_WAIT:-0}"
 NO_PULL="${CODX_NO_PULL:-0}"
@@ -1183,9 +1182,12 @@ while [[ $# -gt 0 ]]; do
         --dind-image)           need "$@"; DIND_IMAGE="$2"; shift 2 ;;
         --dind-image=*)         DIND_IMAGE="${1#*=}"; shift ;;
         --sysbox)               SYSBOX=1; shift ;;
-        --systemd)              SYSTEMD=1; shift ;;
+        # Docker's `unless-stopped` policy starts every container at boot, so
+        # there is no systemd integration any more. The old flags stay accepted
+        # as no-ops so existing automation does not break.
+        --systemd)              shift ;;
         --no-cli)               CLI=0; shift ;;
-        --no-systemd)           SYSTEMD=0; shift ;;
+        --no-systemd)           shift ;;
         --no-wait)              NO_WAIT=1; shift ;;
         --skip-tls-wait)        SKIP_TLS_WAIT=1; shift ;;
         --no-pull)              NO_PULL=1; shift ;;
@@ -1517,19 +1519,6 @@ if [[ "${BIND_ADDRESS_CLI}" == "0" && -z "${CODX_BIND_ADDRESS:-}" ]]; then
         BIND_ADDRESS="0.0.0.0"
     fi
 fi
-if [[ -z "${SYSTEMD}" ]]; then
-    if [[ "${CONTAINER}" == "1" || ( "${DEV_MODE}" == "1" && "${MODE}" != "dind" ) ]]; then
-        SYSTEMD=0
-    elif [[ "${MODE}" == "dind" ]]; then
-        # The wrapper container must come back after a host reboot even when
-        # its inner mode is localhost.
-        SYSTEMD=1
-    elif [[ "${EFFECTIVE_MODE}" == "local" ]]; then
-        SYSTEMD=0
-    else
-        SYSTEMD=1
-    fi
-fi
 if [[ "${CONTAINER}" == "1" || ( "${DEV_MODE}" == "1" && "${MODE}" != "dind" ) ]]; then
     CLI=0
 elif [[ "${MODE}" != "dind" && "${EFFECTIVE_MODE}" == "local" ]]; then
@@ -1608,8 +1597,8 @@ RUNTIME_DIR=""
 SRC_DIR=""
 COMPOSE_READY=0
 
-# Copy the installer assets into the installation root. systemd and the
-# generated wrapper must never depend on a checkout the operator may delete.
+# Copy the installer assets into the installation root. The generated wrapper
+# must never depend on a checkout the operator may delete.
 persist_runtime() {
     local source_dir="$1"
     local lib="${HOME_DIR}/lib"
@@ -2017,50 +2006,6 @@ CLI
     log "CLI: ${local_bin} (status|logs|down|update|remove|doctor|config)"
 }
 
-# --- optional systemd unit --------------------------------------------------
-# Written as a template inside the installation folder. The installer never
-# writes /etc/systemd/system and never enables a service: copy it yourself if
-# you want systemd to start the stack on boot.
-write_systemd_unit() {
-    [[ "${SYSTEMD}" == "1" ]] || return 0
-
-    local unit_name
-    if [[ "${INSTANCE}" == "codx-junior" ]]; then
-        unit_name="codx-junior.service"
-    else
-        unit_name="codx-junior-${INSTANCE}.service"
-    fi
-    local wrapper="${HOME_DIR}/bin/codx-junior-compose"
-    local unit_dir="${HOME_DIR}/systemd"
-    local unit="${unit_dir}/${unit_name}"
-    mkdir -p "${unit_dir}"
-    cat > "${unit}" <<UNIT
-[Unit]
-Description=codx-junior (${INSTANCE})
-Documentation=https://github.com/codx-junior/codx-junior
-After=docker.service network-online.target
-Wants=network-online.target
-Requires=docker.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-WorkingDirectory="${RUNTIME_DIR}"
-EnvironmentFile=-${ENV_FILE}
-ExecStart=/bin/bash "${wrapper}" up -d --remove-orphans
-ExecStop=/bin/bash "${wrapper}" down
-ExecReload=/bin/bash "${wrapper}" up -d --remove-orphans
-TimeoutStartSec=0
-TimeoutStopSec=120
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    chmod 644 "${unit}" 2>/dev/null || true
-    log "systemd unit (template, not installed): ${unit}"
-    log "  optional: sudo cp ${unit} /etc/systemd/system/ && sudo systemctl enable --now ${unit_name}"
-}
-
 # Older installer versions wrote a CLI to /usr/local/bin and a unit to
 # /etc/systemd/system. The names are ours, so an upgrade removes the stale
 # copies instead of leaving parts of the installation outside --home.
@@ -2409,7 +2354,6 @@ install_dind() {
     if [[ "${MODE}" == "dind" ]]; then
         log "Inner installer log: docker logs ${INSTANCE} (it also writes /var/log/inner-install.log inside the wrapper)"
     fi
-    write_systemd_unit
     write_cli
     cleanup_legacy_outside_files
     open_firewall
@@ -2464,7 +2408,7 @@ summary() {
    settings : ${settings} (mode 600)
    instance : ${INSTANCE}
    compose  : ${RUNTIME_DIR}
-   unit     : $([[ "${SYSTEMD}" == "1" ]] && { [[ "${INSTANCE}" == "codx-junior" ]] && echo "${HOME_DIR}/systemd/codx-junior.service (optional, not enabled)" || echo "${HOME_DIR}/systemd/codx-junior-${INSTANCE}.service (optional, not enabled)"; } || echo "not generated")
+   restart  : unless-stopped (Docker starts the containers at boot)
    log      : ${CODX_JUNIOR_LOG}
 
  Manage
@@ -2512,7 +2456,6 @@ coworking=${COWORKING}
 hidden=${HIDDEN}
 features=${ACTIVE_FEATURES}
 active_features=${ACTIVE_FEATURE_LIST// /,}
-systemd=${SYSTEMD}
 dind_image=${DIND_IMAGE}
 sysbox=${SYSBOX}
 CONFIG
@@ -2599,7 +2542,6 @@ run_install() {
 
     wait_health
     apply_bootstrap
-    write_systemd_unit
     write_cli
     cleanup_legacy_outside_files
     open_firewall
@@ -2717,6 +2659,7 @@ run_remove() {
     add_file "${CODX_JUNIOR_LOG:-}"
     add_file "${HOME_DIR}/lib"
     add_file "${HOME_DIR}/bin"
+    # Only older versions created this; listed so removal cleans it up.
     add_file "${HOME_DIR}/systemd"
     add_file "${HOME_DIR}/config"
     local cli_name="codx-junior-${INSTANCE}"
@@ -2975,8 +2918,14 @@ run_doctor() {
     if docker compose version >/dev/null 2>&1; then echo "ok ($(docker compose version --short 2>/dev/null || echo v2))"; else echo "MISSING"; rc=1; fi
     printf 'git           : '
     if command -v git >/dev/null 2>&1; then echo "ok"; else echo "missing (only needed to download the source)"; fi
-    printf 'systemd       : '
-    if [[ -d /run/systemd/system ]]; then echo "ok"; else echo "not PID 1 (the unit is skipped)"; fi
+    printf 'restart       : '
+    local restart_policy=""
+    restart_policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "${INSTANCE}" 2>/dev/null || true)"
+    if [[ "${restart_policy}" == "unless-stopped" ]]; then
+        echo "unless-stopped (Docker starts it at boot)"
+    else
+        echo "${restart_policy:-unknown} (expected unless-stopped)"
+    fi
     printf 'proxy network : '
     if docker network inspect "${PROXY_NETWORK}" >/dev/null 2>&1; then echo "${PROXY_NETWORK} exists"; else echo "${PROXY_NETWORK} missing"; [[ "${TRAEFIK_MODE}" == "slave" ]] && rc=1; fi
     printf 'port 80/443   : '

@@ -52,7 +52,6 @@ ARGS=(
     --projects /data/projects
     --env-file /data/config/codx-junior.env
     --instance codx-junior
-    --no-systemd
     --coworking
     --skip-tls-wait
 )

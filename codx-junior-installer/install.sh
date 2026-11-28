@@ -302,6 +302,62 @@ ask_yesno() {
     done
 }
 
+# --- settings file writer ---------------------------------------------------
+# Defined before every caller: the interactive wizard (top level) and
+# write_dind_instance_files both run before the rest of the file is parsed.
+set_env_var() {
+    local key="$1" value="$2" file="$3"
+    # Compose interpolates `$` in env files; write the literal escape so a key
+    # or password containing `$` survives.
+    value="${value//\$/\$\$}"
+    mkdir -p "$(dirname "${file}")"
+    [[ -f "${file}" ]] || { : > "${file}"; chmod 600 "${file}" 2>/dev/null || true; }
+    if grep -Eq "^#?[[:space:]]*${key}=" "${file}"; then
+        awk -v k="${key}" -v v="${value}" '
+            $0 ~ "^#?[[:space:]]*" k "=" && !done { print k "=" v; done=1; next }
+            { print }
+        ' "${file}" > "${file}.tmp"
+        mv "${file}.tmp" "${file}"
+    else
+        printf '%s=%s\n' "${key}" "${value}" >> "${file}"
+    fi
+    chmod 600 "${file}" 2>/dev/null || true
+}
+
+drop_env_var() {
+    local key="$1" file="$2"
+    [[ -f "${file}" ]] || return 0
+    grep -vE "^#?[[:space:]]*${key}=" "${file}" > "${file}.tmp" || true
+    mv "${file}.tmp" "${file}"
+    chmod 600 "${file}" 2>/dev/null || true
+}
+
+# A Fernet key is 32 random bytes, URL-safe base64 encoded (44 chars ending in
+# "="). The secrets vault cannot open without it, so a fresh install must
+# generate one instead of leaving an empty/undefined value behind.
+generate_vault_key() {
+    local key=""
+    if command -v openssl >/dev/null 2>&1; then
+        key="$(openssl rand -base64 32 2>/dev/null | tr '+/' '-_' | tr -d '\n')"
+    fi
+    if [[ -z "${key}" ]]; then
+        key="$(head -c 32 /dev/urandom 2>/dev/null | base64 2>/dev/null | tr '+/' '-_' | tr -d '\n')"
+    fi
+    [[ -n "${key}" ]] || die "cannot generate the secrets vault key"
+    printf '%s' "${key}"
+}
+
+# Add the vault key to an existing env file without rotating a key that is
+# already there (rotating would make every stored secret unreadable).
+ensure_vault_key() {
+    local file="$1" current=""
+    current="$(sed -n 's/^CODX_JUNIOR_VAULT_KEY=//p' "${file}" 2>/dev/null | head -n1)"
+    if [[ -z "${current}" ]]; then
+        set_env_var CODX_JUNIOR_VAULT_KEY "$(generate_vault_key)" "${file}"
+        log "Generated the secrets vault key in ${file}"
+    fi
+}
+
 write_dind_instance_files() {
     local domain="${1:-}"
     local prompt="${2:-0}"
@@ -1743,60 +1799,7 @@ print_compose_command() {
     printf '\n'
 }
 
-# --- settings file writer ---------------------------------------------------
-set_env_var() {
-    local key="$1" value="$2" file="$3"
-    # Compose interpolates `$` in env files; write the literal escape so a key
-    # or password containing `$` survives.
-    value="${value//\$/\$\$}"
-    mkdir -p "$(dirname "${file}")"
-    [[ -f "${file}" ]] || { : > "${file}"; chmod 600 "${file}" 2>/dev/null || true; }
-    if grep -Eq "^#?[[:space:]]*${key}=" "${file}"; then
-        awk -v k="${key}" -v v="${value}" '
-            $0 ~ "^#?[[:space:]]*" k "=" && !done { print k "=" v; done=1; next }
-            { print }
-        ' "${file}" > "${file}.tmp"
-        mv "${file}.tmp" "${file}"
-    else
-        printf '%s=%s\n' "${key}" "${value}" >> "${file}"
-    fi
-    chmod 600 "${file}" 2>/dev/null || true
-}
-
-drop_env_var() {
-    local key="$1" file="$2"
-    [[ -f "${file}" ]] || return 0
-    grep -vE "^#?[[:space:]]*${key}=" "${file}" > "${file}.tmp" || true
-    mv "${file}.tmp" "${file}"
-    chmod 600 "${file}" 2>/dev/null || true
-}
-
-# A Fernet key is 32 random bytes, URL-safe base64 encoded (44 chars ending in
-# "="). The secrets vault cannot open without it, so a fresh install must
-# generate one instead of leaving an empty/undefined value behind.
-generate_vault_key() {
-    local key=""
-    if command -v openssl >/dev/null 2>&1; then
-        key="$(openssl rand -base64 32 2>/dev/null | tr '+/' '-_' | tr -d '\n')"
-    fi
-    if [[ -z "${key}" ]]; then
-        key="$(head -c 32 /dev/urandom 2>/dev/null | base64 2>/dev/null | tr '+/' '-_' | tr -d '\n')"
-    fi
-    [[ -n "${key}" ]] || die "cannot generate the secrets vault key"
-    printf '%s' "${key}"
-}
-
-# Add the vault key to an existing env file without rotating a key that is
-# already there (rotating would make every stored secret unreadable).
-ensure_vault_key() {
-    local file="$1" current=""
-    current="$(sed -n 's/^CODX_JUNIOR_VAULT_KEY=//p' "${file}" 2>/dev/null | head -n1)"
-    if [[ -z "${current}" ]]; then
-        set_env_var CODX_JUNIOR_VAULT_KEY "$(generate_vault_key)" "${file}"
-        log "Generated the secrets vault key in ${file}"
-    fi
-}
-
+# --- installer state --------------------------------------------------------
 # Save the resolved selections before any slow work (Docker install, image build,
 # pull). A failed/aborted install therefore still offers the same answers next
 # time. This is deliberately separate from the instance settings file.

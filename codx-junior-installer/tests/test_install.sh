@@ -660,6 +660,50 @@ else
     fail "dind slave keeps the public domain"
 fi
 
+# --- 11b. instance files are written before the wizard confirms --------------
+# The wizard writes the DIND instance files (env, compose, vault key) before the
+# final confirm, so every helper that write path uses must already be defined.
+# --dry-run skips that code entirely, which is how a definition-order bug once
+# shipped; this case runs the real path and stops at the confirm prompt.
+DIND_FILES_HOME="${TMP}/target-dind-files"
+run_input "${DIND_FILES_HOME}
+dind
+n
+demo.codx-junior.ai
+slave
+traefik
+letsencrypt
+websecure
+y
+
+
+
+
+deepseek
+sk-test
+
+n" "${ROOT}" bash "${INSTALLER}"
+CHECKED=$((CHECKED + 1))
+if [[ ${RUN_RC} -eq 0 ]] && out_has "cancelled" && ! err_has "command not found"; then
+    pass "dind wizard writes the instance files before confirming"
+else
+    fail "dind wizard writes the instance files before confirming" \
+        "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"
+fi
+CHECKED=$((CHECKED + 1))
+DIND_VAULT_KEY="$(sed -n 's/^CODX_JUNIOR_VAULT_KEY=//p' "${DIND_FILES_HOME}/.env" 2>/dev/null)"
+if [[ "${#DIND_VAULT_KEY}" -eq 44 && "${DIND_VAULT_KEY}" == *= ]]; then
+    pass "instance env file gets a generated vault key"
+else
+    fail "instance env file gets a generated vault key" "length=${#DIND_VAULT_KEY}"
+fi
+CHECKED=$((CHECKED + 1))
+if grep -q "^CODX_JUNIOR_VAULT_KEY=${DIND_VAULT_KEY}$" "${TMP}/installer-state.env" 2>/dev/null; then
+    pass "saved selections carry the vault key"
+else
+    fail "saved selections carry the vault key"
+fi
+
 # --- 12. dev option -----------------------------------------------------------
 run_input "${TMP}/target-dev
 local

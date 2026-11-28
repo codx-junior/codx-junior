@@ -3,9 +3,9 @@
 # tests/test_install.sh — CLI/behaviour tests for the unified installer
 #
 # No Docker, no network, no writes outside a throw-away directory:
-#   * a shell function `docker` (exported to the installer) records every call
-#     and answers the probes;
-#   * installs run with --no-wait and --no-systemd;
+#   * shell functions `docker` and `systemctl` (exported to the installer)
+#     record every call and answer the probes;
+#   * installs run with --no-wait (some also with --no-systemd);
 #   * --help / validation / dry-run cases never reach the daemon.
 #
 # Run from anywhere:
@@ -92,6 +92,13 @@ docker() {
     esac
 }
 export -f docker
+
+# The installer must never call systemctl (the unit is only a template), and a
+# stray call here would touch the host running the tests.
+export SYSTEMCTL_LOG="${TMP}/systemctl.log"
+: >"${SYSTEMCTL_LOG}"
+systemctl() { printf '%s\n' "$*" >>"${SYSTEMCTL_LOG}"; return 0; }
+export -f systemctl
 
 new_home() { printf '%s/%s' "${TMP}" "$1"; }
 
@@ -336,6 +343,56 @@ if grep -q '^CODX_JUNIOR_MODE=local$' "${TMP}/installer-state.env" 2>/dev/null \
     pass "installer selections are saved for the next run"
 else
     fail "installer selections are saved for the next run"
+fi
+
+# --- 8b. nothing is written outside the installation folder ------------------
+# Older versions copied a CLI to /usr/local/bin and a systemd unit to
+# /etc/systemd/system. Both live inside --home now, and the unit is a template:
+# the installer must not call systemctl.
+FILES_HOME="$(new_home files-home)"
+: >"${STUB_LOG}"
+: >"${SYSTEMCTL_LOG}"
+run "${ROOT}" bash "${INSTALLER}" --mode dind --traefik slave \
+    --domain files.example.com --proxy-network docker_default \
+    --master-entrypoint websecure --master-cert-resolver letsencrypt \
+    --provider deepseek --key sk-test --home "${FILES_HOME}" \
+    --instance cjfiles --no-wait --no-pull
+CHECKED=$((CHECKED + 1))
+if [[ ${RUN_RC} -eq 0 ]]; then
+    pass "install without --no-systemd exits 0"
+else
+    fail "install without --no-systemd exits 0" "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"
+fi
+CHECKED=$((CHECKED + 1))
+if [[ -x "${FILES_HOME}/bin/codx-junior-cjfiles" ]]; then
+    pass "CLI is created inside the installation folder"
+else
+    fail "CLI is created inside the installation folder"
+fi
+CHECKED=$((CHECKED + 1))
+if [[ -f "${FILES_HOME}/systemd/codx-junior-cjfiles.service" ]]; then
+    pass "systemd unit is written as a template inside --home"
+else
+    fail "systemd unit is written as a template inside --home"
+fi
+CHECKED=$((CHECKED + 1))
+if [[ ! -e /usr/local/bin/codx-junior-cjfiles ]] \
+    && [[ ! -e /etc/systemd/system/codx-junior-cjfiles.service ]]; then
+    pass "installer writes nothing outside --home"
+else
+    fail "installer writes nothing outside --home"
+fi
+CHECKED=$((CHECKED + 1))
+if [[ -f "${FILES_HOME}/install.log" ]]; then
+    pass "install log lives inside the installation folder"
+else
+    fail "install log lives inside the installation folder"
+fi
+CHECKED=$((CHECKED + 1))
+if [[ ! -s "${SYSTEMCTL_LOG}" ]]; then
+    pass "installer does not call systemctl"
+else
+    fail "installer does not call systemctl" "$(cat "${SYSTEMCTL_LOG}")"
 fi
 
 # --- 9. saved selections become defaults ------------------------------------

@@ -296,8 +296,13 @@ irreversible and always asks for confirmation unless `--confirm-delete` is set.
 
 `--update` is the only refresh command; `--upgrade` is not accepted.
 
-On systemd hosts the installer registers `codx-junior.service` (or
-`codx-junior-<instance>.service`), and installs a `codx-junior` CLI.
+Everything the installer creates stays inside `--home`: the optional systemd
+unit is written as a template to `<home>/systemd/` and the
+`codx-junior-<instance>` CLI to `<home>/bin/`. Nothing is written to
+`/usr/local/bin` or `/etc/systemd/system`; copy the unit there yourself if you
+want systemd to start the stack on boot. Upgrading removes the
+`/usr/local/bin` and `/etc/systemd/system` copies that older versions left
+behind.
 
 ### Whole-repo security scans
 

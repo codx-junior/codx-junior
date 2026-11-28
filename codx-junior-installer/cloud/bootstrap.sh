@@ -17,6 +17,11 @@
 # =============================================================================
 set -euo pipefail
 
+# The installer logs inside the installation folder by default. Cloud-init owns
+# the host, so keep its log in /var/log: a failed boot stays diagnosable from
+# the provider console.
+export CODX_JUNIOR_LOG="${CODX_JUNIOR_LOG:-/var/log/codx-junior-install.log}"
+
 DEFAULT_REPO="https://github.com/codx-junior/codx-junior.git"
 DEFAULT_REF="main"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

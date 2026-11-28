@@ -45,7 +45,7 @@ chat works immediately.
 | File | What it is |
 |---|---|
 | `bootstrap.sh` | the unattended installer (this is the entry point) |
-| `codx-junior` | operations CLI, installed at `/usr/local/bin/codx-junior` |
+| `codx-junior` | operations CLI, installed at `/opt/codx-junior/bin/codx-junior` |
 | `cloud-init.yaml` | user-data for any cloud-init provider (Hetzner, DigitalOcean, OpenStack, Scaleway, …) |
 | `aws-user-data.sh` | EC2 user-data |
 | `gcp-startup-script.sh` | GCE `startup-script` metadata |
@@ -201,14 +201,15 @@ Flags of the same name exist for everything (`--provider`, `--key`, `--port`,
 | Path | Contents |
 |---|---|
 | `/opt/codx-junior/src` | git checkout of this repository (update with `codx-junior update`) |
-| `/opt/codx-junior/lib` | installer/runtime assets used by the systemd unit and CLI |
+| `/opt/codx-junior/lib` | installer/runtime assets used by the compose wrapper and CLI |
 | `/opt/codx-junior/config/<instance>.env` (or the `--env-file` you passed) | the settings file (mode 600 — **it holds the API key**) |
 | `/opt/codx-junior/data/settings` | global settings, users, chats (bind mount) |
 | `/opt/codx-junior/data/analytics` | AI logs, token usage (bind mount) |
 | `/opt/codx-junior/projects` | your projects |
 | `/etc/codx-junior/settings.env` | the input settings when the caller passes it (mode 600) |
-| `/usr/local/bin/codx-junior` | operations CLI |
-| `/var/log/codx-junior-install.log` | full install log |
+| `/opt/codx-junior/bin/codx-junior` | operations CLI (add `bin/` to `PATH` for the short name) |
+| `/opt/codx-junior/systemd/codx-junior.service` | optional unit template (not installed or enabled) |
+| `/var/log/codx-junior-install.log` | full install log (`bootstrap.sh` sets `CODX_JUNIOR_LOG`) |
 
 The key lives in the settings file (and in the input file when one is passed);
 both are mode 600. There are no settings/analytics named volumes in host mode:
@@ -267,7 +268,7 @@ scales down to 2 GB once the image is pulled if you do not build on the VM.
 ```bash
 codx-junior down
 docker volume rm codx-junior-settings codx-junior-analytics
-sudo rm -rf /opt/codx-junior /etc/codx-junior /etc/default/codx-junior /usr/local/bin/codx-junior
+sudo rm -rf /opt/codx-junior /etc/codx-junior /etc/default/codx-junior
 ```
 
 ## 12. Troubleshooting

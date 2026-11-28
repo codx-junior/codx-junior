@@ -37,18 +37,10 @@ set -Eeuo pipefail
 # Every file created here may hold the provider key or the admin password.
 umask 077
 
-# Keep an install log where the operator expects it (cloud-init troubleshooting).
-# Never fatal: a read-only /var/log or a non-root local install just skips it.
-if [[ -z "${CODX_JUNIOR_LOG:-}" ]]; then
-    if [[ "${EUID}" -eq 0 ]]; then
-        CODX_JUNIOR_LOG="/var/log/codx-junior-install.log"
-    else
-        CODX_JUNIOR_LOG="${HOME}/.codx-junior-install.log"
-    fi
-fi
-if mkdir -p "$(dirname "${CODX_JUNIOR_LOG}")" 2>/dev/null && touch "${CODX_JUNIOR_LOG}" 2>/dev/null; then
-    exec > >(tee -a "${CODX_JUNIOR_LOG}") 2>&1
-fi
+# The install log is opened later, once --home is resolved: every file the
+# installer creates stays inside the installation folder. CODX_JUNIOR_LOG can
+# point it elsewhere (cloud-init keeps it in /var/log so a failed boot is
+# still diagnosable from the provider console).
 
 INSTALLER_VERSION="1.0.0"
 DEFAULT_REPO="https://github.com/codx-junior/codx-junior.git"
@@ -204,8 +196,8 @@ Features:
   --sysbox                  DIND: runtime sysbox-runc, privileged=false
 
 Lifecycle:
-  --systemd / --no-systemd  register/do not register a systemd unit
-  --no-cli                  do not install /usr/local/bin/codx-junior-<instance>
+  --systemd / --no-systemd  write the optional unit inside --home / skip it
+  --no-cli                  do not create <home>/bin/codx-junior-<instance>
   --no-wait                 do not wait for the health check
   --skip-tls-wait           wait for the app, not for the public certificate
   --no-pull                 do not pull images (air-gapped / local image)
@@ -1418,6 +1410,20 @@ case "${HOME_DIR}" in
         die "refusing to use ${HOME_DIR} as --home; choose a dedicated folder" ;;
 esac
 [[ "${HOME_DIR}" == /* && "${#HOME_DIR}" -ge 4 ]] || die "invalid --home: ${HOME_DIR}"
+
+# --- install log -------------------------------------------------------------
+# Default to <home>/install.log so the installer writes nothing outside the
+# installation folder. Never fatal: an unwritable path just skips the log.
+# A dry run must not create anything, not even the log.
+if [[ "${DRY_RUN}" != "1" ]]; then
+    if [[ -z "${CODX_JUNIOR_LOG:-}" ]]; then
+        CODX_JUNIOR_LOG="${HOME_DIR}/install.log"
+    fi
+    if mkdir -p "$(dirname "${CODX_JUNIOR_LOG}")" 2>/dev/null && touch "${CODX_JUNIOR_LOG}" 2>/dev/null; then
+        exec > >(tee -a "${CODX_JUNIOR_LOG}") 2>&1
+    fi
+fi
+
 case "${DATA_DIR}" in
     /|/usr|/etc|/var|/bin|/sbin|/lib|/boot|/dev|/proc|/sys)
         die "refusing to use ${DATA_DIR} as --data-dir" ;;
@@ -1992,9 +1998,10 @@ write_compose_wrapper() {
 }
 
 # --- operations CLI ---------------------------------------------------------
-install_cli() {
+# The CLI is created inside the installation folder. Nothing is copied to
+# /usr/local/bin; add <home>/bin to PATH if you want the short name.
+write_cli() {
     [[ "${CLI}" == "1" ]] || return 0
-    [[ "${EUID}" -eq 0 ]] || { warn "not root: skipping /usr/local/bin"; return 0; }
     local name="codx-junior-${INSTANCE}"
     [[ "${INSTANCE}" == "codx-junior" ]] && name="codx-junior"
     local local_bin="${HOME_DIR}/bin/${name}"
@@ -2007,19 +2014,15 @@ install_cli() {
 exec bash $(printf '%q' "${installer}") --home $(printf '%q' "${HOME_DIR}") --instance $(printf '%q' "${INSTANCE}") --env-file $(printf '%q' "${ENV_FILE}") "\$@"
 CLI
     chmod 755 "${local_bin}" 2>/dev/null || true
-    if install -m 0755 "${local_bin}" "/usr/local/bin/${name}" 2>/dev/null; then
-        log "CLI: ${name} (status|logs|down|update|remove|doctor|config)"
-    else
-        warn "could not install /usr/local/bin/${name}; use ${local_bin}"
-    fi
+    log "CLI: ${local_bin} (status|logs|down|update|remove|doctor|config)"
 }
 
-# --- systemd ----------------------------------------------------------------
-install_systemd() {
+# --- optional systemd unit --------------------------------------------------
+# Written as a template inside the installation folder. The installer never
+# writes /etc/systemd/system and never enables a service: copy it yourself if
+# you want systemd to start the stack on boot.
+write_systemd_unit() {
     [[ "${SYSTEMD}" == "1" ]] || return 0
-    [[ "${EUID}" -eq 0 ]] || { warn "not root: skipping the systemd unit"; return 0; }
-    command -v systemctl >/dev/null 2>&1 || { warn "systemctl not found: skipping the unit"; return 0; }
-    [[ -d /run/systemd/system ]] || { warn "systemd is not PID 1: skipping the unit"; return 0; }
 
     local unit_name
     if [[ "${INSTANCE}" == "codx-junior" ]]; then
@@ -2028,7 +2031,9 @@ install_systemd() {
         unit_name="codx-junior-${INSTANCE}.service"
     fi
     local wrapper="${HOME_DIR}/bin/codx-junior-compose"
-    local unit="/etc/systemd/system/${unit_name}"
+    local unit_dir="${HOME_DIR}/systemd"
+    local unit="${unit_dir}/${unit_name}"
+    mkdir -p "${unit_dir}"
     cat > "${unit}" <<UNIT
 [Unit]
 Description=codx-junior (${INSTANCE})
@@ -2051,9 +2056,38 @@ TimeoutStopSec=120
 [Install]
 WantedBy=multi-user.target
 UNIT
-    systemctl daemon-reload
-    systemctl enable "${unit_name}" >/dev/null 2>&1 || warn "could not enable ${unit_name}"
-    log "systemd unit: ${unit_name} (enable --now on next boot; already running)"
+    chmod 644 "${unit}" 2>/dev/null || true
+    log "systemd unit (template, not installed): ${unit}"
+    log "  optional: sudo cp ${unit} /etc/systemd/system/ && sudo systemctl enable --now ${unit_name}"
+}
+
+# Older installer versions wrote a CLI to /usr/local/bin and a unit to
+# /etc/systemd/system. The names are ours, so an upgrade removes the stale
+# copies instead of leaving parts of the installation outside --home.
+cleanup_legacy_outside_files() {
+    [[ "${EUID}" -eq 0 ]] || return 0
+    local cli_name="codx-junior-${INSTANCE}"
+    [[ "${INSTANCE}" == "codx-junior" ]] && cli_name="codx-junior"
+    local unit_name="codx-junior-${INSTANCE}.service"
+    [[ "${INSTANCE}" == "codx-junior" ]] && unit_name="codx-junior.service"
+    local legacy_cli="/usr/local/bin/${cli_name}"
+    local legacy_unit="/etc/systemd/system/${unit_name}"
+
+    if [[ -e "${legacy_cli}" ]]; then
+        rm -f -- "${legacy_cli}" 2>/dev/null \
+            && warn "removed ${legacy_cli} (an older installer wrote it outside --home)" \
+            || warn "could not remove ${legacy_cli}"
+    fi
+    if [[ -f "${legacy_unit}" ]]; then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl disable --now "${unit_name}" >/dev/null 2>&1 || true
+        fi
+        rm -f -- "${legacy_unit}" 2>/dev/null \
+            && warn "removed ${legacy_unit} (an older installer wrote it outside --home)" \
+            || warn "could not remove ${legacy_unit}"
+        command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    return 0
 }
 
 # --- docker -----------------------------------------------------------------
@@ -2375,8 +2409,9 @@ install_dind() {
     if [[ "${MODE}" == "dind" ]]; then
         log "Inner installer log: docker logs ${INSTANCE} (it also writes /var/log/inner-install.log inside the wrapper)"
     fi
-    install_systemd
-    install_cli
+    write_systemd_unit
+    write_cli
+    cleanup_legacy_outside_files
     open_firewall
     summary
 }
@@ -2408,6 +2443,13 @@ open_firewall() {
 # --- summary ----------------------------------------------------------------
 summary() {
     local settings="${ENV_FILE}"
+    local cli_name="codx-junior-${INSTANCE}"
+    [[ "${INSTANCE}" == "codx-junior" ]] && cli_name="codx-junior"
+    local manage_cli=""
+    if [[ "${CLI}" == "1" ]]; then
+        manage_cli="   ${HOME_DIR}/bin/${cli_name} status   (add ${HOME_DIR}/bin to PATH for the short name)
+"
+    fi
     cat <<DONE
 
 =============================================================================
@@ -2422,10 +2464,11 @@ summary() {
    settings : ${settings} (mode 600)
    instance : ${INSTANCE}
    compose  : ${RUNTIME_DIR}
-   systemd  : $([[ "${SYSTEMD}" == "1" ]] && { [[ "${INSTANCE}" == "codx-junior" ]] && echo "codx-junior.service" || echo "codx-junior-${INSTANCE}.service"; } || echo "disabled")
+   unit     : $([[ "${SYSTEMD}" == "1" ]] && { [[ "${INSTANCE}" == "codx-junior" ]] && echo "${HOME_DIR}/systemd/codx-junior.service (optional, not enabled)" || echo "${HOME_DIR}/systemd/codx-junior-${INSTANCE}.service (optional, not enabled)"; } || echo "not generated")
+   log      : ${CODX_JUNIOR_LOG}
 
  Manage
-   ${HOME_DIR}/bin/codx-junior-compose ps
+${manage_cli}   ${HOME_DIR}/bin/codx-junior-compose ps
    ${HOME_DIR}/bin/codx-junior-compose logs -f
    ${HOME_DIR}/bin/codx-junior-compose down
 
@@ -2556,8 +2599,9 @@ run_install() {
 
     wait_health
     apply_bootstrap
-    install_systemd
-    install_cli
+    write_systemd_unit
+    write_cli
+    cleanup_legacy_outside_files
     open_firewall
     summary
 }
@@ -2670,15 +2714,19 @@ run_remove() {
     add_file "${HOME_DIR}/installation.env"
     add_file "${HOME_DIR}/.env"
     add_file "${STATE_FILE}"
+    add_file "${CODX_JUNIOR_LOG:-}"
     add_file "${HOME_DIR}/lib"
     add_file "${HOME_DIR}/bin"
+    add_file "${HOME_DIR}/systemd"
     add_file "${HOME_DIR}/config"
     local cli_name="codx-junior-${INSTANCE}"
     [[ "${INSTANCE}" == "codx-junior" ]] && cli_name="codx-junior"
     local unit_name="codx-junior-${INSTANCE}.service"
     [[ "${INSTANCE}" == "codx-junior" ]] && unit_name="codx-junior.service"
-    add_file "/usr/local/bin/${cli_name}"
-    add_file "/etc/systemd/system/${unit_name}"
+    # Older installer versions wrote these outside --home; they are cleaned up
+    # below, not listed as part of the installation.
+    local legacy_cli="/usr/local/bin/${cli_name}"
+    local legacy_unit="/etc/systemd/system/${unit_name}"
 
     printf '\n%sRemoval summary%s\n' "${C_CYAN}" "${C_RESET}"
     printf '  instance   : %s\n' "${INSTANCE}"
@@ -2746,9 +2794,25 @@ run_remove() {
         warn "docker is not available; only files can be removed"
     fi
 
-    if [[ -f "/etc/systemd/system/${unit_name}" ]] && command -v systemctl >/dev/null 2>&1; then
+    # Leftovers from older installer versions, which wrote outside --home.
+    # Disable them even when the files are kept, so a removal cannot be undone
+    # by a unit that still starts the stack on the next boot.
+    if [[ -f "${legacy_unit}" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now "${unit_name}" >/dev/null 2>&1 || true
-        systemctl daemon-reload >/dev/null 2>&1 || true
+        warn "disabled legacy systemd unit ${unit_name} from an older installer"
+    fi
+    if [[ "${DELETE_FILES}" == "1" ]]; then
+        if [[ -e "${legacy_cli}" ]]; then
+            rm -f -- "${legacy_cli}" 2>/dev/null \
+                && log "Removed legacy CLI ${legacy_cli}" \
+                || warn "could not remove ${legacy_cli}"
+        fi
+        if [[ -f "${legacy_unit}" ]]; then
+            rm -f -- "${legacy_unit}" 2>/dev/null \
+                && log "Removed legacy systemd unit ${unit_name}" \
+                || warn "could not remove ${legacy_unit}"
+            command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
     fi
 
     if [[ "${DELETE_FILES}" == "1" ]]; then
@@ -2860,10 +2924,15 @@ run_down() {
         build_compose_env
     fi
     compose down --remove-orphans
-    if [[ "${SYSTEMD}" == "1" && "${EUID}" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+    # A unit written by an older installer lives outside --home; disable it so
+    # it cannot bring the stack back on the next boot.
+    if [[ "${EUID}" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
         local unit_name="codx-junior-${INSTANCE}.service"
         [[ "${INSTANCE}" == "codx-junior" ]] && unit_name="codx-junior.service"
-        systemctl disable "${unit_name}" >/dev/null 2>&1 || true
+        if [[ -f "/etc/systemd/system/${unit_name}" ]]; then
+            systemctl disable "${unit_name}" >/dev/null 2>&1 || true
+            warn "disabled legacy systemd unit ${unit_name} from an older installer"
+        fi
     fi
     log "Stopped ${INSTANCE}; projects and settings were kept"
 }

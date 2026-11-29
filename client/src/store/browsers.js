@@ -2,7 +2,7 @@ import { getterTree, mutationTree, actionTree } from 'typed-vuex'
 import { $storex } from '.'
 import { API } from '../api/api'
 import { desktopSizeOptions } from '../utils/desktopSizes'
-import { SESSION_LABELS } from '../utils/sessionLabels'
+import { SESSION_LABELS, label } from '../utils/sessionLabels'
 import { getParticipantId } from '../utils/collabIdentity'
 import { normalizeControlState } from '../utils/sessionControl'
 
@@ -621,7 +621,7 @@ export const actions = actionTree(
     async redeploySession({ commit, dispatch }, sessionId) {
       const session = await API.computers.redeploy(sessionId)
       commit('updateSession', session)
-      notify('info', `Redeploying "${session.name}"…`)
+      notify('info', label('noticeRedeploying', { name: session.name }))
       // The POST only accepted the order: the card is followed until the new
       // container reports a final status.
       if (session.status === 'creating' || session.status === 'starting') {

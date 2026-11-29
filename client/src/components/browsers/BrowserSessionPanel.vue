@@ -1326,18 +1326,16 @@ export default {
         <button
           v-if="!isRemoteSession"
           class="btn btn-warning w-full"
-          title="Rebuild the container from the current project folder. Use it after moving the project to another machine: the profile, the VM disk and these settings are preserved."
+          :title="sessionLabels.redeployHint"
           :disabled="saving"
           @click="handleRedeploySession"
         >
           <span v-if="saving" class="loading loading-spinner loading-sm"></span>
           <i v-else class="fa-solid fa-cubes"></i>
-          Redeploy container
+          {{ sessionLabels.redeploy }}
         </button>
         <p class="text-[11px] opacity-60">
-          Redeploy rebuilds the machine from the project of this computer (new
-          container, mounts re-resolved). The browser profile, the VM disk and
-          these settings are kept.
+          {{ sessionLabels.redeployHint }}
         </p>
         <button
           v-if="!isRemoteSession"

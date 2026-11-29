@@ -7,6 +7,7 @@ removed, the project folders are re-resolved against the project of THIS
 machine and a fresh container is created. The profile and the VM disk are kept.
 """
 
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -189,3 +190,138 @@ def test_redeploy_of_an_unknown_session_returns_none(tmp_path, monkeypatch):
 
     assert manager.redeploy_session("00000000-0000-0000-0000-000000000000") is None
     assert docker.started == []
+
+
+# -----------------------------------------------------------------------------
+# The network + the error reported to the user
+# -----------------------------------------------------------------------------
+
+def _docker_manager(tmp_path, monkeypatch, networks, own):
+    """Manager whose daemon answers are stubbed (no docker needed)."""
+    docker = DockerBrowserManager(
+        str(tmp_path),
+        project_root_path=str(tmp_path / "project"),
+        project_name="my-project",
+    )
+    monkeypatch.setattr(docker, "_listed_networks", lambda: list(networks))
+    monkeypatch.setattr(docker, "_own_networks", lambda: list(own))
+    return docker
+
+
+def test_the_network_is_resolved_against_this_host(tmp_path, monkeypatch):
+    """A stale default name must not break `docker run` on the new machine."""
+    docker = _docker_manager(
+        tmp_path,
+        monkeypatch,
+        networks=["bridge", "codx-junior-internal", "codx-proxy"],
+        own=["codx-proxy", "codx-junior-internal"],
+    )
+    # The old default (codx-junior_default) is not on this host at all.
+    assert docker.network == "codx-junior-internal"
+
+
+def test_the_resolved_network_is_cached(tmp_path, monkeypatch):
+    docker = _docker_manager(tmp_path, monkeypatch, ["codx-junior-internal"], ["codx-junior-internal"])
+    calls = []
+    monkeypatch.setattr(
+        docker, "_listed_networks", lambda: calls.append("listed") or ["codx-junior-internal"]
+    )
+    assert docker.network == docker.network
+    assert len(calls) == 1
+    # refresh=True asks the daemon again (the deployment may have changed).
+    docker.resolve_network(refresh=True)
+    assert len(calls) == 2
+
+
+def test_an_explicit_network_always_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODX_BROWSER_NETWORK", "my-custom-net")
+    docker = _docker_manager(tmp_path, monkeypatch, ["bridge"], [])
+    assert docker.network == "my-custom-net"
+
+
+def test_the_default_name_is_used_when_it_exists(tmp_path, monkeypatch):
+    docker = _docker_manager(
+        tmp_path, monkeypatch, ["bridge", "codx-junior_default"], []
+    )
+    assert docker.network == "codx-junior_default"
+
+
+def test_bridge_is_the_last_resort(tmp_path, monkeypatch):
+    docker = _docker_manager(tmp_path, monkeypatch, ["bridge"], [])
+    assert docker.network == "bridge"
+
+
+def test_a_missing_network_is_explained_in_the_error(tmp_path, monkeypatch):
+    docker = _docker_manager(tmp_path, monkeypatch, ["codx-junior-internal"], ["codx-junior-internal"])
+    detail = docker.describe_error(
+        RuntimeError("Docker run failed: network codx-junior_default not found")
+    )
+    # The daemon message survives verbatim …
+    assert "network codx-junior_default not found" in detail
+    # … and the user is told how to fix it.
+    assert "docker network create" in detail
+    assert "CODX_BROWSER_NETWORK" in detail
+    assert "codx-junior-internal" in detail
+
+
+def test_describe_error_keeps_other_failures_verbatim(tmp_path, monkeypatch):
+    docker = _docker_manager(tmp_path, monkeypatch, ["bridge"], [])
+    assert docker.describe_error(RuntimeError("image not found")) == "image not found"
+    # Long docker output is truncated: the record travels to the browser.
+    assert len(docker.describe_error(RuntimeError("x" * 9000))) == 4000
+
+
+def test_the_network_argument_can_be_replaced(tmp_path, monkeypatch):
+    docker = _docker_manager(tmp_path, monkeypatch, ["bridge"], [])
+    cmd = ["docker", "run", "--network", "codx-junior_default", "-d", "image"]
+    assert docker._with_network(cmd, "codx-junior-internal") == [
+        "docker", "run", "--network", "codx-junior-internal", "-d", "image"
+    ]
+    # A command without --network is left untouched.
+    assert docker._with_network(["docker", "ps"], "x") == ["docker", "ps"]
+
+
+def test_a_failed_run_retries_with_the_resolved_network(tmp_path, monkeypatch):
+    """The real bug: `docker run` failed on a network that is not on this host."""
+    docker = DockerBrowserManager(
+        str(tmp_path),
+        project_root_path=str(tmp_path / "project"),
+        project_name="my-project",
+    )
+    # The daemon still listed the old name when the command was built (the
+    # compose stack was renamed meanwhile / the record came from another host).
+    listed = {"networks": ["codx-junior_default"]}
+    monkeypatch.setattr(docker, "_listed_networks", lambda: list(listed["networks"]))
+    monkeypatch.setattr(docker, "_own_networks", lambda: [])
+    assert docker.network == "codx-junior_default"
+
+    session = BrowserSession(name="Co-desktop", kind="browser")
+    session.id = SESSION_ID
+    monkeypatch.setattr(docker, "_ensure_image", lambda image=None: None)
+    monkeypatch.setattr(docker, "_remove_same_named_container", lambda name: None)
+    monkeypatch.setattr(docker, "_wait_until_ready", lambda item, name: None)
+    monkeypatch.setattr(docker, "_resolve_session_endpoints", lambda item, name: None)
+    monkeypatch.setattr(docker, "_prepare_cdp_proxy", lambda session_id: "/tmp/x.py")
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if len(calls) == 1:
+            listed["networks"] = ["codx-junior-internal"]
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="",
+                stderr="docker: Error response from daemon: network codx-junior_default not found",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="container-id\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    started = docker.start_container(session)
+
+    assert len(calls) == 2, calls
+    first_network = calls[0][calls[0].index("--network") + 1]
+    second_network = calls[1][calls[1].index("--network") + 1]
+    assert first_network == "codx-junior_default"
+    assert second_network == "codx-junior-internal"
+    assert started.container_id == "container-id"

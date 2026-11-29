@@ -39,12 +39,28 @@ test('the redeploy label does not collide with the restart one', () => {
   )
 })
 
-test('the status labels cover the four states the settings can explain', () => {
+test('the status labels cover the states the settings can explain', () => {
   assert.equal(SESSION_LABELS.statusUnknown, 'Unknown')
   assert.equal(SESSION_LABELS.statusCreating, 'Creating')
+  assert.equal(SESSION_LABELS.statusError, 'Error')
   assert.equal(SESSION_LABELS.running, 'Running')
   assert.equal(SESSION_LABELS.stopped, 'Stopped')
   assert.ok(SESSION_LABELS.statusHint)
+  assert.ok(SESSION_LABELS.statusErrorHint)
+  assert.ok(SESSION_LABELS.creatingHint)
+})
+
+test('the failure labels tell the user what to do with the detail', () => {
+  assert.ok(SESSION_LABELS.errorDetails)
+  assert.ok(SESSION_LABELS.errorDetailsHint)
+  assert.ok(SESSION_LABELS.noticeRedeployFailed)
+  assert.ok(SESSION_LABELS.noticeStartFailed)
+  assert.ok(SESSION_LABELS.noticeStillStarting)
+  // The panel and the store read them instead of hardcoding a string.
+  assert.match(panel, /sessionLabels\.errorDetails\b/)
+  assert.match(panel, /sessionLabels\.creatingHint\b/)
+  assert.match(browsersStore, /SESSION_LABELS\.noticeStartFailed/)
+  assert.match(browsersStore, /SESSION_LABELS\.noticeStillStarting/)
 })
 
 test('sessionStatus normalises running, creating and stopped', () => {
@@ -64,8 +80,16 @@ test('sessionStatus normalises running, creating and stopped', () => {
   assert.equal(stopped.className, 'badge-warning')
 })
 
+test('sessionStatus names a failed lifecycle as error', () => {
+  const failed = sessionStatus('error')
+  assert.equal(failed.key, 'error')
+  assert.equal(failed.label, SESSION_LABELS.statusError)
+  assert.equal(failed.className, 'badge-error')
+  assert.equal(sessionStatus('ERROR').key, 'error')
+})
+
 test('sessionStatus falls back to unknown for any other value', () => {
-  for (const raw of ['error', 'deleting', 'idle', 'whatever', '', null, undefined]) {
+  for (const raw of ['deleting', 'idle', 'whatever', '', null, undefined]) {
     const status = sessionStatus(raw)
     assert.equal(status.key, 'unknown', `raw=${String(raw)}`)
     assert.equal(status.label, SESSION_LABELS.statusUnknown)

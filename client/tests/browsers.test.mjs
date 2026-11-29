@@ -48,3 +48,18 @@ test('the computers API posts to the redeploy route asynchronously by default', 
   )
   assert.match(computersApi, /const qs = background \? '\?background=true' : ''/)
 })
+
+test('a redeploy that cannot be ordered is reported, never swallowed', () => {
+  assert.match(redeployAction, /catch \(error\)/)
+  assert.match(redeployAction, /SESSION_LABELS\.noticeRedeployFailed/)
+  assert.match(redeployAction, /commit\('setError', message\)/)
+  assert.match(redeployAction, /notify\('error', message\)/)
+})
+
+test('the follow-up loop surfaces the server error and never ends silently', () => {
+  // The polling action shows the recorded detail instead of a bare message …
+  assert.match(browsersStore, /session\.error/)
+  assert.match(browsersStore, /SESSION_LABELS\.noticeStartFailed/)
+  // … and says something when the deadline passes with no final status.
+  assert.match(browsersStore, /SESSION_LABELS\.noticeStillStarting/)
+})

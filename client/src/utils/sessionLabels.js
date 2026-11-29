@@ -44,12 +44,19 @@ export const SESSION_LABELS = Object.freeze({
   statusUnknown: 'Unknown',
   statusCreating: 'Creating',
   statusHint: 'State of the co-desktop container as reported by the server',
+  statusError: 'Error',
+  statusErrorHint: 'The last operation failed: open the settings to read the detail',
+  creatingHint: 'The container is being built (image pull and boot). This can take a few minutes.',
 
   // ── Toast / notification strings (they name the concept too) ────────────
   noticeStopped: 'Co-desktop stopped',
   noticeRestarted: 'Co-desktop restarted',
   noticeRedeployed: 'Co-desktop redeployed',
   noticeRedeploying: 'Redeploying co-desktop {name}…',
+  noticeRedeployFailed: 'Could not redeploy the co-desktop',
+  noticeReady: 'Co-desktop ready',
+  noticeStartFailed: 'Could not start the co-desktop',
+  noticeStillStarting: 'The co-desktop is still starting: check its status in the settings',
   noticeDeleted: 'Co-desktop deleted',
 
   // ── List states ─────────────────────────────────────────────────────────
@@ -78,6 +85,8 @@ export const SESSION_LABELS = Object.freeze({
   deleteHint: 'The session, its profile and its desktop state will be removed. This cannot be undone.',
   redeploy: 'Redeploy container',
   redeployHint: 'Rebuild the container from the project of this co-desktop. Use it after moving the project to another machine: the browser profile, the VM disk and these settings are preserved.',
+  errorDetails: 'Last error',
+  errorDetailsHint: 'The server reported this detail. Fix the cause and run the action again.',
 
   // ── Views ───────────────────────────────────────────────────────────────
   singleHint: 'Single view: one co-desktop',
@@ -141,14 +150,14 @@ export function sessionNeedsUser(session) {
 }
 
 /**
- * Normalises the free-form `session.status` reported by the API to the four
- * states the co-desktop settings can explain: `unknown`, `stopped`, `running`
- * and `creating`.
+ * Normalises the free-form `session.status` reported by the API to the states
+ * the co-desktop settings can explain: `unknown`, `stopped`, `running`,
+ * `creating` and `error`.
  *
- * Anything we cannot place — a missing value, `idle`, `error`, `deleting`, a
- * remote co-desktop — is `unknown`, so the badge never claims a state the API
- * did not report (a session moved to another machine keeps the status of the
- * old host until it is redeployed).
+ * A failed lifecycle is named as `error` (the settings show the server detail
+ * right below the badge). Anything we cannot place — a missing value, `idle`,
+ * `deleting`, a remote co-desktop — is `unknown`, so the badge never claims a
+ * state the API did not report.
  *
  * @param {string} [status] raw `session.status`
  * @returns {{ key: string, label: string, className: string }}
@@ -163,6 +172,9 @@ export function sessionStatus(status) {
   }
   if (value === 'stopped') {
     return { key: 'stopped', label: SESSION_LABELS.stopped, className: 'badge-warning' }
+  }
+  if (value === 'error') {
+    return { key: 'error', label: SESSION_LABELS.statusError, className: 'badge-error' }
   }
   return { key: 'unknown', label: SESSION_LABELS.statusUnknown, className: 'badge-ghost' }
 }

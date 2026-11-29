@@ -497,6 +497,7 @@ export const actions = actionTree(
       // Generous for an image pull on a cold host; after this the card simply
       // keeps whatever status the backend last reported.
       const deadline = Date.now() + 5 * 60 * 1000
+      let watched = null
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 2000))
         let session = null
@@ -507,16 +508,24 @@ export const actions = actionTree(
           return null
         }
         if (!session?.id) return null
+        watched = session
         commit('updateSession', session)
         if (session.status !== 'creating' && session.status !== 'starting') {
           if (session.status === 'error') {
-            notify('error', `Could not start "${session.name}"`)
+            // The server records WHY it failed (docker error included): show it
+            // instead of a bare "could not start".
+            notify('error', session.error
+              ? `${SESSION_LABELS.noticeStartFailed}: ${session.name} — ${session.error}`
+              : `${SESSION_LABELS.noticeStartFailed}: ${session.name}`)
           } else {
-            notify('success', `"${session.name}" is ready`)
+            notify('success', `${SESSION_LABELS.noticeReady}: ${session.name}`)
           }
           return session
         }
       }
+      // The deadline passed with no final status: say so, the card must never
+      // stay silently "creating" with nothing explained.
+      notify('warning', `${SESSION_LABELS.noticeStillStarting}: ${watched?.name || sessionId}`)
       return null
     },
 
@@ -619,15 +628,27 @@ export const actions = actionTree(
      * session record, the browser profile and the VM disk are kept.
      */
     async redeploySession({ commit, dispatch }, sessionId) {
-      const session = await API.computers.redeploy(sessionId)
-      commit('updateSession', session)
-      notify('info', label('noticeRedeploying', { name: session.name }))
-      // The POST only accepted the order: the card is followed until the new
-      // container reports a final status.
-      if (session.status === 'creating' || session.status === 'starting') {
-        dispatch('followSessionCreation', sessionId)
+      commit('clearError')
+      try {
+        const session = await API.computers.redeploy(sessionId)
+        commit('updateSession', session)
+        notify('info', label('noticeRedeploying', { name: session.name }))
+        // The POST only accepted the order: the card is followed until the new
+        // container reports a final status (the background worker reports a
+        // failure through `session.error`, which the toast and the settings
+        // panel both show).
+        if (session.status === 'creating' || session.status === 'starting') {
+          dispatch('followSessionCreation', sessionId)
+        }
+        return session
+      } catch (error) {
+        // A rejected order (unknown session, remote co-desktop, server error)
+        // must be visible: the detail is the only way to fix the cause.
+        const message = `${SESSION_LABELS.noticeRedeployFailed}: ${error?.message || error}`
+        commit('setError', message)
+        notify('error', message)
+        throw error
       }
-      return session
     },
 
     async deleteSession({ commit }, sessionId) {

@@ -269,7 +269,11 @@ class DockerBrowserManager:
         self.linux_image = (os.environ.get("CODX_COMPUTER_LINUX_IMAGE") or DEFAULT_LINUX_IMAGE).strip()
         self.windows_image = (os.environ.get("CODX_COMPUTER_WINDOWS_IMAGE") or DEFAULT_WINDOWS_IMAGE).strip()
         self.macos_image = (os.environ.get("CODX_COMPUTER_MACOS_IMAGE") or DEFAULT_MACOS_IMAGE).strip()
-        self.network = (os.environ.get("CODX_BROWSER_NETWORK") or DEFAULT_DOCKER_NETWORK).strip()
+        # The network is resolved against the daemon on first use: the
+        # configured (or default) name may not exist on this host — a project
+        # moved from another machine, a compose stack that renamed its network.
+        self._network_override = (os.environ.get("CODX_BROWSER_NETWORK") or "").strip()
+        self._resolved_network: Optional[str] = None
         self.cdp_proxy_port = _env_int("CODX_BROWSER_CDP_PROXY_PORT", DEFAULT_CDP_PROXY_PORT)
         self.vnc_port = _env_int("CODX_BROWSER_VNC_PORT", DEFAULT_VNC_PORT)
         self.display = (os.environ.get("CODX_COMPUTER_DISPLAY") or ":1").strip()
@@ -293,6 +297,146 @@ class DockerBrowserManager:
             self.project_root_path or "-",
             self.home_path,
         )
+
+    # -------------------------------------------------------------------------
+    # Docker network (resolved against the daemon of THIS host)
+    # -------------------------------------------------------------------------
+
+    @property
+    def network(self) -> str:
+        """Docker network the session containers join, resolved on this host."""
+        return self.resolve_network()
+
+    def _listed_networks(self) -> List[str]:
+        """Names of the Docker networks the daemon knows (``[]`` when unknown)."""
+        try:
+            result = subprocess.run(
+                ["docker", "network", "ls", "--format", "{{.Name}}"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except Exception as ex:  # pragma: no cover - docker client missing
+            logger.debug("Could not list the Docker networks: %s", ex)
+            return []
+        if result.returncode != 0:
+            logger.debug("docker network ls failed: %s", (result.stderr or "").strip())
+            return []
+        return [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+
+    def _own_networks(self) -> List[str]:
+        """
+        Networks of the container running this API.
+
+        Joining one of them is what makes a session reachable by name over CDP
+        or VNC, which is the only property that matters here.  Empty when the
+        API does not run in a container (host install, tests).
+        """
+        try:
+            result = subprocess.run(
+                ["docker", "inspect", socket.gethostname(),
+                 "--format", "{{json .NetworkSettings.Networks}}"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if result.returncode != 0:
+                return []
+            networks = json.loads((result.stdout or "").strip() or "{}")
+        except Exception as ex:
+            logger.debug("Could not inspect the networks of this API container: %s", ex)
+            return []
+        ignored = {"host", "none", "bridge"}
+        return [name for name in (networks or {}) if name not in ignored]
+
+    def resolve_network(self, refresh: bool = False) -> str:
+        """
+        Return the Docker network to join on this machine.
+
+        ``CODX_BROWSER_NETWORK`` always wins: it is the operator's decision.
+        Otherwise the network is discovered, because a hard-coded name is wrong
+        as soon as the deployment changes (compose project renamed, project
+        moved to another host, dev stack):
+
+        1. a network this API container is attached to — reachability is what
+           the endpoints need — ``*internal*`` first, then the ``codx-*`` ones;
+        2. :data:`DEFAULT_DOCKER_NETWORK`, when this host really has it;
+        3. any ``codx-*`` network of the deployment;
+        4. ``bridge`` as the last resort.
+
+        Args:
+            refresh: Forget the cached network and resolve it again.
+
+        Returns:
+            Name of an existing Docker network, ready for ``docker run``.
+        """
+        if not refresh and self._resolved_network:
+            return self._resolved_network
+        if self._network_override:
+            resolved = self._network_override
+        else:
+            available = self._listed_networks()
+            own = sorted(
+                self._own_networks(),
+                key=lambda name: (0 if "internal" in name else 1, name),
+            )
+            if own:
+                resolved = own[0]
+            elif DEFAULT_DOCKER_NETWORK in available:
+                resolved = DEFAULT_DOCKER_NETWORK
+            else:
+                codx = sorted(name for name in available if name.startswith("codx-"))
+                resolved = codx[0] if codx else "bridge"
+        if self._resolved_network and self._resolved_network != resolved:
+            logger.warning(
+                "Docker network changed from '%s' to '%s'", self._resolved_network, resolved
+            )
+        elif not self._resolved_network and resolved != DEFAULT_DOCKER_NETWORK:
+            logger.info(
+                "Sessions join the Docker network '%s' of this deployment (default was '%s')",
+                resolved,
+                DEFAULT_DOCKER_NETWORK,
+            )
+        self._resolved_network = resolved
+        return resolved
+
+    @staticmethod
+    def _with_network(cmd: List[str], network: str) -> List[str]:
+        """Return *cmd* with its ``--network`` value replaced by *network*."""
+        patched = list(cmd)
+        if "--network" in patched:
+            patched[patched.index("--network") + 1] = network
+        return patched
+
+    @staticmethod
+    def _is_missing_network(output: str) -> bool:
+        """True when a ``docker run`` failed because the network is not there."""
+        text = (output or "").lower()
+        return "network" in text and "not found" in text
+
+    def describe_error(self, ex: BaseException) -> str:
+        """
+        Human (and UI) facing detail of a failed container start.
+
+        The daemon message is kept verbatim — the settings screen shows it —
+        and a remediation hint is appended when the cause is known. Long
+        outputs are truncated, because the record travels to the browser.
+
+        Args:
+            ex: Exception raised while starting the container.
+
+        Returns:
+            Error detail suitable for ``session.error``.
+        """
+        detail = str(ex).strip() or ex.__class__.__name__
+        if self._is_missing_network(detail):
+            network = self.network
+            detail += (
+                f"\nDocker network '{network}' does not exist on this host."
+                f" Create it (docker network create {network}) or set"
+                f" CODX_BROWSER_NETWORK to the network of this deployment."
+            )
+        return detail[:4000]
 
     def image_for(self, session: BrowserSession) -> str:
         """Return the Docker image that runs *session*."""
@@ -743,6 +887,26 @@ class DockerBrowserManager:
                 path_prefix,
             )
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if result.returncode != 0 and self._is_missing_network(
+                result.stderr or result.stdout
+            ):
+                # The network recorded for the session (or the default one) does
+                # not exist on this host — typically a project migrated from
+                # another machine. The daemon knows which network this
+                # deployment uses, so re-resolve it and retry once.
+                previous = self.network
+                self.resolve_network(refresh=True)
+                network = self.network
+                if network != previous:
+                    logger.warning(
+                        "Docker network '%s' is missing on this host: retrying with '%s'",
+                        previous,
+                        network,
+                    )
+                    cmd = self._with_network(cmd, network)
+                    result = subprocess.run(
+                        cmd, capture_output=True, text=True, timeout=180
+                    )
             if result.returncode != 0:
                 raise RuntimeError(f"Docker run failed: {result.stderr.strip() or result.stdout.strip()}")
 
@@ -826,7 +990,7 @@ class DockerBrowserManager:
                 self.stop_container(session, remove=True)
                 session.container_id = None
             session.status = "error"
-            session.error = str(ex)
+            session.error = self.describe_error(ex)
             raise
 
     def stop_container(

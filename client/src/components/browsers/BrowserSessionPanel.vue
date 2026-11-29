@@ -93,6 +93,11 @@ export default {
     coDesktopStatus() {
       return sessionStatus(this.selectedSession?.status)
     },
+    // Detail of the last failed lifecycle operation, as recorded by the server
+    // (docker error included). The backend clears it on a successful start.
+    sessionError() {
+      return this.selectedSession?.error || null
+    },
     isRecordingFlow() {
       return !!this.recording?.active
     },
@@ -1197,6 +1202,21 @@ export default {
         <p class="text-xs opacity-60 mt-0.5">{{ selectedSession?.name }}</p>
       </div>
       <div class="p-4 space-y-4 flex-1 overflow-y-auto">
+        <!-- Feedback of the last lifecycle operation: the server records why a
+             start or a redeploy failed, so the settings show the real detail
+             (docker error included) instead of a spinner that says nothing. -->
+        <div
+          v-if="sessionError"
+          class="alert alert-error alert-soft py-2 px-3 text-xs items-start gap-2"
+          data-testid="coworking-session-error"
+        >
+          <i class="fa-solid fa-triangle-exclamation mt-0.5"></i>
+          <div class="min-w-0 flex-1">
+            <p class="font-semibold">{{ sessionLabels.errorDetails }}</p>
+            <pre class="whitespace-pre-wrap break-words font-mono text-[10px] mt-1 max-h-32 overflow-y-auto">{{ sessionError }}</pre>
+            <p class="opacity-70 mt-1">{{ sessionLabels.errorDetailsHint }}</p>
+          </div>
+        </div>
         <div class="form-control">
           <label class="label">
             <span class="label-text font-semibold">{{ sessionLabels.nameField }} *</span>
@@ -1346,6 +1366,13 @@ export default {
       <div class="border-t border-base-content/10 px-4 py-3 flex flex-col gap-2">
         <p v-if="!isRemoteSession" class="text-[11px] opacity-60">
           {{ sessionLabels.redeployHint }}
+        </p>
+        <p
+          v-if="coDesktopStatus.key === 'creating'"
+          class="text-[11px] text-info"
+          data-testid="coworking-session-progress"
+        >
+          {{ sessionLabels.creatingHint }}
         </p>
         <div class="flex flex-wrap items-center gap-2">
           <button

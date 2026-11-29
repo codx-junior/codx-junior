@@ -59,3 +59,18 @@ test('the settings header shows the normalised status of the co-desktop', () => 
   assert.match(panel, /\{\{ coDesktopStatus\.label \}\}/)
   assert.match(panel, /data-testid="coworking-session-status"/)
 })
+
+test('a failed redeploy shows the server detail in the settings', () => {
+  // The detail recorded by the API (docker error included) is rendered, not
+  // just a spinner that says nothing.
+  assert.match(panel, /sessionError\(\) {\n\s+return this\.selectedSession\?\.error/)
+  assert.match(panel, /data-testid="coworking-session-error"/)
+  assert.match(panel, /\{\{ sessionError \}\}/)
+  assert.match(panel, /sessionLabels\.errorDetails/)
+})
+
+test('the settings explain that the container is being built', () => {
+  assert.match(panel, /data-testid="coworking-session-progress"/)
+  assert.match(panel, /coDesktopStatus\.key === 'creating'/)
+  assert.match(panel, /sessionLabels\.creatingHint/)
+})

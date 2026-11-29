@@ -1603,7 +1603,8 @@ class BrowserManager:
         except Exception as ex:
             logger.exception("Could not redeploy session %s: %s", session_id[:8], ex)
             session.status = "error"
-            session.error = str(ex)
+            describe = getattr(self.docker_manager, "describe_error", None)
+            session.error = describe(ex) if callable(describe) else str(ex)
             try:
                 self._save_session_file(session)
             except Exception:  # pragma: no cover - best effort while failing

@@ -281,6 +281,53 @@ async def _start_session_in_background(browser_manager, browser_session, setting
     return started
 
 
+async def _redeploy_session_in_background(browser_manager, browser_session, settings=None):
+    """
+    Rebuild a co-desktop behind the request that ordered it.
+
+    A redeploy removes the old container, re-resolves the project mounts and
+    creates a new container: an image pull on a cold host takes minutes, so the
+    order is accepted and the progress is reported as ``computer_sessions``
+    collection events.
+
+    Args:
+        browser_manager: Manager owning the session.
+        browser_session: Session to redeploy.
+        settings: Project settings used to scope the events.
+    """
+    from codx.junior.events.collection_events import ACTION_UPDATED
+
+    session_id = browser_session.id
+    try:
+        redeployed = await asyncio.to_thread(browser_manager.redeploy_session, session_id)
+    except Exception as ex:
+        logger.exception("redeploy_session: background redeploy of %s failed: %s", session_id[:8], ex)
+        _emit_session_status(
+            browser_session,
+            ACTION_UPDATED,
+            status="error",
+            message=f"Could not redeploy the machine: {ex}",
+            settings=settings,
+        )
+        return None
+    if not redeployed:
+        return None
+    # The runtime re-creates the keep-alive tab and the recorder on its next
+    # connection: warming it here is best effort, never a failed redeploy.
+    try:
+        await browser_manager.warm_runtime(redeployed)
+    except Exception as ex:
+        logger.debug("warm_runtime after a redeploy failed: %s", ex)
+    _emit_session_status(
+        redeployed,
+        ACTION_UPDATED,
+        status=redeployed.status,
+        message="Machine redeployed",
+        settings=settings,
+    )
+    return redeployed
+
+
 # ============================================================================
 # REST Endpoints
 # ============================================================================
@@ -777,6 +824,83 @@ async def restart_session(request: Request, session_id: str):
         raise
     except Exception as e:
         logger.exception("restart_session: unexpected error: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
+    "/{session_id}/redeploy",
+    response_model=BrowserSessionResponse,
+    summary="Redeploy a session (rebuild its container)",
+    responses={
+        200: {"description": "Redeploy accepted (or finished when background=false)"},
+        400: {"description": "The session has no container (remote)"},
+        401: {"description": "Unauthorized"},
+        404: {"description": "Session not found"},
+        500: {"description": "Server error"},
+    },
+)
+async def redeploy_session(request: Request, session_id: str, background: bool = True):
+    """
+    Rebuild the container of a co-desktop on this machine.
+
+    ``restart`` recovers what already exists; ``redeploy`` recreates it.  This is
+    the path for a project that was moved to another machine (or another
+    folder): the session record travelled with the project, the container and
+    its absolute mount paths did not.  The browser profile, the VM disk and the
+    session settings are preserved; only the container is new.
+
+    With ``background=true`` (default) the order is accepted and answered with
+    the record in ``status='creating'``: the container is rebuilt behind the
+    response and every status change is pushed as a ``computer_sessions``
+    collection event, so the card follows the work instead of blocking.
+    """
+    try:
+        session = await get_session_context(request)
+        browser_manager = _browser_manager(session)
+        browser_session = browser_manager.get_session(session_id)
+        if not browser_session:
+            logger.error("redeploy_session: session not found: %s", session_id)
+            raise HTTPException(status_code=404, detail="Session not found")
+        if browser_session.kind == "remote":
+            raise HTTPException(
+                status_code=400,
+                detail="A remote co-desktop has no container to redeploy",
+            )
+
+        from codx.junior.events.collection_events import ACTION_UPDATED
+
+        if not background:
+            redeployed = await asyncio.to_thread(
+                browser_manager.redeploy_session, session_id
+            )
+            if not redeployed:
+                raise HTTPException(status_code=404, detail="Session not found")
+            logger.info("redeploy_session: redeployed session %s", session_id[:8])
+            return BrowserSessionResponse(**redeployed.to_public_dict())
+
+        # Accept the order: the card leaves its current status at once and
+        # follows the events while the new container is built.
+        browser_session.status = "creating"
+        browser_session.error = None
+        await asyncio.to_thread(browser_manager.save_session, browser_session)
+        _emit_session_status(
+            browser_session,
+            ACTION_UPDATED,
+            status="creating",
+            message="Redeploying the machine…",
+            settings=session.settings,
+        )
+        asyncio.create_task(
+            _redeploy_session_in_background(
+                browser_manager, browser_session, session.settings
+            )
+        )
+        return BrowserSessionResponse(**browser_session.to_public_dict())
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("redeploy_session: unexpected error: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 

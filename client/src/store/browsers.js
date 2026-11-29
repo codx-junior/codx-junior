@@ -610,6 +610,26 @@ export const actions = actionTree(
       return session
     },
 
+    /**
+     * Rebuild the container of a co-desktop on this machine.
+     *
+     * Different from `restartSession`: a restart recovers the container that
+     * already exists, a redeploy recreates it and re-resolves the project
+     * mounts — which is what a project migrated to another machine needs. The
+     * session record, the browser profile and the VM disk are kept.
+     */
+    async redeploySession({ commit, dispatch }, sessionId) {
+      const session = await API.computers.redeploy(sessionId)
+      commit('updateSession', session)
+      notify('info', `Redeploying "${session.name}"…`)
+      // The POST only accepted the order: the card is followed until the new
+      // container reports a final status.
+      if (session.status === 'creating' || session.status === 'starting') {
+        dispatch('followSessionCreation', sessionId)
+      }
+      return session
+    },
+
     async deleteSession({ commit }, sessionId) {
       commit('clearError')
       try {

@@ -52,6 +52,7 @@ Lifecycle primitives
 - ``create_session(name, chat_id, initial_url, description)`` : start a new container + persist metadata.
 - ``stop_session(session_id)``      : stop the container but KEEP it (restartable).
 - ``restart_session(session_id)``   : relaunch Chromium (recovery) / recreate a stopped session.
+- ``redeploy_session(session_id)``  : rebuild the container on this machine (project mounts re-resolved).
 - ``delete_session(session_id)``    : stop the container, remove it and the folder.
 - ``log_activity(...)``             : append an audit entry for a user/AI action.
 """
@@ -1475,6 +1476,152 @@ class BrowserManager:
         # next connection; doing it here would open a second Playwright
         # connection and race the first AI action.
         return session
+
+    # -------------------------------------------------------------------------
+    # Redeploy — rebuild the container on this machine
+    # -------------------------------------------------------------------------
+
+    def _rebind_project_mounts(self, session: BrowserSession) -> None:
+        """
+        Re-resolve the bind mounts of a session against the current project.
+
+        A session records the **absolute** host paths its folders had when it was
+        created.  After the project is migrated to another machine (or moved to
+        another folder) those paths no longer exist, so ``docker run`` would fail
+        with a missing bind source — or, worse, mount an empty stale folder.
+
+        The mounts themselves cannot change while the container lives (that is
+        why the settings screen shows the volume mappings read-only), so they are
+        rebuilt here from the *project-relative* folders they were created from:
+        same folders, same read-only flags, resolved inside the project of this
+        machine.
+
+        Args:
+            session: Session to re-map (updated in place).
+        """
+        docker_manager = self.docker_manager
+        share_project = False
+        specs: List[Dict[str, Any]] = []
+        for share in session.shared_folders or []:
+            folder = (getattr(share, "folder", None) or "").strip().strip("/")
+            if not folder:
+                # The project root was mounted
+                share_project = True
+                continue
+            specs.append(
+                {
+                    "folder": folder,
+                    "name": share.name,
+                    "readonly": bool(share.readonly),
+                }
+            )
+        if not share_project and not specs:
+            # Created without project access: keep the machine isolated.
+            docker_manager.configure_share(session, share_project=False)
+            return
+        # A dedicated downloads mount is preserved; when it already lived inside
+        # one of the shares it is recomputed from the new share paths.
+        downloads_mount = session.downloads_mount if session.downloads_own_mount else None
+        docker_manager.configure_share(
+            session,
+            share_project=share_project or None,
+            share_folders=specs or None,
+            downloads_folder=session.downloads_folder,
+            downloads_mount=downloads_mount,
+        )
+
+    def redeploy_session(self, session_id: str) -> Optional[BrowserSession]:
+        """
+        Rebuild the container of a session from the current project layout.
+
+        ``restart_session`` is a *recovery* of what already exists: it starts the
+        same container, or recreates it from the same recorded mounts.  That does
+        not help a project migrated to another machine, because the record still
+        carries the container id of the old host and the absolute mount paths of
+        the old project folder — both meaningless here.
+
+        A redeploy rebuilds the machine instead: the container referenced by the
+        record is removed (best effort: on a new host it does not exist), the
+        project folders are re-resolved against the project of *this* machine,
+        the downloads folder is written into the preserved browser profile and a
+        fresh container is created.  The session record (chats, name, image,
+        resources), the browser profile and the VM disk are kept — only the
+        container is new.
+
+        Args:
+            session_id: Session to redeploy.
+
+        Returns:
+            The redeployed session, or ``None`` when it does not exist.
+
+        Raises:
+            Exception: whatever the container start raised, after the session is
+                persisted with ``status='error'``.
+        """
+        session = self.get_session(session_id)
+        if not session:
+            logger.warning("redeploy_session: session %s not found", session_id[:8])
+            return None
+        if session.kind == "remote":
+            # A remote co-desktop is not ours to deploy: there is no container.
+            session.status = "running"
+            session.error = None
+            session.mark_active()
+            self._save_session_file(session)
+            return session
+
+        self.forget_runtime(session_id)
+        if session.container_id:
+            # Best effort: the old container usually belongs to the old host.
+            try:
+                self.docker_manager.stop_container(
+                    session,
+                    remove=True,
+                    fast=session.kind not in ("windows", "macos"),
+                )
+            except Exception as ex:  # pragma: no cover - stop is defensive
+                logger.warning(
+                    "redeploy_session: could not remove the old container of %s: %s",
+                    session_id[:8],
+                    ex,
+                )
+        session.container_id = None
+        session.container_name = None
+        session.debug_url = None
+        session.status = "creating"
+        session.error = None
+        try:
+            self._rebind_project_mounts(session)
+            if session.kind == "browser":
+                # Chromium keeps the download directory inside its profile: the
+                # profile travelled with the project, the folder may not exist.
+                self._prepare_downloads(session)
+            # The record is written BEFORE the slow half so the re-resolved
+            # mounts survive a failed start (the next redeploy retries them).
+            self._save_session_file(session)
+            redeployed = self.docker_manager.start_container(session)
+        except Exception as ex:
+            logger.exception("Could not redeploy session %s: %s", session_id[:8], ex)
+            session.status = "error"
+            session.error = str(ex)
+            try:
+                self._save_session_file(session)
+            except Exception:  # pragma: no cover - best effort while failing
+                logger.exception(
+                    "Could not persist the failed redeploy of %s", session_id[:8]
+                )
+            raise
+        self._save_session_file(redeployed)
+        self.log_activity(
+            redeployed,
+            actor="system",
+            action="redeploy",
+            params={"name": redeployed.name, "kind": redeployed.kind},
+            url=redeployed.current_url,
+            title=redeployed.current_title,
+        )
+        logger.info("Redeployed session %s", session_id[:8])
+        return redeployed
 
     # -------------------------------------------------------------------------
     # Activity audit + cost summary

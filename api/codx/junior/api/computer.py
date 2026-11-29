@@ -24,6 +24,7 @@ Endpoints
 ``GET    /api/computers/{id}/cost``          AI cost of linked chats
 ``GET    /api/computers/{id}/files``         mounted folders + files
 ``POST   /api/computers/{id}/control``       handoff / take / give back
+``POST   /api/computers/{id}/redeploy``      rebuild the container (after a project move)
 ``POST   /api/computers/{id}/restart``       restart the machine
 ``POST   /api/computers/{id}/stop``          stop it
 ``POST   /api/computers/{id}/vnc-ticket``    one-time noVNC WebSocket ticket
@@ -60,6 +61,7 @@ from codx.junior.api.browser import (
     recording_start,
     recording_state,
     recording_stop,
+    redeploy_session,
     restart_session,
     delete_session_script,
     get_session_script,
@@ -1010,6 +1012,19 @@ async def control_computer(request: Request, session_id: str, req: BrowserContro
 async def restart_computer(request: Request, session_id: str):
     """Restart the container machine (profile/storage preserved)."""
     return await restart_session(request, session_id)
+
+
+@router.post("/{session_id}/redeploy", response_model=BrowserSessionResponse, summary="Redeploy")
+async def redeploy_computer(request: Request, session_id: str, background: bool = True):
+    """
+    Rebuild the container of a co-desktop on this machine.
+
+    This is the path for a project moved to another machine: the session record
+    travelled with the project, the container and its absolute mount paths did
+    not. The browser profile, the VM disk and the settings are preserved; only
+    the container is new. With ``background=true`` the order is accepted at once.
+    """
+    return await redeploy_session(request, session_id, background)
 
 
 @router.post("/{session_id}/stop", response_model=BrowserSessionResponse, summary="Stop")

@@ -253,6 +253,24 @@ export const computersModule = (API) => ({
     return API.post(`/api/computers/${sessionId}/restart`, {})
   },
 
+  /**
+   * Redeploy a co-desktop: rebuild its container on this machine.
+   *
+   * `restart` recovers the container that already exists; this recreates it and
+   * re-resolves the project mounts against the project of the current machine.
+   * Use it after moving the project to another machine (or another folder): the
+   * record travelled with the project, the container and its absolute mount
+   * paths did not. The browser profile, the VM disk and the settings are kept.
+   *
+   * With `background` (default) the order is accepted: the session comes back
+   * with `status: 'creating'` and the progress arrives as a `computer_sessions`
+   * collection event, so the caller is never blocked by an image pull.
+   */
+  async redeploy(sessionId, background = true) {
+    const qs = background ? '?background=true' : ''
+    return API.post(`/api/computers/${sessionId}/redeploy${qs}`, {})
+  },
+
   async createChat(sessionId, chatId = null, createNew = false) {
     const payload = {}
     if (chatId) payload.chat_id = chatId

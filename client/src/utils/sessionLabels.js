@@ -38,6 +38,13 @@ export const SESSION_LABELS = Object.freeze({
   running: 'Running',
   stopped: 'Stopped',
 
+  // ── Status of one co-desktop, shown in its settings ─────────────
+  // `running` / `stopped` above are reused; only the two states that had no
+  // wording yet are added here.
+  statusUnknown: 'Unknown',
+  statusCreating: 'Creating',
+  statusHint: 'State of the co-desktop container as reported by the server',
+
   // ── Toast / notification strings (they name the concept too) ────────────
   noticeStopped: 'Co-desktop stopped',
   noticeRestarted: 'Co-desktop restarted',
@@ -131,6 +138,33 @@ export function sessionLabel(key, vars) {
  */
 export function sessionNeedsUser(session) {
   return !!session?.needs_user
+}
+
+/**
+ * Normalises the free-form `session.status` reported by the API to the four
+ * states the co-desktop settings can explain: `unknown`, `stopped`, `running`
+ * and `creating`.
+ *
+ * Anything we cannot place — a missing value, `idle`, `error`, `deleting`, a
+ * remote co-desktop — is `unknown`, so the badge never claims a state the API
+ * did not report (a session moved to another machine keeps the status of the
+ * old host until it is redeployed).
+ *
+ * @param {string} [status] raw `session.status`
+ * @returns {{ key: string, label: string, className: string }}
+ */
+export function sessionStatus(status) {
+  const value = String(status || '').toLowerCase()
+  if (value === 'running') {
+    return { key: 'running', label: SESSION_LABELS.running, className: 'badge-success' }
+  }
+  if (value === 'creating') {
+    return { key: 'creating', label: SESSION_LABELS.statusCreating, className: 'badge-info' }
+  }
+  if (value === 'stopped') {
+    return { key: 'stopped', label: SESSION_LABELS.stopped, className: 'badge-warning' }
+  }
+  return { key: 'unknown', label: SESSION_LABELS.statusUnknown, className: 'badge-ghost' }
 }
 
 export default SESSION_LABELS

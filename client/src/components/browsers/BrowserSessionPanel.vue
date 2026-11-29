@@ -9,7 +9,7 @@ import VerticalSplitter from '../layout/VerticalSplitter.vue'
 import CoworkingVolumeMappings from './CoworkingVolumeMappings.vue'
 import CoworkingFoldersBrowser from './CoworkingFoldersBrowser.vue'
 import BrowserRecorder from './BrowserRecorder.vue'
-import { SESSION_LABELS, label } from '@/utils/sessionLabels'
+import { SESSION_LABELS, label, sessionStatus } from '@/utils/sessionLabels'
 
 // Stable empty list for chats without profiles: a fresh `[]` in the template
 // would re-arm the selector's deep watcher on every render.
@@ -87,6 +87,11 @@ export default {
     },
     isRemoteSession() {
       return this.selectedSession?.kind === 'remote'
+    },
+    // Status reported by the API, normalised to unknown/stopped/running/
+    // creating so the settings can always name the state of the co-desktop.
+    coDesktopStatus() {
+      return sessionStatus(this.selectedSession?.status)
     },
     isRecordingFlow() {
       return !!this.recording?.active
@@ -1175,7 +1180,20 @@ export default {
     <!-- Edit Mode -->
     <div v-else-if="isEditing" class="flex flex-col h-full">
       <div class="sticky top-0 bg-base-100 border-b border-base-content/10 p-4">
-        <h3 class="text-lg font-bold">{{ sessionLabels.settingsTitle }}</h3>
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-lg font-bold">{{ sessionLabels.settingsTitle }}</h3>
+          <!-- Live status of this co-desktop: unknown / stopped / running /
+               creating, never a state the API did not report. -->
+          <span
+            class="badge badge-sm gap-1"
+            :class="coDesktopStatus.className"
+            :title="sessionLabels.statusHint"
+            data-testid="coworking-session-status"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-current opacity-70"></span>
+            {{ coDesktopStatus.label }}
+          </span>
+        </div>
         <p class="text-xs opacity-60 mt-0.5">{{ selectedSession?.name }}</p>
       </div>
       <div class="p-4 space-y-4 flex-1 overflow-y-auto">
@@ -1322,44 +1340,49 @@ export default {
           {{ sessionLabels.remoteSettingsHint }}
         </p>
       </div>
-      <div class="border-t border-base-content/10 p-4 flex flex-col gap-2">
-        <button
-          v-if="!isRemoteSession"
-          class="btn btn-warning w-full"
-          :title="sessionLabels.redeployHint"
-          :disabled="saving"
-          @click="handleRedeploySession"
-        >
-          <span v-if="saving" class="loading loading-spinner loading-sm"></span>
-          <i v-else class="fa-solid fa-cubes"></i>
-          {{ sessionLabels.redeploy }}
-        </button>
-        <p class="text-[11px] opacity-60">
+      <!-- Compact action bar. The old stacked full-width buttons filled the
+           whole pane; the rebuilds are outlined small buttons on the left and
+           Save (the only filled primary action) + Cancel on the right. -->
+      <div class="border-t border-base-content/10 px-4 py-3 flex flex-col gap-2">
+        <p v-if="!isRemoteSession" class="text-[11px] opacity-60">
           {{ sessionLabels.redeployHint }}
         </p>
-        <button
-          v-if="!isRemoteSession"
-          @click="handleSaveSession(true)"
-          class="btn btn-success w-full"
-          :disabled="saving"
-        >
-          <span v-if="saving" class="loading loading-spinner loading-sm"></span>
-          <i v-else class="fa-solid fa-rotate"></i>
-          Save &amp; restart
-        </button>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <button
-            @click="handleSaveSession(false)"
-            class="btn btn-primary flex-1"
+            v-if="!isRemoteSession"
+            class="btn btn-sm btn-outline btn-warning"
+            :title="sessionLabels.redeployHint"
             :disabled="saving"
+            @click="handleRedeploySession"
           >
-            <span v-if="saving" class="loading loading-spinner loading-sm"></span>
-            <i v-else class="fa-solid fa-save"></i>
-            Save
+            <span v-if="saving" class="loading loading-spinner loading-xs"></span>
+            <i v-else class="fa-solid fa-cubes"></i>
+            {{ sessionLabels.redeploy }}
           </button>
-          <button @click="handleCancelEdit" class="btn btn-ghost flex-1" :disabled="saving">
-            Cancel
+          <button
+            v-if="!isRemoteSession"
+            class="btn btn-sm btn-outline btn-success"
+            :disabled="saving"
+            @click="handleSaveSession(true)"
+          >
+            <span v-if="saving" class="loading loading-spinner loading-xs"></span>
+            <i v-else class="fa-solid fa-rotate"></i>
+            Save &amp; restart
           </button>
+          <div class="ml-auto flex items-center gap-2">
+            <button
+              class="btn btn-sm btn-primary"
+              :disabled="saving"
+              @click="handleSaveSession(false)"
+            >
+              <span v-if="saving" class="loading loading-spinner loading-xs"></span>
+              <i v-else class="fa-solid fa-save"></i>
+              Save
+            </button>
+            <button class="btn btn-sm btn-ghost" :disabled="saving" @click="handleCancelEdit">
+              Cancel
+            </button>
+          </div>
         </div>
       </div>
     </div>

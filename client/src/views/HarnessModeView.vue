@@ -226,6 +226,23 @@ onUnmounted(() => {
 
 // ── Navigation ──────────────────────────────────────────────────────────────
 
+/**
+ * Mirror the view state in the URL — but ONLY when this view is hosted by its
+ * own route (`/harness-mode`).
+ *
+ * The view is an ordinary app: on desktop it lives in a dockview panel of the
+ * ".../desktop" route, so replacing the route there would close the whole
+ * workspace. The panel keeps its state in the harness store instead.
+ */
+function syncRoute(query = {}, params = route.params) {
+  if (route.name !== 'harness-mode') return Promise.resolve()
+  return router.replace({
+    name: 'harness-mode',
+    params,
+    query
+  }).catch(() => {})
+}
+
 async function selectSession(sessionId, { updateRoute = true } = {}) {
   if (!sessionId) return
   mobileSessions.value = false
@@ -240,11 +257,7 @@ async function selectSession(sessionId, { updateRoute = true } = {}) {
     return
   }
   if (updateRoute) {
-    router.replace({
-      name: 'harness-mode',
-      params: route.params,
-      query: { ...route.query, session: sessionId }
-    }).catch(() => {})
+    syncRoute({ ...route.query, session: sessionId })
   }
 }
 
@@ -252,20 +265,12 @@ function newSession() {
   $storex.harness.selectSession('')
   mobileSessions.value = false
   actionError.value = ''
-  router.replace({
-    name: 'harness-mode',
-    params: route.params,
-    query: {}
-  }).catch(() => {})
+  syncRoute({})
 }
 
 function closeSession() {
   $storex.harness.selectSession('')
-  router.replace({
-    name: 'harness-mode',
-    params: route.params,
-    query: {}
-  }).catch(() => {})
+  syncRoute({})
 }
 
 async function selectProject(target) {
@@ -283,14 +288,7 @@ async function selectProject(target) {
   try {
     await $storex.projects.activeProjectChanged(target)
     $storex.harness.reset()
-    await router.replace({
-      name: 'harness-mode',
-      params: {
-        ...route.params,
-        projectName: target.project_name
-      },
-      query: {}
-    })
+    await syncRoute({}, { ...route.params, projectName: target.project_name })
     await ensureProfilesAndModels()
     await $storex.harness.loadSessions()
   } catch (ex) {

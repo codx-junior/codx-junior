@@ -214,14 +214,14 @@ export const mutations = mutationTree(state, {
   setActiveTab(state, tab) {
     tab = tab || 'home'
 
-    // Home is not an app: it clears the active app on desktop and is just a
-    // route on mobile.
+    // Home IS an app (HomeView, registered in config/apps.js): it opens through
+    // the same unified opener as Git / File Explorer — a dockview panel on
+    // desktop, the "/" route in single / mobile mode. Treating it as "no app"
+    // made the Apps → Home link do nothing outside mobile, and made it show the
+    // empty desktop welcome instead of HomeView on desktop.
     if (tab === 'home') {
-      state.activeTab = null
-      state.activeApp = null
-      if (state.isMobile) {
-        $storex.ui.openApp('home')
-      }
+      state.activeTab = 'home'
+      $storex.ui.openApp('home')
       $storex.ui.saveState()
       return
     }

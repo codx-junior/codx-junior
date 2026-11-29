@@ -40,7 +40,10 @@ test('gated release surfaces are hidden from desktop and mobile launchers', () =
   assert.match(appsSection, /v-if="\$users\.isAdmin && appEnabled\('infra'\)"/)
   assert.match(appsSection, /v-if="appEnabled\('channel'\)"/)
   assert.match(appsSection, /v-if="appEnabled\('calendar'\)"/)
-  assert.doesNotMatch(appsSection, /label="Harness"/, 'the Harness launcher item is removed')
+  // Harness is a first-class launcher item now: it opens exactly like Git and
+  // File Explorer (dockview panel on desktop, route otherwise).
+  assert.match(appsSection, /label="Harness"[\s\S]*?@click="handleNavigateToHarness"/)
+  assert.match(appsSection, /handleNavigateToHarness\(\) \{\s*this\.openApp\('harness'\)/)
 
   assert.match(windowsMenu, /!item\.feature \|\| isFeatureEnabled\(this\.\$storex\.features, item\.feature\)/)
   assert.match(windowsMenu, /\{ label: 'New chat'.*action: 'harness-mode' \}/)

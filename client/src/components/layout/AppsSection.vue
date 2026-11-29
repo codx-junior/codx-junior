@@ -171,6 +171,17 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNavigateToGitView"
       />
 
+      <!-- Harness diagnostics: runs, plan stages, worker health and the audit
+           journal. It is a normal view (registered as 'harness' in
+           config/apps.js), so it opens exactly like Git or File Explorer —
+           a dockview panel on desktop, "/:projectName/harness" otherwise. -->
+      <NavItem
+        icon="fas fa-heart-pulse"
+        label="Harness"
+        :is-collapsed="isCollapsed"
+        @click="handleNavigateToHarness"
+      />
+
       <!-- CISO security view: posture, scans, findings, rules and policy.
            Registered as 'ciso' in config/apps.js, so the single opener uses a
            dockview panel on desktop and "/:projectName/ciso" otherwise. -->
@@ -458,6 +469,13 @@ export default {
     // so the old documentation entry point is never broken.
     handleNavigateToWiki() {
       this.openApp('wiki')
+    },
+    // Harness diagnostics: runs, plan stages, worker health and the audit
+    // journal of the active project. It is a normal app entry, so the single
+    // unified opener picks the dockview panel on desktop and the route
+    // otherwise — the same behaviour as the Git and File Explorer items.
+    handleNavigateToHarness() {
+      this.openApp('harness')
     },
     toggleCollapse() {
       this.$emit('toggle-collapse')

@@ -15,14 +15,12 @@ import test from 'node:test'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (path) => readFileSync(join(ROOT, path), 'utf8')
 
-test('harness mode is a full-screen route', () => {
+test('harness mode is an ordinary app route (no full-screen takeover)', () => {
   const router = read('src/router/index.ts')
-  const app = read('src/App.vue')
 
-  assert.match(
-    router,
-    /path: '\/harness-mode',[\s\S]*?name: 'harness-mode',[\s\S]*?fullScreen: true/
-  )
+  assert.match(router, /path: '\/harness-mode',[\s\S]*?name: 'harness-mode'/)
+  // It is a normal view: it must never take the window away from the workspace.
+  assert.doesNotMatch(router, /path: '\/harness-mode',[\s\S]{0,200}?fullScreen: true/)
   // The route is mounted under the company workspace prefix like every other
   // project route, so it must be in PROJECT_ROUTES (ADVANCED_ROUTES maps it).
   const projectRoutes = router.slice(
@@ -30,8 +28,6 @@ test('harness mode is a full-screen route', () => {
     router.indexOf('const ADVANCED_ROUTES')
   )
   assert.match(projectRoutes, /name: 'harness-mode'/)
-  // The shell must hand the whole window to the view (no desktop sidebar).
-  assert.match(app, /route\.meta\?\.fullScreen === true/)
 })
 
 test('harness mode is registered as an app component and launcher target', () => {
@@ -40,7 +36,10 @@ test('harness mode is registered as an app component and launcher target', () =>
   const sidebar = read('src/components/layout/AppsSection.vue')
   const menu = read('src/components/main-menu/WindowsMenuItems.vue')
 
-  assert.match(apps, /'harness-mode': \{[\s\S]*?routeOnly: true,[\s\S]*?route: \(\) => \(\{ name: 'harness-mode' \}\)/)
+  // An ordinary app: the same open path as Git / File Explorer — a dockview
+  // panel on desktop, the route otherwise — so it is NOT route-only.
+  assert.match(apps, /'harness-mode': \{[\s\S]*?route: \(\) => \(\{ name: 'harness-mode' \}\)/)
+  assert.doesNotMatch(apps, /'harness-mode': \{[\s\S]{0,400}?routeOnly/)
   assert.match(components, /'harness-mode': lazy\(\(\) => import\('\.\.\/views\/HarnessModeView\.vue'\)\)/)
   assert.match(sidebar, /this\.openApp\('harness-mode'\)/)
   assert.match(read('src/router/navigate.js'), /!isDesktopMode\(\) \|\| def\.routeOnly/)

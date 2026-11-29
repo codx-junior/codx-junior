@@ -178,14 +178,15 @@ const PROJECT_ROUTES = [
   },
   { path: '/docs', name: 'docs', component: AppRouteView, meta: { app: 'docs', feature: 'wiki' } },
   { path: '/calendar', name: 'calendar', component: AppRouteView, meta: { app: 'calendar', feature: 'calendar', ...mobile('Calendar', 'more') } },
-  // Harness mode: the DSH-like full-screen session workspace. It takes over
-  // the whole window (no desktop sidebar); the read-only diagnostics app stays
-  // available at /harness and from the view's footer.
+  // Harness mode: the DSH-like session workspace. It is a NORMAL app route:
+  // it opens as a dockview panel on desktop (like the Git or File Explorer
+  // views) and renders inside the regular shell here — it never takes over the
+  // window. The read-only diagnostics app stays at /harness.
   {
     path: '/harness-mode',
     name: 'harness-mode',
     component: HarnessModeView,
-    meta: { fullScreen: true, ...mobile('Harness', 'more', { hideTopBar: true, hideTabs: true }) }
+    meta: { ...mobile('Harness', 'more', { hideTopBar: true, hideTabs: true }) }
   },
   { path: '/harness', name: 'harness', component: AppRouteView, meta: { app: 'harness', ...mobile('Harness', 'more') } },
   { path: '/ciso', name: 'ciso', component: AppRouteView, meta: { app: 'ciso', feature: 'company-security', ...mobile('CISO', 'more') } },

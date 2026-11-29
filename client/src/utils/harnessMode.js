@@ -34,6 +34,36 @@ export const HARNESS_TIER_PROFILES = Object.freeze({
   deep: 'codx-junior-max'
 })
 
+/**
+ * Where a harness chat runs.
+ *
+ * @typedef {{id: string, label: string, hint: string, icon: string}} HarnessWorkspace
+ */
+
+/** Built-in workspace modes, in display order (the default comes first). */
+export const HARNESS_WORKSPACES = Object.freeze([
+  {
+    id: 'current',
+    label: 'Current branch',
+    hint: 'Runs in the project checkout · the branch is checked out and changes stay uncommitted',
+    icon: 'fa-solid fa-code-branch'
+  },
+  {
+    id: 'worktree',
+    label: 'Worktree',
+    hint: 'Isolated task worktree cut from the branch · the current checkout is untouched',
+    icon: 'fa-solid fa-code-fork'
+  }
+])
+
+/**
+ * Workspace used when the composer has no explicit selection.
+ *
+ * `current`: a new chat runs in the project checkout, which is what a user
+ * expects by default; the isolated `worktree` stays one click away.
+ */
+export const DEFAULT_HARNESS_WORKSPACE = HARNESS_WORKSPACES[0].id
+
 const HARNESS_PROFILES = new Set(Object.values(HARNESS_TIER_PROFILES))
 
 /**
@@ -95,4 +125,26 @@ export function tierHint(mode) {
  */
 export function tierIcon(mode) {
   return HARNESS_TIERS.find(tier => tier.id === mode)?.icon || HARNESS_TIERS[0].icon
+}
+
+/**
+ * Human hint of a workspace mode (shown next to the control).
+ *
+ * @param {string} workspace Workspace id (`worktree`/`current`).
+ * @returns {string} One-line hint.
+ */
+export function workspaceHint(workspace) {
+  const found = HARNESS_WORKSPACES.find(item => item.id === workspace)
+  return found?.hint || HARNESS_WORKSPACES[0].hint
+}
+
+/**
+ * Label of a workspace mode, for the session header.
+ *
+ * @param {string} workspace Workspace id (`worktree`/`current`).
+ * @returns {string} `Worktree` or `Current branch`.
+ */
+export function workspaceLabel(workspace) {
+  const found = HARNESS_WORKSPACES.find(item => item.id === workspace)
+  return found?.label || HARNESS_WORKSPACES[0].label
 }

@@ -21,6 +21,7 @@ import HarnessModeSidebar from '@/components/harness/mode/HarnessModeSidebar.vue
 import HarnessHome from '@/components/harness/mode/HarnessHome.vue'
 import HarnessSessionView from '@/components/harness/mode/HarnessSessionView.vue'
 import {
+  DEFAULT_HARNESS_WORKSPACE,
   followUpProfiles,
   modeForProfiles,
   tierProfileName as tierProfileForMode
@@ -36,6 +37,8 @@ const selectedProfiles = ref([])
 const selectedModel = ref('')
 const creating = ref(false)
 const busy = ref(false)
+const merging = ref(false)
+const mergeResult = ref(null)
 const actionError = ref('')
 const localProfiles = ref([])
 const localModels = ref([])
@@ -59,12 +62,15 @@ const projects = computed(() => {
   )
 })
 
-// ── Branch selector ────────────────────────────────────────────────────────
-// The ticket is bound to a branch of the project. No worktree is created: the
-// turn runs in the project checkout on that branch, the current one by default.
+// ── Branch + workspace selector ────────────────────────────────────────────
+// The ticket is bound to a branch of the project and runs either in an isolated
+// task worktree cut from it (`worktree`, default) or in the project checkout on
+// that branch (`current`). The choice is persisted by the backend and honoured
+// by every follow-up turn.
 const branches = ref([])
 const currentBranch = ref('')
 const selectedBranch = ref('')
+const workspaceMode = ref(DEFAULT_HARNESS_WORKSPACE)
 
 async function loadBranches() {
   const api = project.value?.$api || $storex.api
@@ -92,6 +98,11 @@ async function loadBranches() {
 /** Branch picked in the composer. */
 function selectBranch(branch) {
   selectedBranch.value = String(branch || '')
+}
+
+/** Where the next chat runs: isolated `worktree` or the project `current` branch. */
+function selectWorkspaceMode(value) {
+  workspaceMode.value = String(value || '') === 'current' ? 'current' : DEFAULT_HARNESS_WORKSPACE
 }
 
 watch(() => project.value?.project_id, () => { loadBranches() }, { immediate: true })
@@ -268,6 +279,19 @@ function newSession() {
   syncRoute({})
 }
 
+/**
+ * "+" of a sidebar node: a new task, bound to the branch of that node.
+ *
+ * The composer is the same one the header used to open; only the preselected
+ * branch changes, so a chat starts from a project node (no branch) or from a
+ * branch node (that branch preselected).
+ */
+function onNewSession(payload = {}) {
+  const branch = String(payload?.branch || '').trim()
+  if (branch) selectedBranch.value = branch
+  newSession()
+}
+
 function closeSession() {
   $storex.harness.selectSession('')
   syncRoute({})
@@ -351,6 +375,7 @@ async function submit(payload) {
       profiles: selectedProfileNames(),
       model: selectedModel.value || undefined,
       branch: selectedBranch.value || undefined,
+      workspace: workspaceMode.value,
       attachments
     })
     homeRef.value?.clear?.()
@@ -366,7 +391,9 @@ async function submit(payload) {
 }
 
 async function sendFollowUp({ text, model, attachments = [], profiles } = {}) {
-  if ((!text && !attachments.length) || !activeSessionId.value || busy.value) return
+  // A running turn does not block the composer: the API queues the message
+  // and processes it when the current turn finishes.
+  if ((!text && !attachments.length) || !activeSessionId.value) return
   busy.value = true
   actionError.value = ''
   // The effort selected in the composer/header is sent with the message: the
@@ -393,6 +420,26 @@ async function sendFollowUp({ text, model, attachments = [], profiles } = {}) {
     actionError.value = errorMessage(ex)
   } finally {
     busy.value = false
+  }
+}
+
+/** Merge the session worktree: merges the task branch and drops the worktree. */
+async function mergeSession() {
+  if (!activeSessionId.value || merging.value) return
+  merging.value = true
+  mergeResult.value = null
+  actionError.value = ''
+  try {
+    const result = await $storex.harness.mergeSession({ id: activeSessionId.value })
+    mergeResult.value = result
+    if (result?.status && result.status !== 'merged') {
+      $storex.ui?.addNotification?.({ text: result.message, type: 'warning' })
+    }
+    await $storex.harness.loadSession({ id: activeSessionId.value, silent: true })
+  } catch (ex) {
+    actionError.value = errorMessage(ex)
+  } finally {
+    merging.value = false
   }
 }
 
@@ -423,7 +470,7 @@ watch(
 </script>
 
 <template>
-  <div class="h-full w-full flex overflow-hidden bg-base-100 text-base-content">
+  <div class="h-full w-full flex overflow-hidden bg-base-300 text-base-content">
     <!-- Desktop sidebar / mobile drawer -->
     <template v-if="!isMobile">
       <HarnessModeSidebar
@@ -435,7 +482,7 @@ watch(
         :collapsed="collapsed"
         :running-count="runningCount"
         @select-session="selectSession"
-        @new-session="newSession"
+        @new-session="onNewSession"
         @select-project="selectProject"
         @toggle-collapse="collapsed = !collapsed"
         @diagnostics="openDiagnostics"
@@ -462,7 +509,7 @@ watch(
           :collapsed="false"
           :running-count="runningCount"
           @select-session="selectSession"
-          @new-session="newSession"
+          @new-session="onNewSession"
           @select-project="selectProject"
           @toggle-collapse="mobileSessions = false"
           @diagnostics="openDiagnostics"
@@ -505,6 +552,9 @@ watch(
           :chat="chat"
           :loading="loadingSession"
           :busy="busy"
+          :merging="merging"
+          :merge-result="mergeResult"
+          @merge="mergeSession"
           :error="error"
           :models="models"
           :mode="mode"
@@ -532,7 +582,9 @@ watch(
           :branches="branches"
           :branch="selectedBranch"
           :current-branch="currentBranch"
+          :workspace-mode="workspaceMode"
           @update:branch="selectBranch"
+          @update:workspace-mode="selectWorkspaceMode"
           @update:mode="setMode"
           @update:profiles="selectedProfiles = $event"
           @update:model="selectedModel = $event"

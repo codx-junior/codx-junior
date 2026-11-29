@@ -1,11 +1,13 @@
 <script setup>
 import AISettings from './AISettings.vue'
-import AgentSettings from '@/components/ai_settings/AgentSettings.vue'
 import ExportImportButton from '@/components/ExportImportButton.vue'
 import SecurityUserList from '@/components/security/SecurityUserList.vue'
 import GeneralSettings from '@/components/global_settings/GeneralSettings.vue'
 import SecretsEditor from '@/components/secrets/SecretsEditor.vue'
 import UpdatePanel from '@/components/global_settings/UpdatePanel.vue'
+import EffortsSettings from '@/components/global_settings/EffortsSettings.vue'
+import ChatGlobalPrompts from '@/components/global_settings/ChatGlobalPrompts.vue'
+import PluginsEditor from '@/components/global_settings/plugins/PluginsEditor.vue'
 </script>
 
 <template>
@@ -59,40 +61,38 @@ import UpdatePanel from '@/components/global_settings/UpdatePanel.vue'
           </button>
         </nav>
 
-        <div :class="['border-t border-base-100 space-y-1', collapsed ? 'p-2' : 'p-4']">
+        <div :class="['flex justify-between border-t border-base-100 space-y-1', collapsed ? 'p-2 flex-col items-center' : 'p-4']">
           <button
             @click="reloadSettings"
             title="Reload"
             :class="[
-              'w-full btn btn-sm btn-ghost',
+              'btn btn-sm btn-ghost',
               collapsed ? 'btn-circle' : 'justify-start gap-2'
             ]"
           >
             <i class="fa-solid fa-arrow-rotate-right text-xs"></i>
-            <span v-if="!collapsed">Reload</span>
-          </button>
-          <button
-            @click="saveSettings"
-            title="Save Changes"
-            :class="[
-              'w-full btn btn-sm btn-primary',
-              collapsed ? 'btn-circle' : 'justify-start gap-2'
-            ]"
-          >
-            <i class="fa-solid fa-floppy-disk text-xs"></i>
-            <span v-if="!collapsed">Save Changes</span>
           </button>
           <ExportImportButton
             :data="settings"
             @change="submit"
             :class="[
-              'w-full btn btn-sm btn-ghost',
+              'btn btn-sm btn-ghost',
               collapsed ? 'btn-circle' : 'justify-start gap-2'
             ]"
           >
             <i class="fa-solid fa-download text-xs"></i>
             <span v-if="!collapsed">Export / Import</span>
           </ExportImportButton>
+          <button
+            @click="saveSettings"
+            title="Save Changes"
+            :class="[
+              'btn btn-sm btn-primary',
+              collapsed ? 'btn-circle' : 'justify-start gap-2'
+            ]"
+          >
+            <i class="fa-solid fa-floppy-disk text-xs"></i>
+          </button>
         </div>
       </aside>
 
@@ -110,7 +110,9 @@ import UpdatePanel from '@/components/global_settings/UpdatePanel.vue'
           <SecretsEditor v-if="activeTab === 'secrets'" scope="all" default-scope="global" />
           <GeneralSettings :settings="settings" v-if="activeTab === 'general'" />
           <AISettings :settings="settings" v-if="activeTab === 'ai'" />
-          <AgentSettings v-if="activeTab === 'agents'" />
+          <EffortsSettings :settings="settings" v-if="activeTab === 'efforts'" />
+          <ChatGlobalPrompts :settings="settings" v-if="activeTab === 'prompts'" />
+          <PluginsEditor v-if="activeTab === 'plugins'" />
           <UpdatePanel v-if="activeTab === 'update'" />
         </div>
       </main>
@@ -133,7 +135,12 @@ export default {
         { id: 'general', label: 'General', icon: 'fa-sliders' },
         { id: 'update', label: 'Updates', icon: 'fa-cloud-arrow-down' },
         { id: 'ai', label: 'AI Models', icon: 'fa-brain' },
-        { id: 'agents', label: 'Agents', icon: 'fa-robot' },
+        // Efforts, chat instructions and plugins are edited here again: the
+        // navigation consolidation dropped their entries while the panels (and
+        // the APIs behind them) stayed, which left the screens unreachable.
+        { id: 'efforts', label: 'Efforts', icon: 'fa-gauge-high' },
+        { id: 'prompts', label: 'Chat instructions', icon: 'fa-comment-dots' },
+        { id: 'plugins', label: 'Plugins', icon: 'fa-puzzle-piece' },
         { id: 'users', label: 'Users', icon: 'fa-users' },
         // 'ENV Variables' was removed from the menu: those values were only
         // ever written by the UI and never read by the API. Credentials are
@@ -228,7 +235,9 @@ export default {
         general: 'Configure basic settings and preferences',
         update: 'Update this installation: pull the latest image and recreate the container',
         ai: 'Manage AI models and LLM configurations',
-        agents: 'Define and configure AI agents',
+        efforts: 'Named budgets the profiles of the team view are linked to',
+        prompts: 'Instructions every chat interaction starts from',
+        plugins: 'Install, edit and remove plugins',
         users: 'Control user access and permissions',
       }
       // Kept out of the map above: an assignment shaped `name: '<long text>'`

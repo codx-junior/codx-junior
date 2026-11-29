@@ -62,9 +62,19 @@ class HarnessSessionCreateRequest(BaseModel):
     branch: Optional[str] = Field(
         default=None,
         description=(
-            "Branch the ticket is bound to. No worktree is created: the turn "
-            "runs in the project checkout on this branch (the current one by "
+            "Ticket branch: the base of the task worktree, or the branch "
+            "checked out when `workspace='current'` (the current one by "
             "default)."
+        ),
+    )
+    workspace: Optional[str] = Field(
+        default=None,
+        description=(
+            "Where the session runs: `worktree` (default) is an isolated task "
+            "worktree cut from `branch`, so the main checkout is untouched; "
+            "`current` runs in the project checkout on `branch` and leaves the "
+            "changes uncommitted in the working tree. The choice is saved on "
+            "the chat and every follow-up honours it."
         ),
     )
     start: bool = Field(
@@ -212,6 +222,94 @@ def harness_status(request: Request) -> Dict[str, Any]:
 #: asyncio from garbage-collecting a task that is still running.
 _SESSION_TASKS: set = set()
 
+#: One runner per session: ``{"task", "pending"}``. A turn is single-flight per
+#: session, so a message posted while the session is working is processed AFTER
+#: the running turn instead of racing it in a second concurrent turn.
+_SESSION_RUNNERS: Dict[str, Dict[str, Any]] = {}
+
+
+async def _drain_session_turns(
+    service: Any, session_id: str, chat_session: Any
+) -> None:
+    """
+    Run the turns of one session one after the other.
+
+    The loop keeps the session single-flight: every message appended while a
+    turn runs raises the ``pending`` flag, and as soon as the turn finishes the
+    next turn starts with the queued messages already in the chat, so nothing
+    the user wrote is dropped nor processed concurrently.
+    """
+    while True:
+        try:
+            await service.run_turn(session_id, chat_session)
+        finally:
+            entry = _SESSION_RUNNERS.get(session_id) or {}
+            if not entry.get("pending"):
+                break
+            entry["pending"] = False
+
+
+def _schedule_session_turn(request: Request, session_id: str) -> bool:
+    """
+    Start the first/next turn of a harness session in the background.
+
+    The turn is executed by :meth:`HarnessSessionService.run_turn`, which uses
+    the same ``ChatEngine.chat_with_project`` the ``codx-junior-chat`` socket
+    handler reaches (in the task worktree when isolation is available), so
+    streaming, cancellation, crash recovery and the chat events are identical.
+    The HTTP request returns immediately; the client follows the chat socket /
+    harness session endpoint.
+
+    A session is single-flight: when a turn is already running the new message
+    is queued and the running runner processes it when it finishes.
+
+    Args:
+        request: The FastAPI request (it owns the codx-junior session).
+        session_id: Chat id of the harness session.
+
+    Returns:
+        True when the turn was scheduled or queued for the running runner.
+    """
+    running = _SESSION_RUNNERS.get(session_id)
+    if running is not None:
+        running["pending"] = True
+        return True
+
+    chat_session = _session(request)
+    try:
+        from codx.junior.harness.sessions import HarnessSessionService
+
+        service = HarnessSessionService(
+            settings=chat_session.settings,
+            chat_manager=chat_session.get_chat_manager(),
+            user=getattr(getattr(chat_session, "user", None), "username", "") or "harness",
+        )
+        task = asyncio.create_task(
+            _drain_session_turns(service, session_id, chat_session),
+            name=f"harness-session-{session_id}",
+        )
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.warning("Harness session: could not start turn %s: %s", session_id, ex)
+        return False
+
+    _SESSION_RUNNERS[session_id] = {"task": task, "pending": False}
+    _SESSION_TASKS.add(task)
+
+    def _done(completed: Any) -> None:
+        _SESSION_TASKS.discard(completed)
+        entry = _SESSION_RUNNERS.get(session_id)
+        if entry is not None and entry.get("task") is completed:
+            _SESSION_RUNNERS.pop(session_id, None)
+        try:
+            completed.result()
+        except asyncio.CancelledError:  # pragma: no cover - normal stop
+            logger.info("Harness session turn %s was cancelled", session_id)
+        except Exception:  # pragma: no cover - logged, never crashes the API
+            logger.exception("Harness session turn %s failed", session_id)
+
+    task.add_done_callback(_done)
+    return True
+
 
 def _schedule_session_turn(request: Request, session_id: str) -> bool:
     """
@@ -325,6 +423,7 @@ async def harness_session_create(
             budget_cxjcoins=payload.budget_cxjcoins,
             attachments=payload.attachments,
             branch=payload.branch,
+            workspace=payload.workspace,
         )
         summary["started"] = bool(payload.start and _schedule_session_turn(request, summary["session_id"]))
         return summary
@@ -384,6 +483,44 @@ async def harness_session_prompt(
         raise HTTPException(status_code=400, detail=str(ex)) from ex
     except Exception as ex:  # pragma: no cover - defensive
         logger.exception("Harness session prompt failed: %s", ex)
+        raise HTTPException(status_code=500, detail=str(ex)) from ex
+
+
+class HarnessSessionMergeRequest(BaseModel):
+    """Body of ``POST /api/harness/sessions/{session_id}/merge``."""
+
+    message: Optional[str] = Field(
+        default=None, description="Merge commit message (a default is used when empty)."
+    )
+
+
+@router.post("/harness/sessions/{session_id}/merge")
+def harness_session_merge(
+    request: Request,
+    session_id: str,
+    payload: Optional[HarnessSessionMergeRequest] = None,
+) -> Dict[str, Any]:
+    """
+    Merge the session worktree into its base branch and remove the worktree.
+
+    Exactly two side effects: the task branch of the session is merged
+    (``--no-ff``) into the branch it was cut from, and the task worktree is
+    removed. The branch is kept and nothing is pushed. When git cannot merge
+    automatically the conflicting files are returned with ``status="conflict"``,
+    the merge is aborted and the worktree stays, so the user (or the assistant)
+    resolves the conflicts and merges again.
+    """
+    from codx.junior.harness.sessions import HarnessSessionError
+
+    service = _harness_session_service(request)
+    try:
+        return service.merge(
+            session_id, message=(payload.message if payload else "") or ""
+        )
+    except HarnessSessionError as ex:
+        raise HTTPException(status_code=400, detail=str(ex)) from ex
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Harness session merge failed: %s", ex)
         raise HTTPException(status_code=500, detail=str(ex)) from ex
 
 

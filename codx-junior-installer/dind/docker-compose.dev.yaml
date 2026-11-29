@@ -1,0 +1,33 @@
+# =============================================================================
+# codx-junior DIND — DEV overlay (outer wrapper)
+#
+# Loaded by `install.sh --mode dind --dev` when the wrapper runs from the DIND
+# image templates (no generated <home>/docker-compose.yaml). The generated
+# wrapper compose embeds the same mounts directly.
+#
+# It mounts this checkout into the wrapper at /data/dev/source and hands the
+# wrapper the checkout's own installer/entrypoint, so installer changes apply
+# without rebuilding the DIND image. The inner installer then mounts the source
+# into the nested app and runs the Vite dev server behind the nested Traefik:
+# the dev instance keeps its domain/TLS, which is the point of doing this in
+# DIND rather than on the host.
+#
+# Host-side env, exported by install.sh:
+#   CODX_DEV_SOURCE_HOST   absolute checkout path on the host
+#   CODX_INSTALLER_DIR     installer assets dir (install.sh + runtime/ + dind/)
+# =============================================================================
+services:
+  dind:
+    environment:
+      CODX_JUNIOR_DEV: "1"
+      CODX_DEV_SOURCE: /data/dev/source
+      CODX_DEV_REBUILD: "${CODX_DEV_REBUILD:-0}"
+    volumes:
+      - ${CODX_DEV_SOURCE_HOST:?CODX_DEV_SOURCE_HOST is required}:/data/dev/source
+      - ${CODX_INSTALLER_DIR:?CODX_INSTALLER_DIR is required}:/opt/codx-junior:ro
+      - ${CODX_INSTALLER_DIR:?CODX_INSTALLER_DIR is required}/dind/entrypoint.sh:/usr/local/bin/codx-junior-dind-entrypoint.sh:ro
+    # The checkout's file mode is 644; exec'ing it would fail. bash reads it.
+    entrypoint: ["bash", "/usr/local/bin/codx-junior-dind-entrypoint.sh"]
+    healthcheck:
+      # The first dev start builds codx-junior:dev inside the nested daemon.
+      start_period: 3600s

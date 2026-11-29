@@ -6,7 +6,13 @@
  * guessed from the checkout. A chat without it lands in the "Unknown" node.
  *
  * The rows are sorted with the checkout's branch first, the other branches
- * alphabetically and "Unknown" last.
+ * alphabetically and "Unknown" last. Inside a branch the tasks keep their
+ * CREATION order (newest first): a turn that starts or finishes updates the
+ * row in place instead of jumping it to the top.
+ *
+ * A branch is a node only while it owns at least one chat: an empty branch (for
+ * example a worktree created for a ticket that has not started yet) is never
+ * rendered, so the project node only lists the tasks it really has.
  *
  * Kept out of the SFC so the grouping (and the Unknown node) is unit tested:
  * `cd client && node --test tests/harnessTree.test.mjs`.
@@ -16,6 +22,48 @@
 export const UNKNOWN_BRANCH = 'Unknown'
 /** Group key of that node (never collides with a real branch name). */
 export const UNKNOWN_BRANCH_KEY = '__unknown__'
+
+/** Characters of the last message rendered under the task name. */
+export const SESSION_PREVIEW_CHARS = 90
+
+/**
+ * Sort sessions by CREATION time (newest first), never by last update.
+ *
+ * Running-first ordering made every row jump while its turn streamed, so the
+ * task a user had just opened moved away. Creation order is stable: a task
+ * keeps its place until another task is created.
+ *
+ * @param {Array<object>} [sessions] - Session summaries.
+ * @returns {Array<object>} A new array in creation order.
+ */
+export function sortSessionsByCreation(sessions = []) {
+  const timestamp = (session) => {
+    const parsed = Date.parse(String(session?.created_at || ''))
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  return [...(sessions || [])].sort((a, b) => {
+    const delta = timestamp(b) - timestamp(a)
+    if (delta) return delta
+    // Stable fallback for sessions created in the same millisecond.
+    return String(a?.session_id || '').localeCompare(String(b?.session_id || ''))
+  })
+}
+
+/**
+ * First characters of the session's last message, for the row subtitle.
+ *
+ * @param {object} session - Session summary from the harness API.
+ * @param {number} [limit] - Maximum number of characters.
+ * @returns {string} A single-line preview (may be empty).
+ */
+export function sessionPreview(session, limit = SESSION_PREVIEW_CHARS) {
+  const raw = String(session?.preview || session?.description || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const max = Math.max(0, Number(limit) || 0)
+  if (!max || raw.length <= max) return raw
+  return `${raw.slice(0, max).trimEnd()}…`
+}
 
 /**
  * Group key of a session: its ticket branch, or the unknown marker.
@@ -50,7 +98,7 @@ export function harnessTreeRows(
   ].some(value => String(value || '').toLowerCase().includes(term))
 
   const groups = new Map()
-  for (const session of sessions || []) {
+  for (const session of sortSessionsByCreation(sessions)) {
     const key = branchKey(session)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(session)

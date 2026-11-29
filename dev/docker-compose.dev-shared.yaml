@@ -1,0 +1,127 @@
+# =============================================================================
+# codx-junior — DEV stack for a checkout that lives in a SHARED folder
+#
+#   ./dev-install-shared.sh          # from the repository root
+#
+# One container, no Traefik, no LocalAI, no nested Docker:
+#   * the checkout is bind-mounted at the app path (/home/codx-junior/codx-junior)
+#   * the web process is the Vite dev server (HMR), not nginx
+#   * uvicorn does NOT watch the source: the API is restarted on demand
+#     (dev/restart-api.sh -> supervisorctl restart api)
+#
+# All state is on the host, next to (not inside) the checkout, so both the
+# container and the VM can read it:
+#
+#   ${CODX_DEV_HOME}/settings      -> ~/.codx-junior   users, profiles, globals
+#   ${CODX_DEV_HOME}/analytics     -> ~/analytics      analytics + AI raw logs
+#   ${CODX_DEV_HOME}/api-logs      -> ~/api-logs       per-request JSONL
+#   ${CODX_DEV_HOME}/calendar      -> ~/calendar       global agenda
+#   ${CODX_DEV_HOME}/companies     -> ~/companies      company OS data
+#   ${CODX_DEV_HOME}/static        -> ~/static         uploads / images
+#   ${CODX_DEV_HOME}/logs/supervisor -> /var/log/codx-junior-supervisor
+#   ${CODX_DEV_HOME}/logs/api      -> /var/log/codx-junior-api
+#   ${CODX_DEV_PROJECTS}           -> /home/codx-junior-projects
+#
+# `~` above is /home/codx-junior inside the container.
+# =============================================================================
+name: codx-junior-dev
+
+services:
+  codx-junior:
+    image: ${CODX_DEV_IMAGE:-codxjuniorai/codx-junior:dev}
+    container_name: ${CODX_DEV_CONTAINER:-codx-junior-dev}
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+    environment:
+      # ---------------------------------------------------------------------
+      # Dev process model
+      # ---------------------------------------------------------------------
+      DEBUG: "1"
+      CODX_JUNIOR_DEV: "1"
+      CODX_JUNIOR_SKIP_INSTALL: "1"
+      # Restarts are explicit (dev/restart-api.sh). With a shared checkout,
+      # uvicorn --reload fires on every external Python write and kills the
+      # in-flight chat turns (see scripts/run_api.sh).
+      CODX_JUNIOR_API_RELOAD: "0"
+      # Vite proxies /api + socket.io here (same container).
+      CODX_JUNIOR_DEV_API_URL: http://127.0.0.1:19980
+      CODX_JUNIOR_WEB_PORT: "19981"
+      CODX_SUPERVISOR_LOG_FOLDER: /var/log/codx-junior-supervisor
+      # Keep __pycache__ out of the shared checkout: the bytecode cache is
+      # mirrored under this prefix (outside the bind mount) and is rebuilt on a
+      # fresh container. Without it, every API restart writes root-owned
+      # __pycache__ folders into the shared tree.
+      PYTHONPYCACHEPREFIX: /home/codx-junior/.pycache
+
+      # ---------------------------------------------------------------------
+      # Container paths. These are fixed: the HOST paths are only used by the
+      # bind mounts below, passing them through would make the API look for
+      # folders that do not exist inside the container.
+      # ---------------------------------------------------------------------
+      CODX_JUNIOR_PROJECTS_PATH: /home/codx-junior-projects
+      CODX_JUNIOR_CONFIG_FOLDER: /home/codx-junior/.codx-junior
+      CODX_JUNIOR_API_ANALYTICS_DATA_PATH: /home/codx-junior/analytics
+      CODX_JUNIOR_AI_RAW_LOG_PATH: /home/codx-junior/analytics/chats
+      CODX_JUNIOR_STATIC_FOLDER: /home/codx-junior/static
+      CODX_JUNIOR_API_LOGS_DATA_PATH: /home/codx-junior/api-logs
+      CODX_JUNIOR_API_LOGS: /var/log/codx-junior-api
+      CODX_JUNIOR_CALENDAR_PATH: /home/codx-junior/calendar
+      CODX_JUNIOR_COMPANIES_PATH: /home/codx-junior/companies
+      # Locks/heartbeats are per installation: keep them OUT of the shared
+      # projects tree, otherwise this dev instance and a running DIND instance
+      # would see each other's worker heartbeats and report "worker offline".
+      CODX_JUNIOR_RUNTIME_PATH: /tmp/codx-junior-runtime
+
+      CODX_JUNIOR_KNOWLEDGE_BACKEND: ${CODX_DEV_KNOWLEDGE_BACKEND:-lancedb}
+      CODX_JUNIOR_HIDDEN: "0"
+      CODX_JUNIOR_DOMAIN: localhost
+      # socket.io keeps sessions in-process: never scale this to >1.
+      WEB_CONCURRENCY: "1"
+      ANONYMIZED_TELEMETRY: "False"
+
+      # ---------------------------------------------------------------------
+      # Settings written by dev-install-shared.sh into instance.env
+      # ---------------------------------------------------------------------
+      CODX_JUNIOR_AI_PROVIDER: ${CODX_JUNIOR_AI_PROVIDER:-}
+      CODX_JUNIOR_AI_API_KEY: ${CODX_JUNIOR_AI_API_KEY:-}
+      CODX_JUNIOR_AI_API_URL: ${CODX_JUNIOR_AI_API_URL:-}
+      CODX_JUNIOR_AI_MODEL: ${CODX_JUNIOR_AI_MODEL:-}
+      CODX_JUNIOR_VAULT_KEY: ${CODX_JUNIOR_VAULT_KEY:-}
+      CODX_JUNIOR_ADMIN_USER: ${CODX_JUNIOR_ADMIN_USER:-}
+      CODX_JUNIOR_ADMIN_PASSWORD: ${CODX_JUNIOR_ADMIN_PASSWORD:-}
+      CODX_JUNIOR_ADMIN_EMAIL: ${CODX_JUNIOR_ADMIN_EMAIL:-}
+
+    ports:
+      - "${CODX_DEV_BIND:-127.0.0.1}:${CODX_DEV_PORT:-19981}:19981"
+      # Direct API access for curl/log checks (Vite proxies /api as well).
+      - "${CODX_DEV_BIND:-127.0.0.1}:${CODX_DEV_API_PORT:-19980}:19980"
+
+    volumes:
+      # The live, shared checkout. `api/`, `client/`, `scripts/`, `set_env.sh`
+      # and `.codx` come from here; the Python venv (/home/codx-junior/.venv)
+      # and the baked node_modules (/home/codx-junior/node_modules) live
+      # OUTSIDE this mount on purpose.
+      - ${CODX_DEV_SOURCE:?CODX_DEV_SOURCE is required}:/home/codx-junior/codx-junior
+      # Projects: the same tree the DIND instance mounts at /data/projects.
+      - ${CODX_DEV_PROJECTS:?CODX_DEV_PROJECTS is required}:/home/codx-junior-projects
+      # Instance state, all on the host.
+      - ${CODX_DEV_SETTINGS:?CODX_DEV_SETTINGS is required}:/home/codx-junior/.codx-junior
+      - ${CODX_DEV_ANALYTICS:?CODX_DEV_ANALYTICS is required}:/home/codx-junior/analytics
+      - ${CODX_DEV_API_LOGS:?CODX_DEV_API_LOGS is required}:/home/codx-junior/api-logs
+      - ${CODX_DEV_CALENDAR:?CODX_DEV_CALENDAR is required}:/home/codx-junior/calendar
+      - ${CODX_DEV_COMPANIES:?CODX_DEV_COMPANIES is required}:/home/codx-junior/companies
+      - ${CODX_DEV_STATIC:?CODX_DEV_STATIC is required}:/home/codx-junior/static
+      # Logs: tail them from the VM with no docker exec.
+      - ${CODX_DEV_SUPERVISOR_LOGS:?CODX_DEV_SUPERVISOR_LOGS is required}:/var/log/codx-junior-supervisor
+      - ${CODX_DEV_API_FILE_LOGS:?CODX_DEV_API_FILE_LOGS is required}:/var/log/codx-junior-api
+      # Supervisor programs: api / api-background / web(Vite), reload pinned off.
+      - ${CODX_DEV_SUPERVISORD_CONF:?CODX_DEV_SUPERVISORD_CONF is required}:/etc/supervisord.conf:ro
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:19980/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      # First boot imports the mounted tree and bootstraps the provider/company.
+      start_period: 300s

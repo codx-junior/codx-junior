@@ -217,6 +217,25 @@ export const actions = actionTree(
     },
 
     /**
+     * Merge the session worktree into its base branch and remove the worktree.
+     *
+     * The action has exactly those two side effects: the task branch is merged
+     * and the worktree deleted. A conflict comes back as
+     * `{status: 'conflict', conflicts: [...], message}` with the worktree kept,
+     * so the user (or the assistant) resolves it and merges again.
+     *
+     * @param {object} payload - { id }
+     * @returns {Promise<object|null>} The merge result.
+     */
+    async mergeSession({ commit }, { id } = {}) {
+      const api = harnessApi()
+      if (!api?.harness?.mergeSession) throw new Error('Harness API is not available')
+      const result = await api.harness.mergeSession(id)
+      commit('setError', null)
+      return result
+    },
+
+    /**
      * Archive sessions and drop them from the sidebar.
      *
      * The left bar groups the sessions per branch, so archiving is offered on

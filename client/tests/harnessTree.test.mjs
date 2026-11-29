@@ -8,10 +8,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  SESSION_PREVIEW_CHARS,
   UNKNOWN_BRANCH,
   UNKNOWN_BRANCH_KEY,
   branchKey,
-  harnessTreeRows
+  harnessTreeRows,
+  sessionPreview,
+  sortSessionsByCreation
 } from '../src/utils/harnessTree.js'
 
 const session = (id, branch, extra = {}) => ({
@@ -60,7 +63,7 @@ test('chats without a branch are grouped in the Unknown node, sorted last', () =
   assert.equal(unknown.__branch, '')
   assert.equal(unknown.__branchCount, 2)
   assert.deepEqual(
-    rows.filter(row => row.__branchKey === UNKNOWN_BRANCH_KEY).map(row => row.session_id),
+    rows.filter(row => !row.__branchHeader && row.__branchKey === UNKNOWN_BRANCH_KEY).map(row => row.session_id),
     ['1', '3']
   )
 })
@@ -109,4 +112,72 @@ test('running sessions are counted per branch', () => {
   const [header] = rows
   assert.equal(header.__branchHeader, true)
   assert.equal(header.__branchRunning, 1)
+})
+
+test('tasks keep creation order inside a branch, never the last-update order', () => {
+  const rows = harnessTreeRows([
+    session('old', 'feature/a', {
+      created_at: '2026-11-01T10:00:00+00:00',
+      // The oldest task was updated last and is running: it must NOT jump up.
+      updated_at: '2026-11-29T09:00:00+00:00',
+      last_activity_at: '2026-11-29T09:00:00+00:00',
+      phase: 'running'
+    }),
+    session('new', 'feature/a', {
+      created_at: '2026-11-03T10:00:00+00:00',
+      updated_at: '2026-11-03T10:05:00+00:00'
+    }),
+    session('middle', 'feature/a', {
+      created_at: '2026-11-02T10:00:00+00:00',
+      updated_at: '2026-11-02T10:05:00+00:00'
+    })
+  ])
+
+  assert.deepEqual(
+    rows.filter(row => !row.__branchHeader).map(row => row.session_id),
+    ['new', 'middle', 'old']
+  )
+})
+
+test('sortSessionsByCreation is stable and ignores updates', () => {
+  const sessions = [
+    { session_id: 'a', created_at: '2026-11-01T10:00:00+00:00', updated_at: '2026-11-29T10:00:00+00:00' },
+    { session_id: 'b', created_at: '2026-11-02T10:00:00+00:00', updated_at: '2026-11-02T10:00:00+00:00' }
+  ]
+
+  assert.deepEqual(sortSessionsByCreation(sessions).map(item => item.session_id), ['b', 'a'])
+  // The input array is never mutated.
+  assert.deepEqual(sessions.map(item => item.session_id), ['a', 'b'])
+})
+
+test('session preview keeps the first characters of the last message', () => {
+  assert.equal(sessionPreview({ preview: '  Fix the   export  ' }), 'Fix the export')
+  assert.equal(sessionPreview({ preview: '' }), '')
+  assert.equal(sessionPreview({}), '')
+
+  const long = 'x'.repeat(SESSION_PREVIEW_CHARS + 20)
+  const preview = sessionPreview({ preview: long })
+  assert.equal(preview.length, SESSION_PREVIEW_CHARS + 1)
+  assert.ok(preview.endsWith('…'))
+  assert.equal(sessionPreview({ description: 'Fallback description' }), 'Fallback description')
+})
+
+test('a branch without tasks is never a node under the project', () => {
+  const rows = harnessTreeRows(
+    [session('1', 'main'), session('2', 'codx/task/123-fix')],
+    { currentBranch: 'codx/task/123-fix' }
+  )
+
+  const headers = rows.filter(row => row.__branchHeader)
+  // Only the branches owning chats: the checked out one first, the rest alphabetically.
+  assert.deepEqual(
+    headers.map(row => row.__branchLabel),
+    ['codx/task/123-fix', 'main']
+  )
+  assert.deepEqual(headers.map(row => row.__branchCount), [1, 1])
+  // A worktree branch with no chat (and no empty project) renders no node at all.
+  assert.deepEqual(harnessTreeRows([]), [])
+  assert.deepEqual(harnessTreeRows([], { currentBranch: 'main' }), [])
+  // A search never keeps a branch that has no matching chat.
+  assert.deepEqual(harnessTreeRows([], { search: 'zzz' }), [])
 })

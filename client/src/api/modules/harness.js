@@ -62,10 +62,13 @@ export const harnessModule = (API) => ({
    * Create a harness session from a ticket.
    *
    * @param {object} payload - { prompt, name, profiles, model, budget_cxjcoins,
-   *   branch, attachments }
-   *   `branch` is the branch the ticket is bound to: no worktree is created, the
-   *   turn runs in the project checkout on that branch (the current one by
-   *   default).
+   *   branch, workspace, attachments }
+   *   `branch` is the ticket branch. `workspace` chooses where the chat runs:
+   *   `worktree` (default) cuts an isolated task worktree from `branch` and
+   *   leaves the main checkout untouched; `current` runs in the project
+   *   checkout on `branch` (checked out when needed) and leaves the changes in
+   *   the working tree. The backend persists the choice and every follow-up
+   *   turn honours it.
    */
   createSession(payload = {}) {
     return API.post('/api/harness/sessions', payload)
@@ -95,10 +98,31 @@ export const harnessModule = (API) => ({
     return API.get(`/api/harness/sessions/${encodeURIComponent(sessionId)}`)
   },
 
-  /** Append a follow-up message; the API schedules its turn. */
+  /**
+   * Append a follow-up message; the API schedules its turn.
+   *
+   * A message sent while the session is working is queued: the API keeps one
+   * runner per session and processes the queued messages when the running turn
+   * finishes.
+   */
   promptSession(sessionId, payload = {}) {
     return API.post(
       `/api/harness/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      payload
+    )
+  },
+
+  /**
+   * Merge the session worktree into its base branch and remove the worktree.
+   *
+   * Only the worktree is merged and removed (`worktree` workspace sessions):
+   * the task branch is kept and nothing is pushed. A conflict is returned as
+   * `{status: 'conflict', conflicts: [...], message}` with the worktree intact,
+   * so it can be resolved and merged again.
+   */
+  mergeSession(sessionId, payload = {}) {
+    return API.post(
+      `/api/harness/sessions/${encodeURIComponent(sessionId)}/merge`,
       payload
     )
   }

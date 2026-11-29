@@ -1,6 +1,7 @@
 <script setup>
 import MenubarItem from './MenubarItem.vue'
 import SettingsMenu from './SettingsMenu.vue'
+import DevMenu from './DevMenu.vue'
 </script>
 
 <template>
@@ -51,6 +52,11 @@ import SettingsMenu from './SettingsMenu.vue'
       No results
     </div>
   </div>
+
+  <!-- Dev mode: a submenu with the reload actions. Only on a dev instance
+       (CODX_JUNIOR_DEV=1) and only for an admin. Hidden while searching, like
+       the settings below. -->
+  <DevMenu v-if="!search" />
 
   <!-- Settings: always visible, below the scrolling app grid. Hidden while
        searching so the results stay focused. Workspaces were removed from the

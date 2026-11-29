@@ -7,10 +7,14 @@
 #   local    a laptop / CI box: loopback port, no domain, no proxy
 #   server   a public server: Traefik primary on :80/:443 with ACME TLS
 #   slave    legacy alias: a server behind an existing primary (prefer --traefik slave)
-#   --dev    development option: DEBUG=1; host also gets Vite HMR + reload
-#            trusted X-Forwarded-* headers, no ACME, no published port
 #   dind     a Docker-in-Docker instance: one isolated nested stack per
 #            container, for running several customers on one host
+#
+#   --dev    development option. On a host it hands over to
+#            dev-install-shared.sh: one container, the live checkout, Vite HMR,
+#            explicit API restarts, no proxy. With --mode dind it mounts the
+#            checkout into the nested stack, so the dev instance keeps its
+#            Traefik domain/TLS deployment.
 #
 # The same application image runs in every mode. Optional features are not
 # separate services: knowledge is embedded LanceDB, and coworking/browser
@@ -140,7 +144,9 @@ Modes:
   --mode dind               isolate codx-junior in a Docker-in-Docker container
   --mode slave              legacy alias: behind an existing primary (use --traefik slave)
   --dind-mode MODE          legacy; the DIND inner installation is always server
-  --dev                     development option: DEBUG=1 (host adds live checkout + Vite)
+  --dev                     development option: host -> dev-install-shared.sh
+                            (live checkout + Vite HMR, no proxy); dind -> the
+                            same live checkout inside the Traefik instance
   --no-dev                  disable the development option
   --traefik MODE            Traefik setup: none|primary|slave (master is a
                             legacy alias for primary; the wizard asks for it)
@@ -362,6 +368,25 @@ write_dind_instance_files() {
     local rule="Host(\`${domain:-localhost}\`)"
     local debug="${CODX_JUNIOR_DEBUG:-$([[ "${DEV_MODE}" == "1" ]] && echo 1 || echo 0)}"
     local overwrite=0 write_env=0 write_compose=0 write_state=0
+    local installer_dir="${INSTALLER_DIR:-${SELF_DIR}}"
+    local dev_source="${CODX_SOURCE_DIR:-}"
+    if [[ "${DEV_MODE}" == "1" ]]; then
+        # Called before resolve_runtime by the wizard: fall back to the checkout
+        # this installer lives in.
+        if [[ -z "${dev_source}" ]]; then
+            dev_source="$(cd "${SELF_DIR}/.." 2>/dev/null && pwd || true)"
+        fi
+        [[ -n "${dev_source}" && -f "${dev_source}/client/package.json" \
+           && -f "${dev_source}/api/pyproject.toml" ]] \
+            || die "--mode dind --dev needs a full checkout; run the installer from one"
+        dev_source="$(cd "${dev_source}" && pwd -P)"
+    fi
+    local health_start="900"
+    if [[ "${DEV_MODE}" == "1" ]]; then
+        # The first start also pulls the base and builds the dev image inside
+        # the nested daemon.
+        health_start="${CODX_DIND_DEV_HEALTH_START:-3600}"
+    fi
 
     if [[ "${envfile}" != "${HOME_DIR}/.env" ]]; then
         env_ref="${envfile}"
@@ -522,7 +547,9 @@ EOF
       CODX_JUNIOR_KNOWLEDGE_BACKEND: "${KNOWLEDGE_BACKEND}"
       CODX_JUNIOR_COWORKING: "1"
       CODX_JUNIOR_DEBUG: "${debug}"
-      CODX_JUNIOR_DEV: "0"
+      CODX_JUNIOR_DEV: "\${CODX_JUNIOR_DEV:-0}"
+      CODX_DEV_SOURCE: "/data/dev/source"
+      CODX_DEV_REBUILD: "\${CODX_DEV_REBUILD:-0}"
       CODX_HEALTH_PORT: "80"
       DOCKER_TLS_CERTDIR: ""
       TINI_SUBREAPER: "1"
@@ -530,6 +557,18 @@ EOF
       - "${DATA_DIR}:/data"
       - "${PROJECTS}:/data/projects"
       - "dind-storage:/var/lib/docker"
+EOF
+        if [[ "${DEV_MODE}" == "1" ]]; then
+            cat <<EOF
+      # dev: the live checkout, and the installer this wrapper runs (so installer
+      # changes apply without rebuilding the DIND image)
+      - "${dev_source}:/data/dev/source"
+      - "${installer_dir}:/opt/codx-junior:ro"
+      - "${installer_dir}/dind/entrypoint.sh:/usr/local/bin/codx-junior-dind-entrypoint.sh:ro"
+    entrypoint: ["bash", "/usr/local/bin/codx-junior-dind-entrypoint.sh"]
+EOF
+        fi
+        cat <<EOF
       # Add host project folders here, for example:
       # - "/srv/other-project:/data/projects/other-project"
 EOF
@@ -560,7 +599,7 @@ EOF
       interval: 30s
       timeout: 10s
       retries: 10
-      start_period: 900s
+      start_period: ${health_start}s
 
 volumes:
   dind-storage:
@@ -634,13 +673,15 @@ MODES
     section "Development option"
     if [[ "${MODE}" == "dind" ]]; then
         cat >&4 <<'DINDDEVMODE'
-  DEBUG=1 for the inner scripts. The inner image is packaged, so there is no
-  live checkout mount or Vite HMR inside DIND.
+  Mounts this checkout into the DIND instance: Vite HMR, the API restarted on
+  purpose, Traefik unchanged. The first run builds the dev image inside the
+  nested daemon (several minutes, ~12 GB in the instance storage).
 DINDDEVMODE
-        DEV_MODE="$(ask_yesno "Run in development mode (DEBUG=1 inside DIND)" "${DEV_MODE:-0}")"
+        DEV_MODE="$(ask_yesno "Run in development mode (checkout mounted inside DIND)" "${DEV_MODE:-0}")"
     else
         cat >&4 <<'DEVMODE'
-  DEBUG=1 plus the live checkout, uvicorn --reload and Vite HMR.
+  Runs dev-install-shared.sh: one container, the live checkout, Vite HMR and
+  explicit API restarts. No Traefik here; use --mode dind --dev for a domain.
 DEVMODE
         DEV_MODE="$(ask_yesno "Run in development mode" "${DEV_MODE:-0}")"
     fi
@@ -856,7 +897,7 @@ HIDDENHELP
     printf '\n' >&2
     section "Configuration"
     row "mode" "${MODE}$([[ "${MODE}" == "dind" ]] && echo " (${DIND_MODE})" || true)"
-    row "dev" "$([[ "${DEV_MODE}" == "1" ]] && { [[ "${MODE}" == "dind" ]] && echo "enabled (DEBUG=1 inside DIND)" || echo "enabled (DEBUG=1, live checkout)"; } || echo "disabled")"
+    row "dev" "$([[ "${DEV_MODE}" == "1" ]] && { [[ "${MODE}" == "dind" ]] && echo "enabled (checkout mounted inside DIND)" || echo "enabled (dev-install-shared.sh, live checkout)"; } || echo "disabled")"
     row "traefik" "$(traefik_label)"
     row "domain" "${domain:-<none>}"
     row "instance" "${INSTANCE}"
@@ -1050,7 +1091,7 @@ MASTER_ENTRYPOINT="${CODX_MASTER_ENTRYPOINT:-websecure}"
 TRAEFIK_MODE="${CODX_JUNIOR_TRAEFIK:-}"
 DEV_MODE="${CODX_JUNIOR_DEV:-0}"
 IMAGE_CLI=0
-CODX_SOURCE_DIR="${CODX_JUNIOR_SOURCE:-}"
+CODX_SOURCE_DIR="${CODX_JUNIOR_SOURCE:-${CODX_SOURCE_DIR:-}}"
 CERT_RESOLVER="${CODX_CERT_RESOLVER:-letsencrypt}"
 NO_TLS="${CODX_NO_TLS:-0}"
 MODE_CLI=0
@@ -1397,6 +1438,69 @@ if [[ "${MODE}" == "dind" && -z "${PRESCAN_ENV:-}" ]]; then
     ENV_FILE="${HOME_DIR}/.env"
 fi
 
+# --- development on a host: one implementation -------------------------------
+# A host dev instance is a single container running the checkout, with Vite HMR
+# and the API restarted on purpose. That stack lives in dev-install-shared.sh, so
+# this installer hands over instead of keeping a second copy of it. `--dev` with
+# a proxy keeps the legacy overlay: for a dev instance behind Traefik use
+# --mode dind --dev, where the checkout is mounted into the nested stack.
+if [[ "${DEV_MODE}" == "1" && "${MODE}" != "dind" && "${CONTAINER}" != "1" ]]; then
+    DEV_SOURCE=""
+    if [[ -n "${CODX_SOURCE_DIR}" ]]; then
+        DEV_SOURCE="$(abs_dir "${CODX_SOURCE_DIR}")"
+    fi
+    if [[ -z "${DEV_SOURCE}" || ! -f "${DEV_SOURCE}/dev-install-shared.sh" ]]; then
+        DEV_SOURCE="$(cd "${SELF_DIR}/.." 2>/dev/null && pwd || true)"
+    fi
+    DEV_SHARED="${DEV_SOURCE}/dev-install-shared.sh"
+
+    if [[ -n "${DEV_SOURCE}" && -f "${DEV_SHARED}" && "${TRAEFIK_MODE}" == "none" ]]; then
+        DEV_BASE=()
+        if [[ "${DATA_DIR_EXPLICIT}" == "1" ]]; then DEV_BASE+=(--home "${DATA_DIR}"); fi
+        case "${COMMAND}" in
+            install|update)
+                DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --source "${DEV_SOURCE}")
+                if [[ "${NO_AI}" != "1" && -n "${PROVIDER}" ]]; then DEV_ARGS+=(--provider "${PROVIDER}"); fi
+                if [[ "${NO_AI}" != "1" && -n "${API_KEY}" ]]; then DEV_ARGS+=(--key "${API_KEY}"); fi
+                if [[ "${NO_AI}" != "1" && -n "${API_KEY_FILE}" ]]; then DEV_ARGS+=(--key-file "${API_KEY_FILE}"); fi
+                if [[ "${NO_AI}" != "1" && -n "${API_URL}" ]]; then DEV_ARGS+=(--url "${API_URL}"); fi
+                if [[ "${NO_AI}" != "1" && -n "${MODEL}" ]]; then DEV_ARGS+=(--model "${MODEL}"); fi
+                if [[ -n "${ADMIN_USER}" ]]; then DEV_ARGS+=(--admin-user "${ADMIN_USER}"); fi
+                if [[ -n "${ADMIN_PASSWORD}" ]]; then DEV_ARGS+=(--admin-password "${ADMIN_PASSWORD}"); fi
+                if [[ -n "${ADMIN_EMAIL}" ]]; then DEV_ARGS+=(--admin-email "${ADMIN_EMAIL}"); fi
+                DEV_ARGS+=(--port "${WEB_PORT}")
+                if [[ "${BIND_ADDRESS_CLI}" == "1" ]]; then DEV_ARGS+=(--bind "${BIND_ADDRESS}"); fi
+                if [[ "${PROJECTS_CLI}" == "1" ]]; then DEV_ARGS+=(--projects "${PROJECTS}"); fi
+                if [[ "${COWORKING}" == "1" ]]; then DEV_ARGS+=(--coworking); fi
+                if [[ "${DO_BUILD}" == "1" ]]; then DEV_ARGS+=(--build); fi
+                if [[ "${NO_WAIT}" == "1" ]]; then DEV_ARGS+=(--no-wait); fi
+                ;;
+            status) DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --status) ;;
+            logs)   DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --logs) ;;
+            down)   DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --down) ;;
+            remove) DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --purge)
+                    if [[ "${CONFIRM_DELETE}" == "1" ]]; then DEV_ARGS+=(--yes); fi ;;
+            *)      die "'${COMMAND}' is not a host dev action; use ${DEV_SHARED} (--status, --logs, --down, --purge)" ;;
+        esac
+
+        if [[ "${DRY_RUN}" == "1" ]]; then
+            DEV_DISPLAY=()
+            for ((i = 0; i < ${#DEV_ARGS[@]}; i++)); do
+                if [[ "${DEV_ARGS[$i]}" == "--key" ]]; then DEV_DISPLAY+=("--key" "***"); i=$((i + 1));
+                else DEV_DISPLAY+=("${DEV_ARGS[$i]}"); fi
+            done
+            log "dry run: would run ${DEV_SHARED} ${DEV_DISPLAY[*]}"
+            exit 0
+        fi
+        log "Development mode on a host: running ${DEV_SHARED}"
+        exec bash "${DEV_SHARED}" "${DEV_ARGS[@]+"${DEV_ARGS[@]}"}"
+    fi
+
+    if [[ -n "${DEV_SOURCE}" && -f "${DEV_SHARED}" ]]; then
+        warn "--dev with --traefik ${TRAEFIK_MODE} keeps the legacy dev overlay; for a dev instance behind Traefik use --mode dind --dev"
+    fi
+fi
+
 # The DIND wrapper mounts <data> at /data; projects must be inside it unless
 # the caller explicitly mounted another host path (the outer compose mounts
 # both, with the project path taking precedence over /data/projects).
@@ -1432,10 +1536,10 @@ case "${DATA_DIR}" in
 esac
 
 # `dind` keeps one root per instance; a host install has one root.
-if [[ "${DEV_MODE}" == "1" && "${MODE}" != "dind" && "${IMAGE_CLI}" == "0" ]] \
+if [[ "${DEV_MODE}" == "1" && "${IMAGE_CLI}" == "0" ]] \
    && [[ -z "${IMAGE}" || "${IMAGE}" == *:latest || "${IMAGE}" == *:demo ]]; then
     IMAGE="${DEFAULT_DEV_IMAGE}"
-elif [[ ( "${DEV_MODE}" != "1" || "${MODE}" == "dind" ) && "${IMAGE_CLI}" == "0" && "${IMAGE}" == *:dev ]]; then
+elif [[ "${DEV_MODE}" != "1" && "${IMAGE_CLI}" == "0" && "${IMAGE}" == *:dev ]]; then
     IMAGE="${DEFAULT_IMAGE}"
     warn "left dev mode: using ${DEFAULT_IMAGE} instead of the dev image"
 elif [[ -z "${CODX_JUNIOR_IMAGE:-}" && -z "${IMAGE}" ]]; then
@@ -1453,8 +1557,7 @@ IMAGE="${IMAGE:-${DEFAULT_IMAGE}}"
 # An upgrade means "move to the current release" unless the caller explicitly
 # pinned an image. Settings from the previous install may still contain an old
 # tag/semver; keeping it silently turns --update into a no-op.
-if [[ "${UPGRADE}" == "1" && "${IMAGE_CLI}" == "0" ]] \
-   && [[ "${DEV_MODE}" != "1" || "${MODE}" == "dind" ]]; then
+if [[ "${UPGRADE}" == "1" && "${IMAGE_CLI}" == "0" ]] && [[ "${DEV_MODE}" != "1" ]]; then
     IMAGE="${DEFAULT_IMAGE}"
 fi
 
@@ -1500,7 +1603,10 @@ if [[ "${MODE}" == "slave" && "${TRAEFIK_MODE}" == "none" ]]; then
     die "--mode slave needs a Traefik setup (use --mode server --traefik none for plain HTTP)"
 fi
 if [[ "${DEV_MODE}" == "1" && "${CONTAINER}" == "1" ]]; then
-    die "development mode inside the DIND image is controlled by CODX_JUNIOR_DEBUG"
+    # The DIND wrapper mounts the checkout at /data/dev/source and exports it.
+    [[ -n "${CODX_SOURCE_DIR}" && -f "${CODX_SOURCE_DIR}/client/package.json" \
+       && -f "${CODX_SOURCE_DIR}/api/pyproject.toml" ]] \
+        || die "dev mode inside DIND needs the checkout at \${CODX_SOURCE_DIR} (the DIND wrapper mounts it at /data/dev/source)"
 fi
 if [[ "${TRAEFIK_MODE}" == "slave" ]]; then
     PROXY_EXTERNAL="${PROXY_EXTERNAL:-true}"
@@ -1724,6 +1830,10 @@ select_compose_files() {
             master) COMPOSE_FILES+=(-f "${RUNTIME_DIR}/docker-compose.dind-master.yaml") ;;
             slave)  COMPOSE_FILES+=(-f "${RUNTIME_DIR}/docker-compose.dind-slave.yaml") ;;
         esac
+        if [[ "${DEV_MODE}" == "1" ]]; then
+            # Vite HMR + manual API restarts inside the nested stack.
+            COMPOSE_FILES+=(-f "${RUNTIME_DIR}/docker-compose.dind-dev.yaml")
+        fi
         if [[ "${EFFECTIVE_MODE}" == "local" && "${TRAEFIK_MODE}" != "none" ]]; then
             COMPOSE_FILES+=(-f "${RUNTIME_DIR}/docker-compose.dind-local.yaml")
         fi
@@ -1767,6 +1877,9 @@ build_compose_env() {
         "CODX_TRAEFIK_MODE=${TRAEFIK_MODE}"
         "CODX_HEALTH_PORT=$([[ "${TRAEFIK_MODE}" == "none" ]] && echo "${WEB_PORT}" || echo 80)"
         "CODX_DIND_SYSBOX=${SYSBOX}"
+        "CODX_DEV_SOURCE_HOST=${CODX_SOURCE_DIR}"
+        "CODX_INSTALLER_DIR=${INSTALLER_DIR}"
+        "CODX_DEV_REBUILD=$([[ "${DO_BUILD}" == "1" ]] && echo 1 || echo 0)"
         "CODX_BUILD_CONTEXT=${CODX_BUILD_CONTEXT:-../..}"
     )
 }
@@ -2106,6 +2219,10 @@ wait_health() {
         # healthcheck has a 15 min start period.
         attempts=240
         delay=5
+        if [[ "${DEV_MODE}" == "1" ]]; then
+            # The first dev start also builds codx-junior:dev inside the wrapper.
+            attempts=720
+        fi
     fi
     log "Waiting for ${INSTANCE} to become healthy (first start can take a minute)"
     for i in $(seq 1 "${attempts}"); do
@@ -2308,6 +2425,11 @@ install_dind() {
         write_dind_instance_files "${DOMAINS[0]:-}"
     fi
     if [[ -f "${HOME_DIR}/docker-compose.yaml" ]]; then
+        if [[ "${DEV_MODE}" == "1" ]] && ! grep -q '/data/dev/source' "${HOME_DIR}/docker-compose.yaml"; then
+            die "the DIND instance in ${HOME_DIR}/docker-compose.yaml was created without --dev.
+       Pick a new --instance for a dev instance (its own data folder and storage),
+       or remove the old one first."
+        fi
         DIND_COMPOSE=( -f "${HOME_DIR}/docker-compose.yaml" )
         dind_dir="${HOME_DIR}"
     else
@@ -2318,6 +2440,9 @@ install_dind() {
             master) DIND_COMPOSE+=( -f "${dind_dir}/docker-compose.master.yaml" ) ;;
             slave)  DIND_COMPOSE+=( -f "${dind_dir}/docker-compose.slave.yaml" ) ;;
         esac
+        if [[ "${DEV_MODE}" == "1" ]]; then
+            DIND_COMPOSE+=( -f "${dind_dir}/docker-compose.dev.yaml" )
+        fi
         [[ "${SYSBOX}" == "1" ]] && DIND_COMPOSE+=( -f "${dind_dir}/docker-compose.sysbox.yaml" )
     fi
 
@@ -2457,7 +2582,7 @@ summary() {
  codx-junior is running
 
    mode     : ${MODE}$([[ "${MODE}" == "dind" ]] && echo " (${DIND_MODE})" || true)
-   dev      : $([[ "${DEV_MODE}" == "1" ]] && { [[ "${MODE}" == "dind" ]] && echo "enabled (DEBUG=1 inside DIND)" || echo "enabled (DEBUG=1, live checkout)"; } || echo "disabled")
+   dev      : $([[ "${DEV_MODE}" == "1" ]] && { [[ "${MODE}" == "dind" ]] && echo "enabled (checkout mounted inside DIND)" || echo "enabled (dev-install-shared.sh, live checkout)"; } || echo "disabled")
    traefik  : $(traefik_label)
    features : $(features_label)
    URL      : ${PUBLIC_URL}
@@ -2878,6 +3003,9 @@ select_dind_files() {
             slave)  DIND_COMPOSE+=( -f "${DIND_DIR}/docker-compose.slave.yaml" ) ;;
         esac
         [[ "${SYSBOX}" == "1" ]] && DIND_COMPOSE+=( -f "${DIND_DIR}/docker-compose.sysbox.yaml" )
+        if [[ "${DEV_MODE}" == "1" ]]; then
+            DIND_COMPOSE+=( -f "${DIND_DIR}/docker-compose.dev.yaml" )
+        fi
         RUNTIME_DIR="${DIND_DIR}"
     fi
     COMPOSE_FILES=("${DIND_COMPOSE[@]}")

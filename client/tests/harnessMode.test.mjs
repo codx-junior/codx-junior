@@ -7,11 +7,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  DEFAULT_HARNESS_WORKSPACE,
   HARNESS_TIERS,
+  HARNESS_WORKSPACES,
   followUpProfiles,
   modeForProfiles,
   tierHint,
-  tierProfileName
+  tierProfileName,
+  workspaceHint,
+  workspaceLabel
 } from '../src/utils/harnessMode.js'
 
 test('maps the two tiers to their harness profiles', () => {
@@ -47,4 +51,19 @@ test('a follow-up replaces the effort tier and keeps the other profiles', () => 
     ['codx-junior', 'software_developer']
   )
   assert.deepEqual(followUpProfiles([], 'standard'), ['codx-junior'])
+})
+
+test('the two workspace modes are current branch (default) and worktree', () => {
+  assert.deepEqual(
+    HARNESS_WORKSPACES.map(workspace => workspace.id),
+    ['current', 'worktree']
+  )
+  // A new chat runs in the project checkout unless a worktree is requested.
+  assert.equal(DEFAULT_HARNESS_WORKSPACE, 'current')
+  assert.equal(workspaceLabel('current'), 'Current branch')
+  assert.equal(workspaceLabel('worktree'), 'Worktree')
+  // Unknown values fall back to the default mode, never to an empty label.
+  assert.equal(workspaceLabel(''), 'Current branch')
+  assert.match(workspaceHint('worktree'), /checkout/)
+  assert.match(workspaceHint('current'), /project checkout/)
 })

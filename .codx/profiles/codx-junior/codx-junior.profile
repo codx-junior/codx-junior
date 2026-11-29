@@ -1,7 +1,7 @@
 {
   "name": "codx-junior",
   "url": "",
-  "avatar": "https://api.dicebear.com/10.x/glyphs/svg?seed=codx-junior",
+  "avatar": "/only_icon.png",
   "description": "codx-junior harness (HIGH effort): the main contact between the user, every other profile and the whole platform. It runs at reasoning_effort=high with a DSH-like budget, delivers the requested behaviour in one turn (or one complete vertical slice when the request is too large), never asks permission to continue, and closes with What happened / What I did / Demo / Next tasks.",
   "category": "assistant",
   "file_match": "",
@@ -79,7 +79,6 @@
   ],
   "effort_name": "agile",
   "effort": {
-    "reasoning_effort": "high",
     "max_iterations": 30,
     "max_tool_calls": 8,
     "max_tool_rounds": 60,
@@ -90,7 +89,9 @@
     "wall_clock_seconds": 300.0,
     "target_seconds": 1200.0,
     "stop_on_wall_clock": false,
-    "validation": "targeted+qa_review_changes"
+    "validation": "targeted+qa_review_changes",
+    "reasoning_effort": "high",
+    "tool_allowlist": null
   },
   "api_settings": {
     "active": false,
@@ -101,12 +102,19 @@
     "enabled": false,
     "scope": null,
     "scope_keywords": [],
+    "blocked_topics": [],
     "scope_similarity_threshold": 0.35,
     "allowed_tools": [],
     "refusal_message": "I can only answer questions within my configured scope.",
     "risk_threshold": 10.0,
-    "use_llm_classifier": false
+    "use_llm_classifier": false,
+    "decision_mode": "rules",
+    "decision_model": "",
+    "fail_closed": false,
+    "max_input_chars": 0,
+    "max_output_chars": 0
   },
+  "guardian": null,
   "chat_mode": null,
   "actor": null,
   "autonomy": null,

@@ -57,11 +57,22 @@ test('gated release surfaces are hidden from desktop and mobile launchers', () =
 })
 
 test('new chat switches to harness mode and settings menus drop deprecated entries', () => {
-  assert.match(appsSection, /handleNavigateToNewChat\(\)[\s\S]*?this\.openApp\('harness-mode'\)/)
+  // The left bar opens harness mode through the SAME unified opener as Git /
+  // Files / Coworking; the local setActiveTab helper made the link dead.
+  assert.match(appsSection, /handleNavigateToNewChat\(\)[\s\S]*?this\.\$storex\.ui\.openApp\('harness-mode'\)/)
   assert.match(mainMenu, /function openNewChat\(\)[\s\S]*?openApp\('harness-mode'\)/)
   assert.doesNotMatch(mainMenu, /WorkspacesMenu/, 'the deprecated workspaces menu is removed')
   assert.match(settingsMenu, /featureEnabled\('logs'\)/)
   assert.match(settingsMenu, /featureEnabled\('analytics'\)/)
+})
+
+test('the left bar has no Apps header and New chat is not highlighted', () => {
+  // The list is always visible: the old collapsible "APPS" header is gone.
+  assert.doesNotMatch(appsSection, />\s*APPS\s*</)
+  assert.doesNotMatch(appsSection, /primaryNavExpanded/)
+  // New chat is a plain entry like Home / Git / Files.
+  assert.doesNotMatch(appsSection, /:is-primary="true"/)
+  assert.match(appsSection, /label="New chat"[\s\S]{0,120}@click="handleNavigateToNewChat"/)
 })
 
 test('the setup assistant is a hidden, fixed-height card with the codx-junior logo', () => {

@@ -4,7 +4,8 @@
  *
  * It reuses the standard chat composer (ChatInputBox + its model/profile
  * selectors and attachment handling) and adds only what harness mode needs:
- * a workspace picker and the two execution tiers (Standard / Deep).
+ * the branch, where the chat runs (isolated worktree or current branch) and the
+ * two execution tiers (Standard / Deep).
  */
 import { computed, ref } from 'vue'
 import ChatInputBox from '@/components/chat/ChatInputBox.vue'
@@ -15,16 +16,19 @@ import {
   attachmentPayloads,
   attachmentsFromFiles
 } from '@/utils/composerAttachments'
-import { HARNESS_TIERS, tierHint } from '@/utils/harnessMode.js'
+import { HARNESS_TIERS, HARNESS_WORKSPACES, workspaceHint } from '@/utils/harnessMode.js'
 
 const props = defineProps({
   project: { type: Object, default: null },
-  // Branches of the project and the one the ticket is bound to. No worktree is
-  // created: the ticket runs in the checkout on this branch, the current one by
-  // default.
+  // Branches of the project and the one the ticket is bound to. With the
+  // `worktree` workspace it is the base branch of the task worktree; with
+  // `current` the branch checked out in the project checkout.
   branches: { type: Array, default: () => [] },
   branch: { type: String, default: '' },
   currentBranch: { type: String, default: '' },
+  // Where the chats run: `worktree` (isolated task branch) or `current`
+  // (the project checkout on the selected branch).
+  workspaceMode: { type: String, default: 'worktree' },
   mode: { type: String, default: 'standard' },
   profiles: { type: Array, default: () => [] },
   selectedProfiles: { type: Array, default: () => [] },
@@ -36,6 +40,7 @@ const props = defineProps({
 
 const emit = defineEmits([
   'update:branch',
+  'update:workspace-mode',
   'update:mode',
   'update:profiles',
   'update:model',
@@ -153,13 +158,34 @@ defineExpose({ clear })
         >
           <template #before-textarea>
             <div class="flex flex-wrap items-center gap-2">
-              <!-- Branch the ticket is bound to (no worktree is created) -->
+              <!-- Where the chat runs: isolated worktree or the current checkout -->
+              <div class="flex items-center rounded-lg border border-base-content/15 bg-base-100/40 p-0.5" role="group" aria-label="Workspace">
+                <button
+                  v-for="workspace in HARNESS_WORKSPACES"
+                  :key="workspace.id"
+                  type="button"
+                  class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors"
+                  :class="workspaceMode === workspace.id
+                    ? 'bg-base-content/10 text-base-content font-medium'
+                    : 'text-base-content/45 hover:text-base-content/80'"
+                  :title="workspace.hint"
+                  :aria-pressed="workspaceMode === workspace.id"
+                  @click="emit('update:workspace-mode', workspace.id)"
+                >
+                  <i :class="workspace.icon" class="text-[10px]"></i>
+                  {{ workspace.label }}
+                </button>
+              </div>
+
+              <!-- Branch: the worktree base, or the branch checked out for `current` -->
               <div class="flex items-center gap-1.5 min-w-0 max-w-64 rounded-lg border border-base-content/15 bg-base-100/40 px-2 py-1">
                 <i class="fa-solid fa-code-branch text-[10px] text-base-content/40 shrink-0"></i>
                 <select
-                  class="select select-xs w-full bg-transparent border-0 focus:outline-none text-[11px]"
+                  class="select select-xs w-full border-0 focus:outline-none text-[11px]"
                   :value="branch || currentBranch"
-                  :title="`Branch the ticket runs on${currentBranch ? ` (current: ${currentBranch})` : ''}`"
+                  :title="workspaceMode === 'current'
+                    ? `Branch checked out in the project${currentBranch ? ` (current: ${currentBranch})` : ''}`
+                    : `Base branch of the task worktree${currentBranch ? ` (current: ${currentBranch})` : ''}`"
                   aria-label="Branch"
                   @change="emit('update:branch', $event.target.value)"
                 >
@@ -188,7 +214,7 @@ defineExpose({ clear })
                 </button>
               </div>
 
-              <span class="text-[10px] text-base-content/30 truncate">{{ tierHint(mode) }}</span>
+              <span class="text-[10px] text-base-content/30 truncate">{{ workspaceHint(workspaceMode) }}</span>
             </div>
           </template>
         </ChatInputBox>

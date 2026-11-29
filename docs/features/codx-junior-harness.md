@@ -68,18 +68,29 @@ over the existing task chat, not a second agent engine.
 ### Start a session
 
 1. Sidebar → **Harness**.
-2. Keep or change the **workspace** (the project the session works on).
-3. Choose the tier:
+2. Choose where the chat runs:
+   - **Worktree** (default) — an isolated task worktree cut from the ticket
+     branch; the current checkout is untouched and the work lands on a
+     `codx/task/…` branch;
+   - **Current branch** — the turn runs in the project checkout on the ticket
+     branch (checked out when needed) and leaves its changes in the working
+     tree, like any interactive chat.
+3. Pick the **branch** (the worktree base, or the branch checked out for
+   *Current branch*).
+4. Choose the tier:
    - **Standard mode** — `codx-junior`, high effort, one turn;
    - **Deep work** — `codx-junior-max`, max effort, long multi-batch work.
-4. Write the ticket: what is broken, the expected behaviour and the acceptance
+5. Write the ticket: what is broken, the expected behaviour and the acceptance
    criteria. A model can also be picked in the composer.
-5. The session opens immediately. The ticket card, the live activity and the
+6. The session opens immediately. The ticket card, the live activity and the
    final report are the same conversation: tool calls and text stream in place.
 
-The left rail lists the sessions of the project, newest first; a green dot is a
-running turn, a red dot a failed one and a grey dot a finished one. The list
-keeps the last activity time, so “2h” means the last thing the harness wrote.
+The left rail lists the sessions of the project grouped by ticket branch. Tasks
+inside a branch keep their **creation order**: a turn that starts or finishes
+updates its row in place instead of jumping it to the top. A running turn shows
+a **spinner**; the last-update time sits next to the name (`· 5m ago`) and the
+first characters of the last message are shown below it. A red dot marks a
+failed task and a grey dot a finished one.
 
 ### What a session does
 
@@ -121,9 +132,10 @@ tab cannot leave a ticket idle.
   on retyping it. The effort tier (Standard / Deep work) is selectable in the
   session header while the session runs; the next follow-up uses it.
 * **Files changed** — the branch diff of the task worktree
-  (`Edited 7 files +361 -12`), with one row per file. The branch name is shown,
-  so the change can be reviewed/merged in the Git view. The rows are a summary,
-  not a main-checkout file link: the worktree holds the delivered version.
+  (`Edited 7 files +361 -12`), or the files the session wrote in the current
+  checkout. The branch name is shown, so the change can be reviewed/merged in
+  the Git view. The worktree rows are a summary, not a main-checkout file link:
+  the worktree holds the delivered version.
 * **Session log** — the audit entries of this session (`task_requested`,
   run/step events, notifications).
 * **Follow-up** — the composer at the bottom appends a message to the same
@@ -134,18 +146,21 @@ tab cannot leave a ticket idle.
   UI, the Git view directly on the **Review** tab comparing the task branch
   with the project's active branch, or the read-only harness diagnostics.
 
-The session branch is a normal task worktree: the main checkout is never
-modified by the harness. Review it in **Git** and merge it as any other task.
-When the project is not a git repository (or task-workspace isolation is
-disabled), the turn falls back to the project checkout and the files block
-reports the files the session wrote.
+The session workspace is chosen per chat and persisted: **Worktree** runs on a
+normal task worktree (`codx/task/…`) cut from the ticket branch and never
+modifies the main checkout; **Current branch** runs in the project checkout on
+that branch and leaves its changes uncommitted, like an interactive chat. Every
+follow-up turn honours the persisted choice. Review a worktree session in
+**Git** and merge it as any other task. When the project is not a git repository
+(or task-workspace isolation is disabled), a worktree session falls back to the
+project checkout and the files block reports the files the session wrote.
 
 ### API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/harness/sessions` | List the sessions of the project (phase, timings, cost, preview). |
-| `POST` | `/api/harness/sessions` | Create a session (`prompt`, optional `name`, `profiles`, `model`, `budget_cxjcoins`, `start` default true). |
+| `POST` | `/api/harness/sessions` | Create a session (`prompt`, optional `name`, `profiles`, `model`, `budget_cxjcoins`, `branch`, `workspace` (`worktree`/`current`), `start` default true). |
 | `GET` | `/api/harness/sessions/{id}` | Session detail: chat, metrics, worktree, diff/files, run, audit. |
 | `POST` | `/api/harness/sessions/{id}/prompt` | Append a follow-up and schedule its turn (`start=false` disables). |
 

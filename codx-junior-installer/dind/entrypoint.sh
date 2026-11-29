@@ -61,10 +61,32 @@ ARGS=(
 [[ "${CODX_ACME_CA:-prod}" == "staging" ]] && ARGS+=(--acme-ca staging)
 [[ "${CODX_NO_PULL:-0}" == "1" ]] && ARGS+=(--no-pull)
 
-# The outer --dev flag is a DIND-level debug switch. The inner installer must
-# NOT enter its source-mount/Vite dev path; it only needs DEBUG=1 for the app.
-export CODX_JUNIOR_DEV=0
 export CODX_JUNIOR_DEBUG="${CODX_JUNIOR_DEBUG:-1}"
+
+# Development option: the host mounted this checkout at /data/dev/source (see
+# dind/docker-compose.dev.yaml or the generated wrapper compose). Build the dev
+# image inside the nested daemon, then let the inner installer mount the checkout
+# with the Vite dev server. The nested Traefik routing is unchanged, so the dev
+# instance keeps its domain/TLS deployment.
+if [[ "${CODX_JUNIOR_DEV:-0}" == "1" ]]; then
+    DEV_SRC="${CODX_DEV_SOURCE:-/data/dev/source}"
+    if [[ -f "${DEV_SRC}/codx-junior-installer/demo/Dockerfile.dev" ]]; then
+        # install.sh prefers CODX_JUNIOR_SOURCE; the wrapper env file carries the
+        # HOST path, which does not exist inside the container.
+        export CODX_SOURCE_DIR="${DEV_SRC}"
+        export CODX_JUNIOR_SOURCE="${DEV_SRC}"
+        DEV_IMAGE="${CODX_JUNIOR_IMAGE:-codxjuniorai/codx-junior:dev}"
+        if [[ "${CODX_DEV_REBUILD:-0}" == "1" ]] || ! docker image inspect "${DEV_IMAGE}" >/dev/null 2>&1; then
+            log "dev: building ${DEV_IMAGE} from ${DEV_SRC} (first run: pulls the base, runs npm ci; minutes)"
+            docker build -f "${DEV_SRC}/codx-junior-installer/demo/Dockerfile.dev" \
+                -t "${DEV_IMAGE}" "${DEV_SRC}" \
+                || warn "dev: the image build failed; the inner installer will retry it during 'up'"
+        fi
+        ARGS+=(--dev)
+    else
+        warn "CODX_JUNIOR_DEV=1 but no checkout at ${DEV_SRC}; using the packaged app"
+    fi
+fi
 
 INNER_LOG=/var/log/inner-install.log
 log "Installing the inner codx-junior (mode: ${MODE})"

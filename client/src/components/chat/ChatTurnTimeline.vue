@@ -25,7 +25,7 @@
          expected affordance) or the counter did nothing. The drawer button keeps
          its own handler with `.stop`. -->
     <div
-      class="relative flex items-center gap-2 rounded-full border border-base-content/10 bg-base-200/40 pl-1.5 pr-1 py-0.5 min-w-0 cursor-pointer outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary/40"
+      class="relative flex items-center gap-2 rounded-full bg-base-200/40 py-0.5 min-w-0 cursor-pointer outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary/40"
       :class="eventsOpen ? 'border-primary/30' : 'hover:border-base-content/20'"
       role="button"
       tabindex="0"

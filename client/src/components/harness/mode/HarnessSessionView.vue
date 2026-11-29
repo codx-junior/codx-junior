@@ -37,7 +37,7 @@ import {
   formatTokens,
   harnessTranscript
 } from '@/utils/harnessSteps.js'
-import { HARNESS_TIERS, tierHint } from '@/utils/harnessMode.js'
+import { HARNESS_TIERS, tierHint, workspaceLabel } from '@/utils/harnessMode.js'
 
 const props = defineProps({
   session: { type: Object, default: null },
@@ -49,13 +49,17 @@ const props = defineProps({
   models: { type: Array, default: () => [] },
   // Effort tier selected for the NEXT turn (`standard` / `deep`). It is
   // reachable from the session header, not only from the new-session composer.
-  mode: { type: String, default: 'standard' }
+  mode: { type: String, default: 'standard' },
+  // Git actions of the changed-files block: a merge is in flight / its outcome.
+  merging: { type: Boolean, default: false },
+  mergeResult: { type: Object, default: null }
 })
 
 const emit = defineEmits([
   'back',
   'open-chat',
   'open-git',
+  'merge',
   'open-diagnostics',
   'open-project',
   'stop',
@@ -82,6 +86,24 @@ const messages = computed(() =>
 const summary = computed(() => props.session || props.detail?.session || null)
 const metrics = computed(() => props.detail?.metrics || {})
 const files = computed(() => diffFiles(props.detail?.diff))
+
+// Where the persisted chat runs. `worktree` (default for legacy sessions) has
+// its own task branch; `current` runs in the project checkout on the ticket
+// branch and leaves the changes in the working tree.
+const workspaceMode = computed(() =>
+  String(summary.value?.workspace_mode || 'worktree').toLowerCase() === 'current'
+    ? 'current'
+    : 'worktree'
+)
+const workspaceLabelText = computed(() => workspaceLabel(workspaceMode.value))
+// The branch with the delivered work: the task branch of the worktree, or the
+// ticket branch when the session runs in the checkout.
+const sessionBranch = computed(() =>
+  props.detail?.workspace?.branch ||
+  summary.value?.branch ||
+  ''
+)
+const reviewBranch = computed(() => props.detail?.workspace?.branch || '')
 
 const phase = computed(() => String(summary.value?.phase || '').toLowerCase())
 const live = computed(() => {
@@ -130,15 +152,6 @@ const toolCount = computed(() => Number(metrics.value?.tool_calls) || 0)
 const projectName = computed(() => {
   const current = $storex.projects?.activeProject
   return current?.project_name || ''
-})
-
-// The model fallback warning is stamped on the assistant response by the turn
-// engine. Surface it once, at the top of the transcript.
-const modelWarning = computed(() => {
-  const assistants = [...messages.value].reverse().filter(message => message.role === 'assistant')
-  return assistants
-    .map(message => message?.meta_data?.model_warning)
-    .find(warning => warning && warning.message) || null
 })
 
 // ── Composer (follow-up turn) ─────────────────────────────────────────────
@@ -192,7 +205,9 @@ function sendFollowUp(explicit = null) {
     explicit?.text ?? composer.value?.getEditorText?.() ?? ''
   ).trim()
   const attachments = explicit?.attachments ?? attachmentPayloads(pendingAttachments.value)
-  if ((!text && !attachments.length) || props.busy || live.value) return
+  // A running turn never blocks the composer: the message is appended and the
+  // runner processes it as soon as the current turn finishes.
+  if (!text && !attachments.length) return
   emit('send', { text, model: followModel.value, attachments })
   if (!explicit) pendingAttachments.value = []
 }
@@ -286,9 +301,16 @@ watch(
           <span v-if="toolCount">· {{ toolCount }} tools</span>
           <span v-if="summary?.profiles?.length" class="font-mono">· {{ summary.profiles.join(', ') }}</span>
           <span class="font-mono">· effort {{ tierHint(mode) }}</span>
+          <span class="inline-flex items-center gap-1">
+            · <i
+              :class="workspaceMode === 'worktree' ? 'fa-solid fa-code-fork' : 'fa-solid fa-code-branch'"
+              class="text-[9px]"
+            ></i>
+            {{ workspaceLabelText }}
+          </span>
           <span v-if="summary?.model" class="font-mono truncate max-w-40" :title="summary.model">· {{ summary.model }}</span>
-          <span v-if="detail?.session?.branch || detail?.workspace?.branch" class="font-mono truncate max-w-56" :title="detail.session?.branch || detail.workspace.branch">
-            · {{ detail.session?.branch || detail.workspace.branch }}
+          <span v-if="sessionBranch" class="font-mono truncate max-w-56" :title="sessionBranch">
+            · {{ sessionBranch }}
           </span>
         </div>
       </div>
@@ -335,10 +357,10 @@ watch(
         <button
           type="button"
           class="btn btn-xs btn-ghost gap-1"
-          :disabled="!(detail?.session?.branch || detail?.workspace?.branch)"
-          :title="(detail?.session?.branch || detail?.workspace?.branch)
-            ? `Review ${detail.session?.branch || detail.workspace.branch} in the Git view`
-            : 'This session has no task branch to review'"
+          :disabled="!reviewBranch"
+          :title="reviewBranch
+            ? `Review ${reviewBranch} in the Git view`
+            : 'This session runs in the current checkout: review its changes in the Git view'"
           @click="emit('open-git')"
         >
           <i class="fa-solid fa-code-branch text-[10px]"></i>
@@ -381,14 +403,6 @@ watch(
       @answer-option="onAnswerOption"
     >
       <template #transcript-header>
-        <div v-if="modelWarning?.message" class="alert alert-warning text-xs py-2 mb-3 items-start">
-          <i class="fa-solid fa-triangle-exclamation mt-0.5"></i>
-          <div class="min-w-0">
-            <div class="font-semibold">Using the default model</div>
-            <div class="opacity-80 break-words">{{ modelWarning.message }}</div>
-          </div>
-        </div>
-
         <div
           v-if="loading && !messages.length"
           class="flex items-center gap-2 text-xs text-base-content/40 py-10 justify-center"
@@ -403,9 +417,14 @@ watch(
         <HarnessFiles
           v-if="detail"
           :files="files"
+          :branch="sessionBranch"
           :workspace="detail.workspace"
           :diff="detail.diff"
+          :merging="merging"
+          :merge-result="mergeResult"
           class="mt-4"
+          @view-diff="emit('open-git')"
+          @merge="emit('merge')"
         />
 
         <!-- Orchestration run (when the session promoted itself to a run). -->
@@ -457,7 +476,7 @@ watch(
       <template #input>
         <ChatInputBox
           ref="composer"
-          :waiting="processing || loading"
+          :waiting="loading"
           :ai-models="models"
           :profiles="[]"
           :selected-model="followModel"

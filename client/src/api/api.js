@@ -27,6 +27,7 @@ import { traefikModule } from './modules/traefik'
 import { harnessModule } from './modules/harness'
 import { cisoModule } from './modules/ciso'
 import { updateModule } from './modules/update'
+import { devModule } from './modules/dev'
 import { RequestCache, hashBody } from './requestCache'
 import { requestQueues } from './requestQueue'
 
@@ -1181,6 +1182,18 @@ const initializeAPI = ({ project, user } = {}) => {
         API._updateModule = updateModule(API)
       }
       return API._updateModule
+    },
+
+    /**
+     * Dev instance control: branch state and explicit client/API/worker
+     * reloads (Development section of the main menu). See
+     * `api/modules/dev.js` and `codx/junior/dev_mode.py`.
+     */
+    get dev() {
+      if (!API._devModule) {
+        API._devModule = devModule(API)
+      }
+      return API._devModule
     },
 
     screen: {

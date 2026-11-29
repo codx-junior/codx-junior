@@ -45,6 +45,25 @@ SESSION_DONE = "done"
 SESSION_FAILED = "failed"
 SESSION_IDLE = "idle"
 
+#: Where a session turn runs.
+#:
+#: * ``worktree`` (default): an isolated task worktree cut from the ticket
+#:   branch; the main checkout is never modified and the turn is committed on
+#:   the task branch.
+#: * ``current``: the project checkout itself, on the ticket branch (the
+#:   selected branch is checked out when needed). Changes stay in the working
+#:   tree, exactly like an interactive chat.
+WORKSPACE_WORKTREE = "worktree"
+WORKSPACE_CURRENT = "current"
+WORKSPACE_MODES = (WORKSPACE_WORKTREE, WORKSPACE_CURRENT)
+
+
+def _workspace_mode(value: Any, default: str = WORKSPACE_WORKTREE) -> str:
+    """Normalise a workspace mode (unknown/empty values use *default*)."""
+    mode = str(value or "").strip().lower()
+    return mode if mode in WORKSPACE_MODES else default
+
+
 #: Tools whose arguments name files written by the session (diff fallback).
 _WRITE_TOOLS = {
     "project_write_file",
@@ -106,13 +125,22 @@ def branch_exists(path: str, branch: str) -> bool:
     return bool(ok)
 
 
+def is_git_repository(path: str) -> bool:
+    """Tell whether *path* is inside a git working tree."""
+    if not path:
+        return False
+    ok, output = _run_git(path, ["rev-parse", "--is-inside-work-tree"])
+    return bool(ok and str(output or "").strip().lower() == "true")
+
+
 def checkout_branch(path: str, branch: str) -> Tuple[bool, str]:
     """
     Check out *branch* in the project checkout.
 
-    A harness session never creates a worktree: a ticket bound to another branch
-    is executed in this checkout, so the checkout follows the selected branch
-    (and git refuses when the working tree would be overwritten).
+    Used by a ``current``-workspace session: a ticket bound to another branch is
+    executed in this checkout, so the checkout follows the selected branch (and
+    git refuses when the working tree would be overwritten). A ``worktree``
+    session never calls this; it cuts its own checkout from the branch.
     """
     return _run_git(path, ["checkout", branch])
 
@@ -175,6 +203,33 @@ def _run_git(path: str, args: List[str]) -> Tuple[bool, str]:
     if completed.returncode != 0:
         return False, completed.stdout or ""
     return True, completed.stdout or ""
+
+
+def _run_git_full(path: str, args: List[str]) -> Tuple[bool, str, str]:
+    """Run one git command; return ``(ok, stdout, stderr)``.
+
+    Used by the merge action, where the reason of a failure (a conflict, a
+    locked worktree, a missing branch) must be shown to the user instead of
+    being swallowed like in the read-only diff helpers.
+    """
+    if not path or not os.path.isdir(path):
+        return False, "", f"Path not found: {path}"
+    try:
+        completed = subprocess.run(
+            ["git", "--no-pager", "-c", "core.quotepath=false", *args],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as ex:
+        logger.debug("Harness session: git %s failed: %s", args, ex)
+        return False, "", str(ex)
+    return (
+        completed.returncode == 0,
+        completed.stdout or "",
+        completed.stderr or "",
+    )
 
 
 def _numstat(
@@ -429,6 +484,18 @@ class HarnessSessionService:
         descriptor = harness_descriptor(getattr(chat, "meta_data", None))
         return str(descriptor.get("branch") or "").strip()
 
+    def _session_workspace(self, chat: Any) -> str:
+        """
+        Where the session runs: ``worktree`` or ``current``.
+
+        The choice is saved in the harness descriptor when the ticket is
+        created. Sessions created before the option existed keep the historical
+        behaviour (an isolated task worktree when isolation is enabled), so a
+        missing value is read as ``worktree``.
+        """
+        descriptor = harness_descriptor(getattr(chat, "meta_data", None))
+        return _workspace_mode(descriptor.get("workspace"))
+
     def archive(
         self,
         *,
@@ -547,6 +614,7 @@ class HarnessSessionService:
                 getattr(chat, "message_count", 0) or len(messages) or 0
             ),
             "branch": self._session_branch(chat),
+            "workspace_mode": self._session_workspace(chat),
             "run_id": getattr(chat, "run_id", None),
         }
 
@@ -562,6 +630,7 @@ class HarnessSessionService:
         budget_cxjcoins: Optional[float] = None,
         attachments: Optional[Iterable[Any]] = None,
         branch: Optional[str] = None,
+        workspace: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a harness session (chat + first user message) and persist it.
@@ -572,12 +641,19 @@ class HarnessSessionService:
             profiles: Profiles for the session; ``codx-junior`` is always added.
             model: Optional LLM model (``Chat.llm_model``).
             budget_cxjcoins: Optional chat budget.
+            branch: Ticket branch (the worktree base, or the branch checked out
+                when ``workspace="current"``).
+            workspace: ``worktree`` (isolated task worktree, default) or
+                ``current`` (run in the project checkout on the ticket branch).
+                The choice is persisted on the chat and every follow-up turn
+                honours it.
 
         Returns:
             The session summary of the created chat.
 
         Raises:
-            HarnessSessionError: When the prompt is empty.
+            HarnessSessionError: When the prompt is empty, the workspace mode is
+                unknown or the checkout of the ticket branch is refused.
         """
         from codx.junior.db import Chat, Message
 
@@ -622,21 +698,48 @@ class HarnessSessionService:
             if profile and profile not in selected:
                 selected.append(profile)
 
-        # The ticket is bound to a branch and gets NO worktree: the turn runs in
-        # the project checkout, so the selected branch must be the checked out
-        # one. `git checkout` refuses a dirty tree and the refusal is returned to
-        # the composer instead of silently working on the wrong branch.
+        # The ticket is bound to a branch. `current` runs in the project
+        # checkout, so the selected branch must be the checked out one; `git
+        # checkout` refuses a dirty tree and the refusal is returned to the
+        # composer instead of silently working on the wrong branch.
+        #
+        # `worktree` (default) gets its own checkout cut from the ticket branch:
+        # the main checkout is never touched and the work is committed on a
+        # `codx/task/...` branch that the Git view can review.
+        requested_workspace = str(workspace or "").strip().lower()
+        if requested_workspace and requested_workspace not in WORKSPACE_MODES:
+            raise HarnessSessionError(
+                f"Unknown workspace '{workspace}' (expected one of "
+                f"{', '.join(WORKSPACE_MODES)})"
+            )
+        workspace_mode = requested_workspace or WORKSPACE_WORKTREE
         project_path = project_checkout(self.settings)
         session_branch = str(branch or "").strip() or current_branch(project_path)
-        if session_branch and project_path and branch_exists(project_path, session_branch):
-            active = current_branch(project_path)
-            if active and active != session_branch:
-                switched, output = checkout_branch(project_path, session_branch)
-                if not switched:
-                    raise HarnessSessionError(
-                        f"Cannot switch the project to branch '{session_branch}': "
-                        f"{str(output or '').strip()[:400]}"
-                    )
+        if workspace_mode == WORKSPACE_CURRENT:
+            if (
+                session_branch
+                and project_path
+                and branch_exists(project_path, session_branch)
+            ):
+                active = current_branch(project_path)
+                if active and active != session_branch:
+                    switched, output = checkout_branch(project_path, session_branch)
+                    if not switched:
+                        raise HarnessSessionError(
+                            f"Cannot switch the project to branch '{session_branch}': "
+                            f"{str(output or '').strip()[:400]}"
+                        )
+        elif (
+            session_branch
+            and project_path
+            and is_git_repository(project_path)
+            and not branch_exists(project_path, session_branch)
+        ):
+            # A worktree must be cut from a branch that exists: git cannot
+            # create it from an unknown ref.
+            raise HarnessSessionError(
+                f"Branch '{session_branch}' does not exist in the project"
+            )
 
         manager = self._manager()
         self.ensure_board()
@@ -685,6 +788,7 @@ class HarnessSessionService:
                     "brief": "harness-v1",
                     "created_by": self.user,
                     "branch": session_branch,
+                    "workspace": workspace_mode,
                 }
             },
             messages=[message],
@@ -702,7 +806,11 @@ class HarnessSessionService:
 
     def list(self, *, limit: int = 50, phase: Optional[str] = None) -> List[Dict[str, Any]]:
         """
-        List the project's harness sessions, newest first.
+        List the project's harness sessions in CREATION order (newest first).
+
+        The order never changes when a turn updates a chat: the sidebar keeps
+        each task where it was created instead of moving the running one to the
+        top on every poll.
 
         Args:
             limit: Maximum number of sessions.
@@ -717,10 +825,14 @@ class HarnessSessionService:
         except Exception as ex:
             logger.warning("Harness session: cannot list chats: %s", ex)
             return []
+        sessions = [chat for chat in chats if self.is_harness_chat(chat)]
+        sessions.sort(
+            key=lambda chat: _parse_time(getattr(chat, "created_at", ""))
+            or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=True,
+        )
         result = []
-        for chat in chats:
-            if not self.is_harness_chat(chat):
-                continue
+        for chat in sessions:
             summary = self.summary(chat)
             if phase and summary["phase"] != phase:
                 continue
@@ -1025,17 +1137,132 @@ class HarnessSessionService:
 
     # -- execution --------------------------------------------------------
 
+    # -- git actions ------------------------------------------------------
+
+    def merge(self, session_id: str, *, message: str = "") -> Dict[str, Any]:
+        """
+        Merge the session worktree branch into the checkout and drop the worktree.
+
+        The action does exactly two things: merge (``--no-ff``) the task branch
+        of the session into the branch it was cut from, and remove the task
+        worktree. The branch itself is kept, and nothing is pushed.
+
+        Conflicts are never guessed: git's automatic merge is attempted first;
+        when it conflicts the conflicted files are returned with
+        ``status="conflict"`` and the merge is aborted, so the working tree is
+        left exactly as it was and the user (or the assistant) resolves it and
+        merges again.
+
+        Args:
+            session_id: Chat id of the harness session.
+            message: Optional merge commit message.
+
+        Returns:
+            ``{status, branch, base_branch, worktree_removed, conflicts, message}``
+            where ``status`` is ``merged`` or ``conflict``.
+        """
+        chat = self._find(session_id)
+        workspace = self._workspace(chat)
+        if not workspace:
+            raise HarnessSessionError(
+                "This session did not run in a task worktree: there is nothing to merge"
+            )
+        worktree_path = str(workspace.get("path") or "")
+        branch = str(workspace.get("branch") or "")
+        if not worktree_path or not os.path.isdir(worktree_path):
+            raise HarnessSessionError("The task worktree of this session is gone")
+        if not branch:
+            raise HarnessSessionError("The task worktree has no branch to merge")
+
+        checkout = project_checkout(self.settings)
+        if not is_git_repository(checkout):
+            raise HarnessSessionError("The project checkout is not a git repository")
+
+        # Commit whatever the last turn left uncommitted so the branch holds
+        # the whole delivery before it is merged.
+        try:
+            from codx.junior.task_workspace import TaskWorkspaceManager
+
+            TaskWorkspaceManager(self.settings).commit(chat)
+        except Exception as ex:  # pragma: no cover - best effort
+            logger.debug("Harness session: pre-merge commit failed: %s", ex)
+
+        base_branch = str(workspace.get("base_ref") or "").strip()
+        if not base_branch:
+            base_branch = current_branch(checkout)
+        if not base_branch:
+            raise HarnessSessionError("Cannot resolve the base branch of the worktree")
+        checked_out = current_branch(checkout)
+        if checked_out != base_branch:
+            ok, error = checkout_branch(checkout, base_branch)
+            if not ok:
+                raise HarnessSessionError(
+                    f"Cannot check out {base_branch}: {error or 'git refused the checkout'}"
+                )
+
+        commit_message = message or f"Merge harness session {session_id} ({branch})"
+        ok, _out, error = _run_git_full(
+            checkout,
+            ["merge", "--no-ff", "-m", commit_message, branch],
+        )
+        if not ok:
+            _ok, conflicted, _err = _run_git_full(
+                checkout, ["diff", "--name-only", "--diff-filter=U"]
+            )
+            conflicts = [
+                line.strip() for line in str(conflicted or "").splitlines() if line.strip()
+            ]
+            # Never leave the checkout half-merged: the worktree keeps the work.
+            _run_git_full(checkout, ["merge", "--abort"])
+            detail = "; ".join(conflicts) if conflicts else (error or "git merge failed").strip()
+            return {
+                "status": "conflict" if conflicts else "error",
+                "branch": branch,
+                "base_branch": base_branch,
+                "worktree_removed": False,
+                "conflicts": conflicts,
+                "message": (
+                    f"Cannot merge {branch} into {base_branch} automatically: {detail}. "
+                    "The worktree was kept; resolve the conflicts and merge again, "
+                    "or ask the assistant to solve them."
+                ),
+            }
+
+        # The merge is in: drop the task worktree (the only thing this action
+        # removes). The branch stays so the work is still reachable.
+        removed, _out, remove_error = _run_git_full(
+            checkout, ["worktree", "remove", "--force", worktree_path]
+        )
+        _run_git_full(checkout, ["worktree", "prune"])
+        return {
+            "status": "merged",
+            "branch": branch,
+            "base_branch": base_branch,
+            "worktree_removed": bool(removed),
+            "conflicts": [],
+            "message": (
+                f"Merged {branch} into {base_branch} and removed the task worktree."
+                if removed
+                else f"Merged {branch} into {base_branch}; the worktree could not be removed: "
+                f"{(remove_error or '').strip()}"
+            ),
+        }
+
     async def run_turn(self, session_id: str, engine_session: Any) -> None:
         """
-        Execute the next turn of a session in the task's isolated worktree.
+        Execute the next turn of a session where its workspace mode says.
 
-        The turn runs through :class:`~codx.junior.chat.chat_engine.ChatEngine`
-        (the same engine every session call delegates to) with a clone of the
-        project settings whose ``abs_project_path`` is the task worktree — the
-        exact mechanism :class:`~codx.junior.orchestration.executor.StepExecutor`
-        uses for run steps. The main checkout is never modified; the turn is
-        committed on the task branch afterwards so the session detail can show a
-        real diff and the Git view can review/merge it.
+        * ``current``: the turn runs in the project checkout on the ticket
+          branch, exactly like an interactive chat (uncommitted changes stay in
+          the working tree).
+        * ``worktree``: the turn runs through
+          :class:`~codx.junior.chat.chat_engine.ChatEngine` with a clone of the
+          project settings whose ``abs_project_path`` is the task worktree — the
+          exact mechanism
+          :class:`~codx.junior.orchestration.executor.StepExecutor` uses for run
+          steps. The main checkout is never modified; the turn is committed on
+          the task branch afterwards so the session detail can show a real diff
+          and the Git view can review/merge it.
 
         Args:
             session_id: Chat id of the session.
@@ -1044,13 +1271,21 @@ class HarnessSessionService:
         """
         chat = self._find(session_id)
         self._restore_transcript(chat)
+        if self._session_workspace(chat) == WORKSPACE_CURRENT:
+            # Explicitly bound to the current checkout: do not create a
+            # worktree, even when task-workspace isolation is enabled.
+            await engine_session.chat_with_project(chat_id=session_id)
+            return
+        base_branch = str(getattr(chat, "branch", "") or "").strip() or None
         try:
             from codx.junior.task_workspace import TaskWorkspaceManager
 
             workspace_manager = TaskWorkspaceManager(self.settings)
             # `ensure` may create a git worktree (and symlink dependencies):
             # keep that synchronous work off the API event loop.
-            workspace = await asyncio.to_thread(workspace_manager.ensure, chat)
+            workspace = await asyncio.to_thread(
+                workspace_manager.ensure, chat, base_branch
+            )
         except Exception as ex:  # pragma: no cover - isolation is best effort
             logger.warning("Harness session: task workspace unavailable: %s", ex)
             workspace = None

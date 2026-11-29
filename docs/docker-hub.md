@@ -14,6 +14,7 @@ wins — and this page is the bug.
 | Registry, tags, build args, smoke test | [`.github/workflows/release.yml`](https://github.com/codx-junior/codx-junior/blob/main/.github/workflows/release.yml) |
 | Docker Hub listing (description and README) | [`DOCKERHUB.md`](https://github.com/codx-junior/codx-junior/blob/main/DOCKERHUB.md), synced by [`dockerhub-page.yml`](https://github.com/codx-junior/codx-junior/blob/main/.github/workflows/dockerhub-page.yml) |
 | Manual / multi-arch publish | [`scripts/dockerhub_publish.sh`](https://github.com/codx-junior/codx-junior/blob/main/scripts/dockerhub_publish.sh) |
+| Build + publish app **and** DIND from `.env` | [`scripts/build_and_publish.sh`](https://github.com/codx-junior/codx-junior/blob/main/scripts/build_and_publish.sh) |
 | Image contents | [`codx-junior-installer/demo/Dockerfile`](https://github.com/codx-junior/codx-junior/blob/main/codx-junior-installer/demo/Dockerfile) |
 | Ref → image tag mapping | [`codx-junior-installer/install.sh`](https://github.com/codx-junior/codx-junior/blob/main/codx-junior-installer/install.sh) |
 | Build provenance reported by the API | [`api/codx/junior/version.py`](https://github.com/codx-junior/codx-junior/blob/main/api/codx/junior/version.py) |
@@ -283,7 +284,21 @@ remain possible.
 ### 5. The DIND wrapper is published separately
 
 The release workflow only publishes the **app** image. The DIND wrapper has its
-own Dockerfile and tag, and is published manually when it changes:
+own Dockerfile and tag, and is published manually when it changes. The
+one-command script builds both images and reads the credentials from
+`codx-junior-installer/.env`:
+
+```bash
+cp codx-junior-installer/.env.example codx-junior-installer/.env
+# DOCKERHUB_LOGIN=codxjuniorai
+# DOCKERHUB_TOKEN=dckr_pat_...
+chmod 600 codx-junior-installer/.env
+
+./scripts/build_and_publish.sh --dry-run      # print the plan, no token needed
+./scripts/build_and_publish.sh                # app:latest + dind
+```
+
+Or with the older single-image script:
 
 ```bash
 cd codx-junior-installer
@@ -297,8 +312,25 @@ ships change — not for every app release.
 
 ### 6. Manual publish (break-glass)
 
-CI is the normal path. The same script used by the AI tools can publish from a
-checkout:
+CI is the normal path. For a checkout that must publish **both** images,
+[`scripts/build_and_publish.sh`](https://github.com/codx-junior/codx-junior/blob/main/scripts/build_and_publish.sh)
+is the one-command path. It reads `DOCKERHUB_LOGIN` / `DOCKERHUB_TOKEN` from
+`codx-junior-installer/.env` (the repository root `.env` is the fallback),
+builds `app:latest` and `dind`, and never puts the token on a command line:
+
+```bash
+./scripts/build_and_publish.sh --dry-run                  # plan only
+./scripts/build_and_publish.sh                            # app + dind
+./scripts/build_and_publish.sh --tag v0.0.2 --tag latest  # release + rolling
+./scripts/build_and_publish.sh --dev                      # + the dev image
+./scripts/build_and_publish.sh --no-push                  # local build only
+```
+
+The script uses the host platform by default; pass
+`--platforms linux/amd64,linux/arm64` for a multi-arch release. `--smoke-test`
+starts the built app image and waits for `GET /api/health`.
+
+The single-image script used by the AI tools can still publish from a checkout:
 
 ```bash
 DOCKERHUB_TOKEN=... IMAGE_TAGS="0.0.2,latest" PLATFORMS="linux/amd64,linux/arm64" \
@@ -317,10 +349,10 @@ Prefer an explicit version tag for a manual publish. Pushing `latest` by hand
 moves the floating tag to an unverified commit, outside the workflow's smoke
 test and provenance assertion.
 
-The script reads its configuration from the environment (token, namespace,
+The scripts read their configuration from the environment (token, namespace,
 image name, tags, Dockerfile, context, platforms, push/build toggles). Run
-`./scripts/dockerhub_publish.sh --help` for the full list. Credentials are fed
-to `docker login --password-stdin` and never appear on the command line.
+`--help` for the full list. Credentials are fed to
+`docker login --password-stdin` and never appear on the command line.
 
 ### 7. Credentials
 
@@ -329,6 +361,7 @@ to `docker login --password-stdin` and never appear on the command line.
 | `DOCKERHUB_USERNAME` | GitHub repository secret | `release` and `dockerhub-page` workflows |
 | `DOCKERHUB_TOKEN` | GitHub repository secret | `release` and `dockerhub-page` workflows |
 | `DOCKERHUB_TOKEN` | environment or project secret vault (`Settings → Secrets`) | manual publish, description sync, AI tools |
+| `DOCKERHUB_LOGIN` + `DOCKERHUB_TOKEN` | `codx-junior-installer/.env` (gitignored) | `scripts/build_and_publish.sh` |
 
 `DOCKERHUB_TOKEN` must have **Read, Write and Delete** scope. The release
 workflow only needs Read/Write for `docker push`, but the same secret is used by

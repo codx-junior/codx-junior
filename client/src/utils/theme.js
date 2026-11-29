@@ -1,19 +1,19 @@
 /**
- * Product theme names.
+ * Persisted theme names → the themes this product actually offers.
  *
- * The company workspace and the project workspace share one daisyUI theme.
- * `light` and `dark` were the stock defaults before the codx-junior themes
- * existed; persisted UI state and user profiles can still contain them, so
- * every entry point normalises them to the branded pair.
+ * `state.theme`, `localStorage.uiState` and `API.user.theme` are all untrusted
+ * inputs (old releases, hand-edited profiles, copied URLs). Anything that is
+ * not in config/themes.js falls back to the product default instead of being
+ * written to `data-theme`, where it would render an unstyled or unbranded
+ * surface.
  */
-export const DEFAULT_THEME = 'codx-junior-dark'
-export const BRAND_THEMES = {
-  dark: 'codx-junior-dark',
-  light: 'codx-junior-light'
-}
+import { DEFAULT_THEME, LEGACY_THEME_ALIASES, THEME_NAMES } from '../config/themes.js'
+
+export { DEFAULT_THEME }
 
 export function normalizeTheme(theme) {
   const value = String(theme || '').trim()
-  if (BRAND_THEMES[value]) return BRAND_THEMES[value]
-  return value || DEFAULT_THEME
+  if (!value) return DEFAULT_THEME
+  const name = Object.hasOwn(LEGACY_THEME_ALIASES, value) ? LEGACY_THEME_ALIASES[value] : value
+  return THEME_NAMES.has(name) ? name : DEFAULT_THEME
 }

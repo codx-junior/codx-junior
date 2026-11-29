@@ -11,13 +11,23 @@
  *   • sessions → `store/harness.js` (GET /api/harness/sessions)
  *   • chat documents → the regular chats store (unread counts, previews)
  *   • project delete → `api.chats.delete` (the same call the chat UI uses)
+ *
+ * Tasks are created from the "+" of a node (project or branch), never from a
+ * global button: the project node opens the composer for the project and a
+ * branch node for that branch. The chat search lives behind the search icon of
+ * the project node, so the tree stays compact until the user asks for it.
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import moment from 'moment'
+import ProjectDetailt from '@/components/ProjectDetailt.vue'
 import { $storex } from '@/store'
 import { countUnreadMessages } from '@/utils/chatUnread'
-import { harnessTreeRows } from '@/utils/harnessTree'
+import {
+  harnessTreeRows,
+  sessionPreview,
+  sortSessionsByCreation
+} from '@/utils/harnessTree'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
@@ -43,37 +53,30 @@ const emit = defineEmits([
 
 const router = useRouter()
 
-// Search over the chats of the current root.
+// Search over the chats of the current root. It is hidden behind the search
+// icon of the project node, so the tree stays compact until it is requested.
 const search = ref('')
+const searchOpen = ref(false)
 // The project root is collapsible: the tree is two levels (project → chats).
 const rootCollapsed = ref(false)
-// Project picker: `null` = closed, otherwise every project that is not the root.
-const pickerOpen = ref(false)
+// `ProjectDetailt` instance used as the "add project" chooser. Its own trigger
+// button is hidden: the folder icon of the project node opens the modal.
+const projectPicker = ref(null)
 // Chat pending deletion confirmation, and the one currently being deleted.
 const confirmId = ref('')
 const deletingId = ref('')
 
 const rootProject = computed(() => props.activeProject || null)
 const rootName = computed(() => rootProject.value?.project_name || 'No project')
-const otherProjects = computed(() => {
-  const rootId = rootProject.value?.project_id
-  return (props.projects || []).filter(item => item.project_id !== rootId)
-})
 
 const username = computed(() => {
   const user = $storex.users?.user
   return user?.username || user?.id || ''
 })
 
-const sortedSessions = computed(() =>
-  [...(props.sessions || [])].sort((a, b) => {
-    const aLive = a.phase === 'running' ? 1 : 0
-    const bLive = b.phase === 'running' ? 1 : 0
-    if (aLive !== bLive) return bLive - aLive
-    return String(b.last_activity_at || b.updated_at || '')
-      .localeCompare(String(a.last_activity_at || b.last_activity_at || ''))
-  })
-)
+// Tasks keep their CREATION order inside a branch: a running turn updates its
+// row in place (spinner + preview) instead of jumping it to the top.
+const sortedSessions = computed(() => sortSessionsByCreation(props.sessions || []))
 
 const filteredSessions = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -128,8 +131,12 @@ async function loadBranches() {
   }
 }
 
-onMounted(() => { loadBranches() })
+onMounted(() => {
+  loadBranches()
+})
 
+// Branch nodes come from the chats only: a branch without tasks (an empty
+// worktree, the base branch nobody worked on) is never listed under the project.
 const treeRows = computed(() => harnessTreeRows(sortedSessions.value, {
   currentBranch: currentBranch.value,
   search: search.value,
@@ -242,32 +249,25 @@ function unreadCount(session) {
   return Number(count) || 0
 }
 
-/** Time taken by the session (backend `duration_seconds`, live while running). */
-function durationSeconds(session) {
-  const stored = Number(session.duration_seconds)
-  if (Number.isFinite(stored) && stored > 0) return stored
-  if (session.phase !== 'running') return 0
-  const start = moment(session.created_at || session.updated_at)
-  if (!start.isValid()) return 0
-  return Math.max(0, moment().diff(start, 'seconds'))
-}
-
-function durationText(session) {
-  const total = durationSeconds(session)
-  if (!total) return ''
-  if (total < 60) return `${total}s`
-  const minutes = Math.floor(total / 60)
-  const seconds = total % 60
-  if (minutes < 60) return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h ${minutes % 60}m`
-}
-
+/** Time elapsed since the session's last update, e.g. "5m ago". */
 function relativeTime(value) {
   if (!value) return ''
   const time = moment(value)
   if (!time.isValid()) return ''
-  return time.fromNow(true)
+  const seconds = Math.max(0, moment().diff(time, 'seconds'))
+  if (seconds < 45) return 'just now'
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`
+  if (seconds < 604800) return `${Math.round(seconds / 86400)}d ago`
+  return time.fromNow()
+}
+
+/** Full tooltip of the last update ("2 hours ago"). */
+function relativeTitle(value) {
+  if (!value) return ''
+  const time = moment(value)
+  if (!time.isValid()) return ''
+  return time.fromNow()
 }
 
 function phaseDotClass(phase) {
@@ -288,29 +288,46 @@ function projectIcon(project) {
   return project?.project_icon || project?.icon || ''
 }
 
-function projectInitial(project) {
-  return String(project?.project_name || '?').trim().charAt(0).toUpperCase()
-}
-
 // ── Actions ──────────────────────────────────────────────────────────────────
 
 function toggleRoot() {
   rootCollapsed.value = !rootCollapsed.value
 }
 
-/** Add a project as a new root (and start a chat in it). */
+/** Search icon of the project node: show/hide the chat search field. */
+function toggleSearch() {
+  searchOpen.value = !searchOpen.value
+  if (!searchOpen.value) search.value = ''
+}
+
+/**
+ * "+" of a node: a new task.
+ *
+ * The project node starts it on the project (composer defaults) and a branch
+ * node binds it to that branch. Creating a chat is a node action now, so the
+ * header has no global "New chat" button any more.
+ */
+function newTask(branch = '') {
+  closeMenus()
+  rootCollapsed.value = false
+  emit('new-session', { branch: String(branch || '').trim() })
+}
+
+/**
+ * Add a project: the chooser is `ProjectDetailt`, the same component the rest
+ * of the UI uses (hierarchy + search). Its own trigger is hidden, so the folder
+ * icon of the project header opens the modal through the instance.
+ */
 function addProject() {
-  if (!otherProjects.value.length) {
-    pickerOpen.value = !pickerOpen.value
-    return
-  }
-  pickerOpen.value = !pickerOpen.value
+  closeMenus()
+  projectPicker.value?.$el?.querySelector?.('button')?.click()
 }
 
 function pickProject(project) {
-  pickerOpen.value = false
+  if (!project?.project_id) return
+  rootCollapsed.value = false
   emit('select-project', project)
-  emit('new-session')
+  emit('new-session', { branch: '' })
 }
 
 function askRemove(session) {
@@ -373,28 +390,7 @@ function exitHarness() {
         <span class="font-semibold text-sm tracking-tight truncate">codx-junior</span>
         <span class="badge badge-xs bg-base-content/15 border-0 text-[9px] font-bold tracking-widest">HARNESS</span>
         <span class="grow"></span>
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs btn-square"
-          title="Back to workspace"
-          @click="exitHarness"
-        >
-          <i class="fa-solid fa-right-from-bracket text-[10px] text-base-content/50"></i>
-        </button>
       </template>
-    </div>
-
-    <!-- New chat -->
-    <div class="shrink-0 px-2 pb-2">
-      <button
-        type="button"
-        class="w-full flex items-center justify-center gap-2 rounded-lg border border-base-content/15 bg-base-100/70 hover:bg-base-content/10 transition-colors py-2 text-xs font-medium"
-        :title="collapsed ? 'New chat' : ''"
-        @click="emit('new-session')"
-      >
-        <i class="fa-solid fa-plus text-[10px]"></i>
-        <span v-if="!collapsed">New chat</span>
-      </button>
     </div>
 
     <div class="flex-1 min-h-0 overflow-y-auto px-1.5 pb-2">
@@ -411,6 +407,16 @@ function exitHarness() {
         </button>
         <span v-if="!collapsed" class="text-[10px] font-bold uppercase tracking-widest text-base-content/40">Project</span>
         <span class="grow"></span>
+        <button
+          v-if="!collapsed"
+          type="button"
+          class="btn btn-ghost btn-xs btn-square"
+          :title="searchOpen ? 'Hide chat search' : 'Search chats'"
+          :aria-pressed="searchOpen"
+          @click="toggleSearch"
+        >
+          <i class="text-[10px]" :class="searchOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-magnifying-glass'"></i>
+        </button>
         <button
           v-if="!collapsed"
           type="button"
@@ -432,23 +438,16 @@ function exitHarness() {
         </button>
       </div>
 
-      <!-- Project picker (add a root) -->
-      <div v-if="!collapsed && pickerOpen" class="mb-1 rounded-md border border-base-content/10 bg-base-100/70 p-1">
-        <button
-          v-for="project in otherProjects"
-          :key="project.project_id || project.project_name"
-          type="button"
-          class="w-full flex items-center gap-2 rounded px-1.5 py-1 text-left text-xs text-base-content/70 hover:bg-base-content/10"
-          :title="project.project_name"
-          @click="pickProject(project)"
-        >
-          <img v-if="projectIcon(project)" :src="projectIcon(project)" alt="" class="w-3.5 h-3.5 rounded shrink-0 object-cover" />
-          <span v-else class="w-3.5 h-3.5 rounded bg-base-content/15 text-[8px] flex items-center justify-center shrink-0">{{ projectInitial(project) }}</span>
-          <span class="truncate">{{ project.project_name }}</span>
-        </button>
-        <div v-if="!otherProjects.length" class="px-1.5 py-1 text-[11px] text-base-content/40">
-          No other project available
-        </div>
+      <!-- Add project: the shared ProjectDetailt chooser. Its own trigger is
+           hidden (the folder icon of the project header opens the modal), so
+           the sidebar keeps one line per project. -->
+      <div class="hidden">
+        <ProjectDetailt
+          ref="projectPicker"
+          :model-value="null"
+          placeholder="Add project"
+          @select="pickProject"
+        />
       </div>
 
       <!-- Project node: the project menu belongs to THIS node, not to the header -->
@@ -470,6 +469,15 @@ function exitHarness() {
             <span v-if="!collapsed" class="text-xs truncate grow">{{ rootName }}</span>
             <span v-if="!collapsed && sessions.length" class="text-[10px] text-base-content/40 tabular-nums">{{ sessions.length }}</span>
             <span v-if="runningCount" class="badge badge-success badge-xs border-0 text-[9px]">{{ runningCount }}</span>
+          </button>
+          <button
+            v-if="!collapsed"
+            type="button"
+            class="btn btn-ghost btn-xs btn-square opacity-0 group-hover/project:opacity-100 focus:opacity-100"
+            :title="`New task in ${rootName}`"
+            @click.stop="newTask()"
+          >
+            <i class="fa-solid fa-plus text-[10px] text-base-content/40"></i>
           </button>
           <button
             v-if="!collapsed"
@@ -505,8 +513,8 @@ function exitHarness() {
       </div>
 
       <template v-if="!collapsed && !rootCollapsed">
-        <!-- Chat search -->
-        <div class="px-1.5 pt-2">
+        <!-- Chat search: only while the search icon of the project node is on -->
+        <div v-if="searchOpen" class="px-1.5 pt-2">
           <input
             v-model="search"
             type="search"
@@ -548,6 +556,14 @@ function exitHarness() {
                   <span v-if="session.__branchRunning" class="badge badge-success badge-xs border-0 text-[9px]">{{ session.__branchRunning }}</span>
                 </button>
                 <button
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  :title="`New task in ${session.__branchLabel}`"
+                  @click.stop="newTask(session.__branch)"
+                >
+                  <i class="fa-solid fa-plus text-[10px] text-base-content/40"></i>
+                </button>
+                <button
                   v-if="!session.__branchUnknown"
                   type="button"
                   class="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 focus:opacity-100"
@@ -584,28 +600,44 @@ function exitHarness() {
               <button
                 type="button"
                 class="flex items-start gap-2 min-w-0 flex-1 text-left"
-                :title="session.name"
+                :title="`${session.name}${sessionPreview(session) ? `\n${sessionPreview(session)}` : ''}`"
                 @click="emit('select-session', session.session_id)"
               >
-                <span class="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0" :class="phaseDotClass(session.phase)"></span>
+                <!-- A running turn is processing: spinner instead of the phase dot. -->
+                <span
+                  v-if="session.phase === 'running'"
+                  class="mt-0.5 shrink-0 loading loading-spinner loading-xs text-success"
+                  title="Processing"
+                  aria-label="Processing"
+                ></span>
+                <span
+                  v-else
+                  class="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="phaseDotClass(session.phase)"
+                  :title="phaseLabel(session.phase)"
+                ></span>
                 <span class="min-w-0 flex-1">
-                  <span class="flex items-center gap-1 min-w-0">
+                  <span class="flex items-center gap-1.5 min-w-0">
                     <span class="block text-xs truncate" :class="session.phase === 'failed' ? 'text-error/90' : 'text-base-content/80'">
                       {{ session.name }}
                     </span>
+                    <!-- Last update: right after the name, same row. -->
+                    <span
+                      v-if="relativeTime(session.last_activity_at || session.updated_at)"
+                      class="shrink-0 whitespace-nowrap text-[10px] text-base-content/35 tabular-nums"
+                      :title="`Last update ${relativeTitle(session.last_activity_at || session.updated_at)}`"
+                    >· {{ relativeTime(session.last_activity_at || session.updated_at) }}</span>
                     <span
                       v-if="unreadCount(session)"
                       class="badge badge-warning badge-xs border-0 text-[9px] shrink-0"
                       :title="`${unreadCount(session)} unread message(s)`"
                     >{{ unreadCount(session) }}</span>
                   </span>
-                  <span class="block text-[10px] text-base-content/35 truncate">
-                    {{ phaseLabel(session.phase) }}
-                    <template v-if="durationText(session)"> · {{ durationText(session) }}</template>
-                    <template v-if="relativeTime(session.last_activity_at || session.updated_at)">
-                      · {{ relativeTime(session.last_activity_at || session.updated_at) }}
-                    </template>
-                  </span>
+                  <!-- Below the name: the beginning of the last message. -->
+                  <span
+                    class="block text-[10px] text-base-content/35 truncate"
+                    :title="session.preview || session.description || ''"
+                  >{{ sessionPreview(session) || 'No messages yet' }}</span>
                 </span>
               </button>
               <button

@@ -1,16 +1,21 @@
 """
-Harness sessions are bound to a branch and never create a worktree.
+Harness sessions are bound to a ticket branch and choose WHERE they run.
 
 The harness new-ticket form no longer asks for a project: it asks for the branch
-the ticket runs on. These tests pin the backend contract behind that selector:
+the ticket runs on and the workspace mode. These tests pin the backend contract
+behind those controls:
 
 * the created chat records the selected branch in its ``harness_mode`` metadata;
-* the summary (what the left bar groups by) reports that branch;
-* a session without a recorded branch reports the checkout's branch;
-* selecting a branch different from the checked out one switches the checkout
-  (no worktree is created);
+* the workspace mode (``worktree`` / ``current``) is persisted on the chat and
+  reported by the summary (what the left bar and the header render);
+* ``worktree`` (default) never switches the project checkout: the turn gets an
+  isolated task worktree cut from the ticket branch;
+* ``current`` checks out the selected branch and runs in the project checkout
+  (a refused checkout is reported, never silently ignored);
 * archiving by branch only touches the sessions of that branch.
 """
+
+import pytest
 
 from codx.junior.harness import sessions as harness_sessions
 
@@ -21,6 +26,7 @@ class _Settings:
     project_id = "p1"
     codx_path = "/tmp/codx"
     abs_project_path = "/tmp/project"
+    task_workspace_isolation = True
 
 
 class _Manager:
@@ -51,6 +57,10 @@ def _service(monkeypatch, selected="feature/branch-selector", active="main"):
         settings=_Settings(), chat_manager=manager
     )
     monkeypatch.setattr(service, "ensure_board", lambda: None)
+    monkeypatch.setattr(
+        harness_sessions, "project_checkout", lambda settings: "/tmp/project"
+    )
+    monkeypatch.setattr(harness_sessions, "is_git_repository", lambda path: True)
     monkeypatch.setattr(harness_sessions, "current_branch", lambda path: active)
     monkeypatch.setattr(
         harness_sessions,
@@ -73,9 +83,22 @@ def test_create_binds_the_ticket_to_the_selected_branch(monkeypatch):
     summary = service.create("Fix the login", branch="feature/branch-selector")
 
     assert manager.saved.meta_data["harness_mode"]["branch"] == "feature/branch-selector"
-    # No worktree: the ticket runs on that branch of the checkout.
-    assert checkouts == ["feature/branch-selector"]
     assert summary["branch"] == "feature/branch-selector"
+
+
+def test_create_defaults_to_the_worktree_workspace(monkeypatch):
+    """The historical (and documented) mode is an isolated task worktree."""
+    service, manager, checkouts = _service(monkeypatch)
+
+    summary = service.create("Fix the login", branch="feature/branch-selector")
+
+    # The main checkout is never switched by a worktree session.
+    assert checkouts == []
+    assert summary["workspace_mode"] == harness_sessions.WORKSPACE_WORKTREE
+    assert (
+        manager.saved.meta_data["harness_mode"]["workspace"]
+        == harness_sessions.WORKSPACE_WORKTREE
+    )
 
 
 def test_create_defaults_to_the_current_branch_without_switching(monkeypatch):
@@ -88,6 +111,31 @@ def test_create_defaults_to_the_current_branch_without_switching(monkeypatch):
     assert manager.saved.meta_data["harness_mode"]["branch"] == "main"
 
 
+def test_current_workspace_checks_out_the_selected_branch(monkeypatch):
+    service, manager, checkouts = _service(monkeypatch)
+
+    summary = service.create(
+        "Fix the login",
+        branch="feature/branch-selector",
+        workspace="current",
+    )
+
+    assert checkouts == ["feature/branch-selector"]
+    assert summary["workspace_mode"] == harness_sessions.WORKSPACE_CURRENT
+    assert (
+        manager.saved.meta_data["harness_mode"]["workspace"]
+        == harness_sessions.WORKSPACE_CURRENT
+    )
+
+
+def test_current_workspace_with_the_active_branch_does_not_switch(monkeypatch):
+    service, _manager, checkouts = _service(monkeypatch)
+
+    service.create("Fix the login", branch="main", workspace="current")
+
+    assert checkouts == []
+
+
 def test_a_failed_checkout_is_reported_instead_of_silently_using_another_branch(
     monkeypatch,
 ):
@@ -97,12 +145,43 @@ def test_a_failed_checkout_is_reported_instead_of_silently_using_another_branch(
     )
 
     try:
-        service.create("Fix the login", branch="feature/branch-selector")
+        service.create(
+            "Fix the login",
+            branch="feature/branch-selector",
+            workspace="current",
+        )
     except harness_sessions.HarnessSessionError as ex:
         assert "dirty tree" in str(ex)
     else:  # pragma: no cover - the checkout must not fail silently
         raise AssertionError("a refused checkout must raise HarnessSessionError")
     assert manager.saved is None
+
+
+def test_an_unknown_workspace_mode_is_rejected(monkeypatch):
+    service, manager, _ = _service(monkeypatch)
+
+    with pytest.raises(harness_sessions.HarnessSessionError):
+        service.create("Fix the login", workspace="container")
+    assert manager.saved is None
+
+
+def test_a_worktree_base_branch_must_exist(monkeypatch):
+    service, manager, _ = _service(monkeypatch)
+
+    with pytest.raises(harness_sessions.HarnessSessionError):
+        service.create("Fix the login", branch="missing", workspace="worktree")
+    assert manager.saved is None
+
+
+def test_a_legacy_session_is_read_as_worktree(monkeypatch):
+    """Sessions created before the option keep the historical mode."""
+    service, manager, _ = _service(monkeypatch)
+
+    service.create("Legacy ticket")
+    chat = manager.saved
+    chat.meta_data = {harness_sessions.prompts.HARNESS_META_KEY: {"enabled": True}}
+
+    assert service.summary(chat)["workspace_mode"] == harness_sessions.WORKSPACE_WORKTREE
 
 
 def test_archive_by_branch_only_touches_that_branch(monkeypatch):

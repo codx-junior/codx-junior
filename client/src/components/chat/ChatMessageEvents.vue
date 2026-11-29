@@ -21,7 +21,7 @@ import Markdown from '../Markdown.vue'
        Opaque surface + border: it must not let content show through while stuck. -->
   <div
     :id="panelId"
-    class="@container/panel flex flex-col max-h-[55vh] rounded-lg border border-base-300/70 bg-base-100 shadow-sm overflow-hidden"
+    class="@container/panel flex flex-col max-h-[55vh] rounded-lg border border-base-300/70 shadow-sm overflow-hidden"
   >
 
     <!-- ── State of the turn, in one line ──
@@ -675,22 +675,7 @@ export default {
         }
       }
 
-      // 2. Model fallback: the active profiles did not pin a model, so the
-      //    turn used the project default. The server records it on the
-      //    message (meta_data.model_warning) with the profile names, so the
-      //    user can review and pin a model instead of the fallback being
-      //    silent.
-      const modelWarning = message?.meta_data?.model_warning
-      if (modelWarning?.message) {
-        return {
-          class: 'bg-warning/10 text-warning',
-          icon: 'fa-solid fa-triangle-exclamation',
-          title: 'Using the default model',
-          detail: modelWarning.message
-        }
-      }
-
-      // 3. The turn is over: report HOW it ended, errors first.
+      // 2. The turn is over: report HOW it ended, errors first.
       if (message.done) {
         if (message.error || this.errorCount) {
           const facts = []
@@ -719,7 +704,7 @@ export default {
         }
       }
 
-      // 4. Agile target: the turn is NEVER stopped by the clock, so the user is
+      // 3. Agile target: the turn is NEVER stopped by the clock, so the user is
       // the one who decides whether to stop it or split the task. The warning
       // text is rendered by the server (meta_data.agile.warning).
       const agile = message?.meta_data?.agile

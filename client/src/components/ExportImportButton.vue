@@ -1,5 +1,5 @@
 <template>
-  <div class="dropdown dropdown-hover dropdown-bottom dropdown-end">
+  <div class="dropdown dropdown-top">
     <modal v-if="showImport" :close="true" @close="showImport = false">
       <div class="flex flex-col gap-2">
         <div class="text-xl">Paste your JSON settings here</div>

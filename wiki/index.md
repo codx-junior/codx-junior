@@ -27,6 +27,6 @@ features:
     details: "This script is used for maintenance tasks within the codx-junior project to manage the lifecycle of the API service."
 
   - title: "Development and testing"
-    details: "This project uses pytest as its primary testing framework. To ensure proper module resolution during test execution, the configuration defines specific paths for the Python interpreter."
+    details: "This project uses pytest as its primary testing framework. pytest.ini selects the test tree and the file/function naming conventions; it sets no import path (pythonpath is not defined) and keeps addopts free of plugin flags so the plain com"
 
 ---

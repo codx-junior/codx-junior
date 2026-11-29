@@ -13,6 +13,7 @@ Run with::
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from types import SimpleNamespace
 
@@ -274,6 +275,25 @@ def test_list_only_returns_harness_sessions(service):
     assert [item["session_id"] for item in sessions] == [created["session_id"]]
 
 
+def test_list_keeps_creation_order_not_last_update(service):
+    """An old task updated last must not jump above a newer one."""
+    old = service.create("Old task")
+    new = service.create("New task")
+    old_chat = service.chat_manager.chats[old["session_id"]]
+    new_chat = service.chat_manager.chats[new["session_id"]]
+    old_chat.created_at = "2026-11-01T10:00:00+00:00"
+    old_chat.updated_at = "2026-11-29T09:00:00+00:00"
+    new_chat.created_at = "2026-11-03T10:00:00+00:00"
+    new_chat.updated_at = "2026-11-03T10:05:00+00:00"
+
+    sessions = service.list()
+
+    assert [item["session_id"] for item in sessions] == [
+        new["session_id"],
+        old["session_id"],
+    ]
+
+
 def test_list_filters_by_phase(service):
     done = service.create("Done session")
     chat = service.chat_manager.chats[done["session_id"]]
@@ -394,3 +414,55 @@ def test_get_repairs_archived_transcripts(service):
     # next turn also receives the previous work as history.
     assert detail["chat"]["messages"][1]["hide"] is False
     assert service.chat_manager.chats[created["session_id"]].messages[1].hide is False
+
+
+# ---------------------------------------------------------------------------
+# Workspace: current checkout vs isolated worktree
+# ---------------------------------------------------------------------------
+
+
+class _RecordingEngineSession:
+    """CODXJuniorSession stand-in: records the direct chat calls."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def chat_with_project(self, chat_id=None):
+        self.calls.append(chat_id)
+
+
+def test_current_workspace_runs_in_the_project_checkout(service):
+    """`current` must not create a worktree, even with isolation enabled."""
+    created = service.create("Fix it", workspace="current")
+    engine = _RecordingEngineSession()
+
+    asyncio.run(service.run_turn(created["session_id"], engine))
+
+    assert engine.calls == [created["session_id"]]
+
+
+def test_worktree_workspace_cuts_the_task_branch_from_the_ticket_branch(service, monkeypatch):
+    """`worktree` passes the recorded ticket branch as the worktree base."""
+    created = service.create("Fix it")
+    chat = service.chat_manager.chats[created["session_id"]]
+    chat.branch = "feature/export"
+    seen = {}
+
+    from codx.junior import task_workspace
+
+    class _WorkspaceManager:
+        def __init__(self, settings):
+            seen["settings"] = settings
+
+        def ensure(self, target, base_branch=None):
+            seen["base_branch"] = base_branch
+            return None  # no git isolation in the fake project
+
+    monkeypatch.setattr(task_workspace, "TaskWorkspaceManager", _WorkspaceManager)
+    engine = _RecordingEngineSession()
+
+    asyncio.run(service.run_turn(created["session_id"], engine))
+
+    assert seen["base_branch"] == "feature/export"
+    # Without a worktree the turn falls back to the normal chat path.
+    assert engine.calls == [created["session_id"]]

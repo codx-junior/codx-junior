@@ -25,7 +25,7 @@ Tags, architectures, provenance and the branch/tag flow that publishes it are
 documented in [Docker Hub image](/docker-hub).
 
 ::: tip One installer, four modes
-`local`, `server` (normally Traefik primary) and `dind`; add `--dev` for the development option (host: live checkout; DIND: DEBUG=1)
+`local`, `server` (normally Traefik primary) and `dind`; add `--dev` for the development option (host: live checkout via `dev-install-shared.sh`; DIND: the same checkout behind Traefik)
 (one isolated nested instance per container). The full rationale, module audit
 and known issues are in
 [the installer refactor review](/installer-refactor).
@@ -185,7 +185,10 @@ case. The inner stack creates its own nested `codx-proxy` network.
 
 ### Development option
 
-Use `--dev` to enable development mode. On a host install it runs the checkout you are editing; on DIND it sets `DEBUG=1` inside the packaged image:
+Use `--dev` to run the checkout you are editing. It has one implementation per
+topology: `dev-install-shared.sh` on a host, and the mounted checkout inside DIND.
+
+On a host the installer hands over to `dev-install-shared.sh`:
 
 ```bash
 cd ~/codx-junior
@@ -193,13 +196,23 @@ cd ~/codx-junior
 # http://localhost:19981
 ```
 
-The checkout is mounted live. The API uses `uvicorn --reload` and the SPA is
-served by Vite with HMR (nginx is not used). Edit `api/` or `client/src/` and
-refresh/hot-reload; no image rebuild. Rebuild with `--build` after changing
-`pyproject.toml` or `package.json`.
+The checkout is mounted live and served by Vite with HMR. `uvicorn --reload` is
+off: a shared checkout is written by other processes, so a reload would restart
+the API mid-turn. Restart it on purpose with `./dev/restart-api.sh`. Rebuild with
+`--build` after changing `pyproject.toml` or `package.json`.
 
-On a host, the development option can still be combined with `--traefik slave` for
-local access plus a public URL through an existing primary.
+For a dev instance behind Traefik use DIND: the checkout is mounted into the
+nested stack and keeps the instance's domain and TLS.
+
+```bash
+./install.sh --mode dind --dev --traefik slave --domain dev.example.com \
+    --proxy-network docker_default --instance codx-dev
+# restart the nested API:
+docker exec codx-dev docker exec codx-junior supervisorctl restart api
+```
+
+On a host, `--dev` can still be combined with `--traefik slave`; that keeps the
+legacy dev overlay (local access plus a public URL through an existing primary).
 
 ### Reusing the last selections
 

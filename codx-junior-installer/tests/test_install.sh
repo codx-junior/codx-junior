@@ -234,17 +234,37 @@ else
     fail "dind inner slave does not load the outer edge labels"
 fi
 
-# DIND development option: DEBUG=1 inside, release image, no host dev overlay.
+# DIND development option: the checkout is mounted into the nested stack and
+# keeps the Traefik deployment (dev image + both dev overlays).
 run "${ROOT}" bash "${INSTALLER}" --mode dind --dev --traefik slave \
     --domain demo.codx-junior.ai --proxy-network docker_default \
     --provider deepseek --key sk-test --home "$(new_home dind-dev)" --dry-run
 CHECKED=$((CHECKED + 1))
 if [[ ${RUN_RC} -eq 0 ]] && out_has "dev_mode=1" \
-    && out_has "image=codxjuniorai/codx-junior:latest" \
-    && ! out_has "docker-compose.dev.yaml"; then
-    pass "dind development option enables DEBUG without a host dev overlay"
+    && out_has "image=codxjuniorai/codx-junior:dev" \
+    && out_has "dind/docker-compose.dev.yaml" \
+    && [[ -f "${ROOT}/codx-junior-installer/runtime/docker-compose.dind-dev.yaml" ]]; then
+    pass "dind development option mounts the checkout and keeps Traefik"
 else
-    fail "dind development option enables DEBUG without a host dev overlay" "rc=${RUN_RC}"
+    fail "dind development option mounts the checkout and keeps Traefik" \
+        "rc=${RUN_RC} $(head -n2 "${RUN_ERR}" | tr '\n' ' ')"
+fi
+
+# Inner DIND dev: the nested stack gets the dev image, the source mount and the
+# manual-restart supervisor config.
+run "${ROOT}" env CODX_CONTAINER=1 CODX_JUNIOR_SOURCE="${ROOT}" \
+    bash "${INSTALLER}" --container --mode server --dev --traefik slave \
+    --domain demo.codx-junior.ai --proxy-network docker_default \
+    --provider deepseek --key sk-test --home "$(new_home inner-dev)" --dry-run
+CHECKED=$((CHECKED + 1))
+if [[ ${RUN_RC} -eq 0 ]] && out_has "docker-compose.dev.yaml" \
+    && out_has "docker-compose.dind-dev.yaml" \
+    && out_has "docker-compose.dind-slave.yaml" \
+    && out_has "source=${ROOT}"; then
+    pass "inner DIND dev mounts the checkout and the manual-restart supervisor"
+else
+    fail "inner DIND dev mounts the checkout and the manual-restart supervisor" \
+        "rc=${RUN_RC} $(head -n2 "${RUN_ERR}" | tr '\n' ' ')"
 fi
 
 # --- 7b. dind --update must recreate the wrapper ----------------------------
@@ -800,16 +820,21 @@ sk-test
 n
 y" "${ROOT}" bash "${INSTALLER}" --dry-run
 CHECKED=$((CHECKED + 1))
-if [[ ${RUN_RC} -eq 0 ]] && out_has "mode=local" && out_has "dev_mode=1"; then
-    pass "interactive dev option selects the live checkout"
+if [[ ${RUN_RC} -eq 0 ]] && out_has "dev-install-shared.sh"; then
+    pass "interactive dev option hands over to dev-install-shared.sh"
 else
-    fail "interactive dev option selects the live checkout" "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"
+    fail "interactive dev option hands over to dev-install-shared.sh" "rc=${RUN_RC} $(head -n1 "${RUN_ERR}")"
 fi
+
+# Host dev hands over to dev-install-shared.sh (no proxy) and masks the key.
+run "${ROOT}" bash "${INSTALLER}" --mode local --dev \
+    --provider deepseek --key sk-secret --dry-run
 CHECKED=$((CHECKED + 1))
-if out_has "image=codxjuniorai/codx-junior:dev" && out_has "docker-compose.dev.yaml"; then
-    pass "dev option uses the dev image and overlay"
+if [[ ${RUN_RC} -eq 0 ]] && out_has "dev-install-shared.sh" \
+    && ! out_has "sk-secret" && out_has "--source ${ROOT}"; then
+    pass "host dev delegates to dev-install-shared.sh without echoing the key"
 else
-    fail "dev option uses the dev image and overlay"
+    fail "host dev delegates to dev-install-shared.sh without echoing the key" "rc=${RUN_RC}"
 fi
 
 run "${ROOT}" bash "${INSTALLER}" --mode local --dev --traefik slave \

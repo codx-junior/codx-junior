@@ -31,19 +31,9 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
       @select="onProjectSelected"
     />
 
-    <button
-      v-if="!isCollapsed"
-      class="flex items-center justify-between w-full px-3 py-2 text-xs font-semibold text-base-content/60 hover:text-base-content/80 transition-colors"
-      @click="primaryNavExpanded = !primaryNavExpanded"
-      title="Toggle Primary Navigation"
-    >
-      APPS
-      <i :class="primaryNavExpanded ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" class="text-xs"></i>
-    </button>
-
     <!-- Single, unfiltered application launcher: every option is always
          visible, whatever the user's workspace mode is. -->
-    <div v-if="primaryNavExpanded || isCollapsed" class="flex flex-col gap-1">
+    <div class="flex flex-col gap-1">
       
       <!-- Company is the top-level element of the full product. The 0.0.1
            `core` feature profile hides it (workspace mode): no company shell,
@@ -67,7 +57,6 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         icon="fas fa-plus"
         label="New chat"
         :is-collapsed="isCollapsed"
-        :is-primary="true"
         @click="handleNavigateToNewChat"
       />
 
@@ -171,17 +160,6 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNavigateToGitView"
       />
 
-      <!-- Harness diagnostics: runs, plan stages, worker health and the audit
-           journal. It is a normal view (registered as 'harness' in
-           config/apps.js), so it opens exactly like Git or File Explorer —
-           a dockview panel on desktop, "/:projectName/harness" otherwise. -->
-      <NavItem
-        icon="fas fa-heart-pulse"
-        label="Harness"
-        :is-collapsed="isCollapsed"
-        @click="handleNavigateToHarness"
-      />
-
       <!-- CISO security view: posture, scans, findings, rules and policy.
            Registered as 'ciso' in config/apps.js, so the single opener uses a
            dockview panel on desktop and "/:projectName/ciso" otherwise. -->
@@ -229,11 +207,6 @@ export default {
     inWorkspaceMode: { type: Boolean, default: false }
   },
   emits: ['update:moreExpanded', 'close', 'overlay-open', 'overlay-close'],
-  data() {
-    return {
-      primaryNavExpanded: true
-    }
-  },
   mounted() {
     // The selector and the launcher read the project store. The shell can mount
     // before the first project refresh finishes (deep link / first login), so
@@ -365,7 +338,12 @@ export default {
     handleNavigateToNewChat() {
       // New chat IS harness mode in the 0.0.1 workspace: the full-screen
       // session workspace (brief → agent run → delivery), not the old modal.
-      this.openApp('harness-mode')
+      // It must go through the SAME unified opener as Git, Files or Coworking
+      // (dockview panel on desktop, "/:projectName/harness-mode" otherwise).
+      // Calling the opener directly — instead of the local setActiveTab helper —
+      // is what makes the link work in both modes.
+      this.$storex.ui.openApp('harness-mode')
+      this.$emit('close')
     },
 
     // Home is the new project start page (HomeView), not the old dashboard.
@@ -469,13 +447,6 @@ export default {
     // so the old documentation entry point is never broken.
     handleNavigateToWiki() {
       this.openApp('wiki')
-    },
-    // Harness diagnostics: runs, plan stages, worker health and the audit
-    // journal of the active project. It is a normal app entry, so the single
-    // unified opener picks the dockview panel on desktop and the route
-    // otherwise — the same behaviour as the Git and File Explorer items.
-    handleNavigateToHarness() {
-      this.openApp('harness')
     },
     toggleCollapse() {
       this.$emit('toggle-collapse')

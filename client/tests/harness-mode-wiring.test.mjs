@@ -41,7 +41,10 @@ test('harness mode is registered as an app component and launcher target', () =>
   assert.match(apps, /'harness-mode': \{[\s\S]*?route: \(\) => \(\{ name: 'harness-mode' \}\)/)
   assert.doesNotMatch(apps, /'harness-mode': \{[\s\S]{0,400}?routeOnly/)
   assert.match(components, /'harness-mode': lazy\(\(\) => import\('\.\.\/views\/HarnessModeView\.vue'\)\)/)
-  assert.match(sidebar, /this\.openApp\('harness-mode'\)/)
+  // New chat opens harness mode through the same unified opener the main menu
+  // and the other launchers use (a dockview panel on desktop, the route
+  // otherwise), never through a bespoke navigation path.
+  assert.match(sidebar, /\$storex\.ui\.openApp\('harness-mode'\)/)
   assert.match(read('src/router/navigate.js'), /!isDesktopMode\(\) \|\| def\.routeOnly/)
   assert.match(menu, /'harness-mode': \(\) => this\.\$ui\.openApp\('harness-mode'\)/)
   // New chat is the harness entry point; the read-only diagnostics link was
@@ -104,4 +107,24 @@ test('the harness effort tier is reachable while continuing a session', () => {
   assert.match(view, /:mode="mode"[\s\S]*?@update:mode="setMode"/)
   assert.match(view, /followUpProfiles/)
   assert.match(mode, /export function modeForProfiles/)
+})
+
+test('a new chat chooses current branch or an isolated worktree', () => {
+  const view = read('src/views/HarnessModeView.vue')
+  const home = read('src/components/harness/mode/HarnessHome.vue')
+  const session = read('src/components/harness/mode/HarnessSessionView.vue')
+  const mode = read('src/utils/harnessMode.js')
+
+  // The composer renders both modes and the view sends the selection with the
+  // ticket; the backend persists it for every follow-up turn.
+  assert.match(home, /v-for="workspace in HARNESS_WORKSPACES"/)
+  assert.match(home, /@click="emit\('update:workspace-mode', workspace\.id\)"/)
+  assert.match(view, /:workspace-mode="workspaceMode"/)
+  assert.match(view, /@update:workspace-mode="selectWorkspaceMode"/)
+  assert.match(view, /workspace: workspaceMode\.value/)
+  // The session header tells where the chat runs.
+  assert.match(session, /workspace_mode/)
+  assert.match(session, /workspaceLabelText/)
+  assert.match(mode, /export const HARNESS_WORKSPACES/)
+  assert.match(mode, /export function workspaceLabel/)
 })

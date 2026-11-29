@@ -3389,37 +3389,9 @@ class ChatEngine:
                     message=f"Team profiles: {chat_team_names}"
                 )
 
-            # Profiles that do not pin a model inherit the project default. The
-            # fallback is automatic, but it must never be silent: stamp it on
-            # the response (the client renders it as a warning banner) and log
-            # it as a chat event so the user can review the profile.
-            model_warning = profile_result.get("model_warning")
-            chat_metadata = (
-                dict(chat.meta_data)
-                if isinstance(getattr(chat, "meta_data", None), dict)
-                else {}
-            )
-            # Warn ONCE per chat: the profiles inherit the project default on
-            # every turn, and repeating the same notice in each response would
-            # turn a useful review prompt into noise.
-            if model_warning and not chat_metadata.get("model_fallback_warned"):
-                chat.meta_data = {
-                    **chat_metadata,
-                    "model_fallback_warned": True,
-                }
-                response_message.meta_data = {
-                    **(response_message.meta_data or {}),
-                    "model_warning": model_warning,
-                }
-                self.event_manager.chat_event(
-                    chat=chat,
-                    message=model_warning["message"],
-                )
-                logger.warning(
-                    "Chat '%s' model fallback: %s",
-                    getattr(chat, "id", "?"),
-                    model_warning["message"],
-                )
+            # Profiles that do not pin a model inherit the project default.
+            # The fallback is silent by design: no warning banner is stamped
+            # on the response nor logged as a chat event.
 
             # ------------------------------------------------------------------
             # 9.4 ADDED: register harness requests in the audit journal.

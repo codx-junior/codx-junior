@@ -1,6 +1,7 @@
 <script setup>
 import MenubarItem from './MenubarItem.vue'
 import SettingsMenu from './SettingsMenu.vue'
+import DevMenu from './DevMenu.vue'
 import MenuDivider from './MenuDivider.vue'
 import { $storex } from '@/store'
 import { isAppEnabled, isFeatureEnabled } from '@/config/features'
@@ -147,6 +148,7 @@ function featureEnabled(featureId) {
     <i class="fa-solid fa-server"></i>
     Infrastructure
   </MenubarItem>
+  <DevMenu />
   <MenuDivider />
   <SettingsMenu />
   <MenuDivider />

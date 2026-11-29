@@ -80,7 +80,10 @@ inner stack of a DIND instance started by an older wrapper image.
 
 `--dev` is an option, not a deployment mode.
 
-On a host install it runs the checkout you are editing:
+It has one implementation per topology: `dev-install-shared.sh` on a host, and
+the mounted checkout for DIND.
+
+On a host the installer hands over to `dev-install-shared.sh`:
 
 ```bash
 cd ~/codx-junior
@@ -88,20 +91,37 @@ cd ~/codx-junior
 ```
 
 * the whole checkout is bind-mounted at `/home/codx-junior/codx-junior`;
-* Python changes reload the API (`uvicorn --reload`);
 * the SPA is served by the Vite dev server with HMR, not nginx;
+* `uvicorn --reload` is **off**: a shared checkout is written by other
+  processes, so a reload would restart the API mid-turn. Restart it on purpose:
+  `./dev/restart-api.sh` (or `all` for the background worker too);
 * `/api` and Socket.IO are proxied to the API;
-* `http://localhost:19981` is ready without rebuilding the image.
+* `http://localhost:19981` is ready without rebuilding the image;
+* settings, analytics, logs and uploads are host folders next to the checkout
+  (`<checkout>/../codx-junior-dev` by default). See `dev/README.md`.
+
+A host dev install runs without a proxy. For a dev instance behind Traefik use
+DIND:
+
+```bash
+./install.sh --mode dind --dev --traefik slave --domain dev.example.com \
+    --proxy-network docker_default --instance codx-dev
+```
+
+The wrapper mounts the checkout at `/data/dev/source`; the wrapper builds
+`codxjuniorai/codx-junior:dev` inside the nested daemon on the first start; the
+inner installer mounts the source into the app and serves it with Vite. The
+nested Traefik routing/TLS is the instance's normal one, so the dev instance has
+the usual domain. Restart its API with:
+
+```bash
+docker exec codx-dev docker exec codx-junior supervisorctl restart api
+```
 
 The first run builds `codxjuniorai/codx-junior:dev` from the published complete
 image plus the client dependencies. Source edits need no rebuild. After changing
-`api/pyproject.toml` or `client/package.json`, rerun with `--build`.
-
-On DIND the source is baked into the image, so `--dev` only sets `DEBUG=1` for
-the inner scripts/app; there is no live checkout or Vite HMR inside DIND.
-
-API reload on a host restarts `uvicorn` on edits, which can interrupt an
-in-flight agent turn; that is expected in development.
+`api/pyproject.toml` or `client/package.json`, rerun with `--build` (host: rebuilds
+the image; DIND: sets `CODX_DEV_REBUILD=1` so the wrapper rebuilds the nested one).
 
 ## Reusing the last selections
 
@@ -142,7 +162,7 @@ discovered from their compose labels. See `api/docs/system-update.md`.
 |---|---|
 | server with TLS | add `--domain x.example.com --acme-email ops@example.com` |
 | localhost / CI | add `--mode local` |
-| live codx-junior development | add `--dev` (host); DIND gets `DEBUG=1` only |
+| live codx-junior development | add `--dev` (host: `dev-install-shared.sh`; DIND: checkout mounted behind Traefik) |
 | company OS and company wizard | add `--full-featured` (default is workspace mode) |
 | a specific feature subset | `--features core,mcp` (ids in `docs/product/features-0.0.1.json`) |
 | hide codx-junior and its child projects | add `--hidden` (`--no-hidden` shows them) |
@@ -183,8 +203,18 @@ image tags by hand. The Docker Hub listing (short description and README) is
 published from [`../DOCKERHUB.md`](../DOCKERHUB.md) by the `dockerhub-page`
 workflow.
 
-Publish with the repository script (the break-glass path, or for the `dind`
-wrapper):
+Publish with the repository script. The one-command path builds the app and the
+`dind` wrapper and reads the credentials from `.env` (gitignored):
+
+```bash
+cp .env.example .env          # DOCKERHUB_LOGIN + DOCKERHUB_TOKEN
+chmod 600 .env
+cd ..
+./scripts/build_and_publish.sh --dry-run   # print the plan
+./scripts/build_and_publish.sh             # app:latest + dind
+```
+
+The single-image script remains available for a pinned tag or multi-arch build:
 
 ```bash
 DOCKERHUB_TOKEN=... IMAGE_TAGS="latest" \

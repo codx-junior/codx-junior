@@ -1,0 +1,36 @@
+# =============================================================================
+# codx-junior DIND — INNER development overlay
+#
+# Added by the inner installer when the DIND wrapper runs with --dev. The dev
+# overlay (docker-compose.dev.yaml) already mounts the checkout and starts the
+# Vite dev server from the `:dev` image; this overlay adds the two things a
+# shared checkout needs:
+#
+#   * /etc/supervisord.conf from the checkout, with uvicorn --reload pinned OFF.
+#     The stock dev image forces reload on, which restarts the API on every
+#     Python write: in a shared tree that kills in-flight chat turns. Restart on
+#     purpose instead:
+#       docker exec <wrapper> docker exec codx-junior supervisorctl restart api
+#
+#   * PYTHONPYCACHEPREFIX, so API restarts do not write root-owned __pycache__
+#     folders into the shared checkout.
+#
+# The source mount itself comes from docker-compose.dev.yaml
+# (${CODX_SOURCE_DIR}:/home/codx-junior/codx-junior); it is repeated here so
+# this overlay is self-explanatory and safe to load on its own.
+# =============================================================================
+services:
+  codx-junior:
+    volumes:
+      - ${CODX_SOURCE_DIR:?CODX_SOURCE_DIR is required}:/home/codx-junior/codx-junior
+      - ${CODX_SOURCE_DIR:?CODX_SOURCE_DIR is required}/dev/supervisord.dev-shared.conf:/etc/supervisord.conf:ro
+    environment:
+      CODX_JUNIOR_API_RELOAD: "0"
+      CODX_JUNIOR_SKIP_INSTALL: "1"
+      CODX_JUNIOR_DEV_API_URL: http://127.0.0.1:19980
+      CODX_JUNIOR_WEB_PORT: "19981"
+      PYTHONPYCACHEPREFIX: /home/codx-junior/.pycache
+      # Locks and worker heartbeats are per installation. The projects tree is
+      # shared with the other instances, so keep the runtime OUT of it: the API
+      # and the background worker live in this same container.
+      CODX_JUNIOR_RUNTIME_PATH: /home/codx-junior/.codx-junior-runtime

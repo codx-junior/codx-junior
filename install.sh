@@ -45,7 +45,8 @@ Modes:
   --mode local     full machine dedicated to codx-junior (localhost by default)
   --mode server    public server: domain + Traefik primary :80/:443 + ACME
   --mode dind      isolate codx-junior in a Docker-in-Docker container
-  --dev            development option: DEBUG=1, live checkout, Vite HMR
+  --dev            development option: host -> live checkout + Vite (dev-install-shared.sh);
+                   dind -> the same live checkout inside the Traefik instance
   --traefik MODE   none|primary|slave (asked when a domain is set)
   Default: server as root, local otherwise.
 

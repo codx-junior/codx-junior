@@ -1,4 +1,5 @@
 import io from 'socket.io-client'
+import { socketConnectionOptions } from './socketOptions'
 import {
   recordSocketEvent,
   payloadSize,
@@ -49,11 +50,10 @@ export class SocketManager {
       this._socket = null
     }
 
-    const socket = io({
-      path: '/api/socket.io',
-      reconnectionDelayMax: 5000,
-      transports: ['websocket']
-    })
+    // Polling first, then the WebSocket upgrade: a blocked upgrade (proxy,
+    // CDN edge, rate limit after an update) must not leave the app offline.
+    // See ./socketOptions.js for the full rationale.
+    const socket = io(socketConnectionOptions())
 
     socket.on('connect_error', (err) => {
       console.warn('[SocketManager] connect_error:', err.message)

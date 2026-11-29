@@ -9,6 +9,7 @@
     "project_read_file",
     "project_write_file",
     "apply_file_changes",
+    "run_command",
     "qa_run_tests",
     "qa_review_changes",
     "quality_review",

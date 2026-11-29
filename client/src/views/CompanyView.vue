@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { API } from '@/api/api'
 import { $storex } from '@/store'
+import { isDarkTheme as themeIsDark } from '@/config/themes'
 
 import CompanyHome from '@/components/company/CompanyHome.vue'
 import CompanyWork from '@/components/company/CompanyWork.vue'
@@ -83,11 +84,7 @@ const teamFocusId = ref('')
 // The company shell is not a separate visual universe: it consumes the same
 // daisyUI theme as the project workspace. The quick toggle writes the app-wide
 // theme instead of a local one, so switching views never changes the palette.
-const DARK_THEMES = new Set([
-  'dark', 'codx-junior-dark', 'synthwave', 'halloween', 'forest', 'black',
-  'luxury', 'dracula', 'night', 'coffee', 'dim', 'sunset', 'abyss'
-])
-const isDarkTheme = computed(() => DARK_THEMES.has($storex.ui.theme))
+const isDarkTheme = computed(() => themeIsDark($storex.ui.theme))
 const { t, locale, languages, setLanguage } = useCompanyI18n()
 const sidebarCollapsed = ref(false)
 try { sidebarCollapsed.value = localStorage.getItem(SIDEBAR_KEY) === '1' } catch { /* noop */ }

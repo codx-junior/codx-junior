@@ -41,6 +41,8 @@ export const SESSION_LABELS = Object.freeze({
   // ── Toast / notification strings (they name the concept too) ────────────
   noticeStopped: 'Co-desktop stopped',
   noticeRestarted: 'Co-desktop restarted',
+  noticeRedeployed: 'Co-desktop redeployed',
+  noticeRedeploying: 'Redeploying co-desktop {name}…',
   noticeDeleted: 'Co-desktop deleted',
 
   // ── List states ─────────────────────────────────────────────────────────
@@ -67,6 +69,8 @@ export const SESSION_LABELS = Object.freeze({
   deleteTitle: 'Delete co-desktop',
   deleteConfirm: "Delete co-desktop '{name}'?",
   deleteHint: 'The session, its profile and its desktop state will be removed. This cannot be undone.',
+  redeploy: 'Redeploy container',
+  redeployHint: 'Rebuild the container from the project of this co-desktop. Use it after moving the project to another machine: the browser profile, the VM disk and these settings are preserved.',
 
   // ── Views ───────────────────────────────────────────────────────────────
   singleHint: 'Single view: one co-desktop',

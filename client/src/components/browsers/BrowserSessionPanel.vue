@@ -400,6 +400,25 @@ export default {
         console.error('Failed to restart session:', error)
       }
     },
+    /**
+     * Rebuild the container of this co-desktop on the current machine.
+     *
+     * Distinct from "Save & restart": a restart recovers the container that
+     * already exists, while a redeploy recreates it and re-resolves the project
+     * mounts — what a project migrated to another machine needs.
+     */
+    async handleRedeploySession() {
+      const sessionId = this.selectedSession?.id
+      if (!sessionId || this.saving) return
+      this.saving = true
+      try {
+        await this.$storex.browsers.redeploySession(sessionId)
+      } catch (error) {
+        console.error('Failed to redeploy session:', error)
+      } finally {
+        this.saving = false
+      }
+    },
     // ── Chat switching ─────────────────────────────────────────────────────
 
     /** Metadata of a chat: fetched index first, then the store cache. */
@@ -1304,6 +1323,20 @@ export default {
         </p>
       </div>
       <div class="border-t border-base-content/10 p-4 flex flex-col gap-2">
+        <button
+          v-if="!isRemoteSession"
+          class="btn btn-warning w-full"
+          :title="sessionLabels.redeployHint"
+          :disabled="saving"
+          @click="handleRedeploySession"
+        >
+          <span v-if="saving" class="loading loading-spinner loading-sm"></span>
+          <i v-else class="fa-solid fa-cubes"></i>
+          {{ sessionLabels.redeploy }}
+        </button>
+        <p class="text-[11px] opacity-60">
+          {{ sessionLabels.redeployHint }}
+        </p>
         <button
           v-if="!isRemoteSession"
           @click="handleSaveSession(true)"

@@ -72,7 +72,12 @@ ANCHOR = {"from": "2026-02-09T00:00:00Z", "to": "2026-02-16T00:00:00Z"}
 def load_fixture() -> dict:
     """Load the canonical v2 fixture, skipping when the checkout lacks it."""
     if not os.path.isfile(FIXTURE_PATH):
-        pytest.skip(f"design fixture not available in this checkout: {FIXTURE_PATH}")
+        # Called while the module is being collected (the parametrize lists read
+        # the fixture), so the skip must be allowed outside of a test.
+        pytest.skip(
+            f"design fixture not available in this checkout: {FIXTURE_PATH}",
+            allow_module_level=True,
+        )
     with open(FIXTURE_PATH, "r", encoding="utf-8") as handle:
         return json.load(handle)
 

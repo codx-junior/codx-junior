@@ -56,7 +56,7 @@ import { full as emoji } from 'markdown-it-emoji'
 import Modal from './Modal.vue'
 import { highlightCode } from '@/utils/highlight'
 import parser from '@/utils/markdownParser'
-import { markdownFileLinks } from '@/utils/markdownFileLinks'
+import { filePathFromHref, markdownFileLinks } from '@/utils/markdownFileLinks'
 
 function createMd(documentId) {
   // `highlight` replaces markdown-it-highlightjs, which statically imports the
@@ -307,6 +307,19 @@ export default {
         event.preventDefault()
         event.stopPropagation()
         this.openFileReference(fileLink.getAttribute('data-file'))
+        return
+      }
+
+      // A markdown LINK to a file of the project (`[install](./install.sh)`,
+      // `[App](src/App.vue)`) is not an external URL: it opens in the FileViewer
+      // exactly like a bare reference, instead of resolving against the app
+      // route in the browser.
+      const anchor = event.target.closest?.('a[href]')
+      const linkPath = anchor ? filePathFromHref(anchor.getAttribute('href')) : ''
+      if (linkPath) {
+        event.preventDefault()
+        event.stopPropagation()
+        this.openFileReference(linkPath)
         return
       }
 

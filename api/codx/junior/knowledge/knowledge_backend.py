@@ -164,6 +164,10 @@ class NullKnowledgeDB:
         """Always empty."""
         return {}
 
+    def get_all_sources_metadata(self) -> Dict[str, Dict[str, Any]]:
+        """Always empty."""
+        return {}
+
     def get_all_categoties(self) -> List[str]:
         """Always empty."""
         return []

@@ -6,8 +6,10 @@ import ChatIcon from '../chat/ChatIcon.vue'
 </script>
 
 <template>
-  <div class="rounded-2xl backdrop-blur border border-base-content/60 hover:border-base-content/90 shadow hover:shadow-lg transition-all duration-200 group">
-
+  <div
+    class="rounded-2xl backdrop-blur border border-base-content/60 hover:border-base-content/90 shadow hover:shadow-lg transition-all duration-200 group"
+    data-ui="task-card"
+  >
     <!-- Cover image with gradient overlay -->
     <div v-if="image" class="relative h-28 rounded-t-2xl overflow-hidden">
       <div :style="`background-image: url(${image.src})`" class="bg-cover bg-center absolute inset-0"></div>

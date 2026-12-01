@@ -63,6 +63,23 @@ export default {
     isRunning() {
       return this.session?.status === 'running'
     },
+    // The machine is coming up: the tile explains the phase instead of showing
+    // a status dot and nothing else while docker pulls, runs and boots.
+    isStarting() {
+      return ['creating', 'starting'].includes(this.session?.status)
+    },
+    isFailed() {
+      return this.session?.status === 'error'
+    },
+    // Progress line recorded by the server for the current phase.
+    statusMessage() {
+      return this.session?.status_message || ''
+    },
+    // Why the last start failed, exactly as recorded by the server (docker
+    // detail included), so the card explains the failure without the settings.
+    errorMessage() {
+      return this.session?.error || ''
+    },
     kindIcon() {
       return {
         linux: 'fa-brands fa-linux',
@@ -258,6 +275,23 @@ export default {
           </template>
         </div>
       </template>
+
+      <!-- Lifecycle overlay: what the machine is doing, or why it failed -->
+      <div
+        v-if="isStarting || isFailed"
+        class="absolute inset-x-0 bottom-0 z-20 flex items-start gap-1.5 px-2 py-1.5 text-[10px] leading-tight"
+        :class="isFailed ? 'bg-error/85 text-error-content' : 'bg-black/70 text-white/90'"
+        :title="isFailed ? errorMessage : statusMessage"
+        data-testid="coworking-tile-status"
+      >
+        <i
+          :class="isFailed ? 'fa-solid fa-triangle-exclamation' : 'fa-solid fa-circle-notch fa-spin'"
+          class="mt-0.5 flex-shrink-0"
+        ></i>
+        <span class="min-w-0 flex-1 break-words">
+          {{ isFailed ? (errorMessage || 'Start failed') : (statusMessage || 'Starting…') }}
+        </span>
+      </div>
 
       <!-- Promote this tile: the overlay keeps previews cheap but clickable -->
       <button

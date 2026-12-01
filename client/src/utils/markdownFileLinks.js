@@ -265,3 +265,54 @@ export function markdownFileLinks(md) {
   })
   return md
 }
+
+// A whole value that IS a file of the project: an optional `./`, `../` or `/`
+// prefix, folder segments and a known extension (plus the `:line[:column]`
+// suffix). Anchored, unlike FILE_REFERENCE_SOURCE: this matches an href, so
+// there is no surrounding prose to look behind.
+const FILE_HREF_SOURCE = String.raw`^(?:\.{1,2}\/|\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.(?:${BARE_EXTENSIONS.join('|')})(?::\d+(?::\d+)?)?$`
+const FILE_HREF_REGEX = new RegExp(FILE_HREF_SOURCE, 'i')
+
+/**
+ * Is this value a file of the project?
+ *
+ * @param {string} value - Raw value (href, path).
+ * @returns {boolean} True when it names a file.
+ */
+export function looksLikeFileReference(value) {
+  return FILE_HREF_REGEX.test(String(value || '').trim())
+}
+
+/**
+ * Project path of a markdown LINK that points at a file of the project.
+ *
+ * A model writes file references as links too (`[install](./install.sh)`,
+ * `[App](src/App.vue)`, `[fix](src/app.py:12)`). Clicking one must open the
+ * FileViewer exactly like a bare reference (`src/App.vue`), instead of handing
+ * the relative path to the browser (which resolves it against the app route and
+ * lands on a 404).
+ *
+ * Anything that is not a project file — `http(s)://`, `mailto:`, `#anchor`, an
+ * app route such as `/tasks/42` — returns '' and keeps its normal behaviour.
+ *
+ * @param {string} href - The link target as written in the markdown.
+ * @returns {string} Project relative path, or '' when it is not a file.
+ */
+export function filePathFromHref(href) {
+  const raw = String(href || '').trim()
+  if (!raw) return ''
+  // `file://` URLs are local files: keep the path (resolved below).
+  if (/^file:\/\//i.test(raw)) {
+    let path = raw.replace(/^file:\/\//i, '')
+    try {
+      path = decodeURI(path)
+    } catch (error) {
+      // A malformed escape sequence keeps the raw path.
+    }
+    return looksLikeFileReference(path) ? normalizeReference(path) : ''
+  }
+  // Any other scheme, protocol-relative URL, anchor or query is not a file.
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(raw)) return ''
+  if (!looksLikeFileReference(raw)) return ''
+  return normalizeReference(raw)
+}

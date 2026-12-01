@@ -143,6 +143,233 @@ class TaskMetrics(BaseModel):
     completion: int = 0
 
 
+class TaskPlanAlarm(BaseModel):
+    """One early alarm of the Planning view (a deadline that may be missed)."""
+
+    id: str = Field(default="", description="Stable identity: '<kind>::<task id>'")
+    kind: str = Field(
+        default="at_risk",
+        description="overdue | due_today | due_soon | at_risk | unassigned | stale",
+    )
+    severity: str = Field(default="medium", description="critical | high | medium | low")
+    title: str = Field(default="", description="Headline: the task name")
+    message: str = Field(default="", description="What is going wrong, in one sentence")
+    task_id: str = Field(default="")
+    task_name: str = Field(default="")
+    project_id: str = Field(default="")
+    project_name: str = Field(default="")
+    board: str = Field(default="")
+    column: str = Field(default="")
+    priority: str = Field(default="low")
+    status: str = Field(default="todo")
+    due_date: Optional[str] = None
+    days_left: Optional[int] = Field(
+        default=None, description="Days until the deadline; negative when overdue"
+    )
+    responsible: str = Field(default="", description="Board responsible")
+
+
+class TaskPlanBucket(BaseModel):
+    """One period of the Planning roadmap."""
+
+    key: str = Field(default="", description="overdue | today | this_week | next_week | later | no_due_date")
+    label: str = Field(default="")
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+    total: int = 0
+    open: int = 0
+    done: int = 0
+    overdue: int = 0
+    at_risk: int = 0
+    due_soon: int = 0
+    completion: int = Field(default=0, description="Percentage of done tasks")
+
+
+class TaskPlanPrediction(BaseModel):
+    """What the current pace says about the upcoming deadlines."""
+
+    horizon_days: int = 14
+    velocity_window_days: int = 14
+    completed_in_window: int = 0
+    velocity_per_day: float = 0.0
+    open_tasks: int = 0
+    overdue_tasks: int = 0
+    at_risk_tasks: int = 0
+    due_soon_tasks: int = 0
+    due_in_horizon: int = 0
+    projected_days_to_clear: Optional[int] = None
+    projected_clear_date: Optional[str] = None
+    status: str = Field(default="on_track", description="on_track | at_risk | critical")
+    headline: str = Field(default="")
+    detail: str = Field(default="")
+
+
+class TaskPlanColumn(BaseModel):
+    """One column of a board in the Planning flow panel (work in progress)."""
+
+    title: str = Field(default="")
+    open: int = Field(default=0, description="Open tasks sitting in this column")
+    done: int = Field(default=0, description="Closed tasks of this column")
+    overdue: int = Field(default=0)
+    blocked: int = Field(default=0)
+    share: int = Field(default=0, description="Percentage of the board open work")
+
+
+class TaskPlanPerson(BaseModel):
+    """Who carries the work of a board: a human user or an AI profile."""
+
+    name: str = Field(default="")
+    kind: str = Field(default="user", description="user | profile")
+    open: int = 0
+    done: int = Field(default=0, description="Completed inside the velocity window")
+    overdue: int = 0
+    load: int = Field(default=0, description="Percentage of the board open work")
+
+
+class TaskPlanBoard(BaseModel):
+    """One board (or sprint) of the scope with its flow and its people.
+
+    The Planning view is the manager cockpit of a hybrid team (humans + AI
+    profiles), so every board is described twice: as a FLOW (where the work sits
+    per column, what is blocked and how fast it closes) and as a TEAM (who is
+    carrying it, with the AI/human split). ``id`` is ``<project_id>::<title>``,
+    the identity the board canvas opens.
+    """
+
+    id: str = Field(default="")
+    project_id: str = Field(default="")
+    project_name: str = Field(default="")
+    project_color: Optional[str] = None
+    title: str = Field(default="")
+    parent_title: str = Field(default="", description="Parent board, when used as a sprint")
+    is_sprint: bool = Field(default=False, description="A board used as a sprint")
+    flow: str = Field(default="agile", description="Board management flow")
+    team_name: str = Field(default="")
+    lead_name: str = Field(default="")
+    responsible: str = Field(default="", description="Effective board responsible")
+    responsible_kind: str = Field(default="")
+    columns: List[TaskPlanColumn] = Field(default_factory=list)
+    total: int = 0
+    open: int = 0
+    in_flight: int = Field(default=0, description="Open tasks in a doing column")
+    blocked: int = Field(default=0, description="Open tasks on hold/blocked")
+    done: int = 0
+    done_in_window: int = Field(default=0, description="Completed inside the velocity window")
+    overdue: int = 0
+    at_risk: int = 0
+    unassigned: int = 0
+    stale: int = Field(default=0, description="Open tasks without activity for OLD_TASK_DAYS")
+    throughput_per_day: float = 0.0
+    oldest_open_days: int = 0
+    ai_open: int = Field(default=0, description="Open tasks carried by AI profiles")
+    human_open: int = Field(default=0, description="Open tasks carried by humans")
+    ai_share: int = Field(default=0, description="Percentage of the open work done by AI")
+    people: List[TaskPlanPerson] = Field(default_factory=list)
+    health: str = Field(default="on_track", description="on_track | at_risk | critical")
+    headline: str = Field(default="", description="One sentence a manager reads first")
+
+
+class TaskPlan(BaseModel):
+    """Real-time roadmap, prediction and early alarms of the Planning view."""
+
+    generated_at: str = Field(default="")
+    today: str = Field(default="")
+    horizon_days: int = 14
+    velocity_window_days: int = 14
+    scope_project_ids: List[str] = Field(default_factory=list)
+    projects: List[Dict[str, Any]] = Field(default_factory=list)
+    prediction: TaskPlanPrediction = Field(default_factory=TaskPlanPrediction)
+    buckets: List[TaskPlanBucket] = Field(default_factory=list)
+    boards: List[TaskPlanBoard] = Field(
+        default_factory=list,
+        description="Boards and sprints of the scope with their flow and their people",
+    )
+    alarms: List[TaskPlanAlarm] = Field(default_factory=list)
+    alarm_counts: Dict[str, int] = Field(default_factory=dict)
+    total: int = Field(default=0, description="Tasks in the planning scope")
+
+
+class TaskOverviewPoint(BaseModel):
+    """One day of the Work overview series (created vs completed)."""
+
+    day: str = Field(default="", description="ISO date")
+    label: str = Field(default="", description="Short label of the day ('Mon 12')")
+    created: int = Field(default=0, description="Tasks created that day")
+    completed: int = Field(default=0, description="Tasks completed that day")
+    activity: int = Field(default=0, description="Tasks touched that day")
+
+
+class TaskOverviewStatus(BaseModel):
+    """How the work of the period is distributed across the board statuses."""
+
+    status: str = Field(default="todo")
+    label: str = Field(default="", description="Display label ('In progress')")
+    total: int = Field(default=0)
+    share: int = Field(default=0, description="Percentage of the period tasks")
+    closed: bool = Field(default=False, description="The status closes the task")
+
+
+class TaskOverviewBoard(BaseModel):
+    """One board that moved work inside the period."""
+
+    id: str = Field(default="", description="'<project_id>::<title>'")
+    title: str = Field(default="")
+    project_id: str = Field(default="")
+    project_name: str = Field(default="")
+    is_sprint: bool = Field(default=False)
+    created: int = Field(default=0, description="Tasks created inside the period")
+    completed: int = Field(default=0, description="Tasks completed inside the period")
+    open: int = Field(default=0, description="Open work of the board right now")
+    overdue: int = Field(default=0)
+    throughput_per_day: float = Field(default=0.0)
+
+
+class TaskOverviewTotals(BaseModel):
+    """Headline numbers of the period plus the current risk of the scope."""
+
+    completed: int = Field(default=0, description="Completed inside the period")
+    created: int = Field(default=0, description="Created inside the period")
+    updated: int = Field(default=0, description="Touched inside the period")
+    completed_previous: int = Field(
+        default=0, description="Completed inside the previous period"
+    )
+    created_previous: int = Field(
+        default=0, description="Created inside the previous period"
+    )
+    completed_late: int = Field(
+        default=0, description="Completed after their own deadline"
+    )
+    ai_completed: int = Field(default=0, description="Completed by an AI profile")
+    human_completed: int = Field(default=0, description="Completed by a human")
+    open: int = Field(default=0, description="Open work of the scope right now")
+    overdue: int = Field(default=0)
+    blocked: int = Field(default=0)
+    due_soon: int = Field(default=0)
+    unassigned: int = Field(default=0)
+    throughput_per_day: float = Field(default=0.0)
+
+
+class TaskOverview(BaseModel):
+    """Recap of the work done in the last X days (Work overview screen)."""
+
+    generated_at: str = Field(default="")
+    today: str = Field(default="")
+    days: int = Field(default=3, description="Length of the period in days")
+    since: str = Field(default="", description="First day of the period (ISO)")
+    until: str = Field(default="", description="Last day of the period (ISO)")
+    scope_project_ids: List[str] = Field(default_factory=list)
+    projects: List[Dict[str, Any]] = Field(default_factory=list)
+    headline: str = Field(default="", description="One sentence a manager reads first")
+    totals: TaskOverviewTotals = Field(default_factory=TaskOverviewTotals)
+    series: List[TaskOverviewPoint] = Field(default_factory=list)
+    statuses: List[TaskOverviewStatus] = Field(default_factory=list)
+    boards: List[TaskOverviewBoard] = Field(default_factory=list)
+    tasks: List[GlobalTask] = Field(
+        default_factory=list, description="Recap rows of the period, newest first"
+    )
+    recap_total: int = Field(default=0, description="Tasks touched inside the period")
+
+
 class GlobalTaskPage(BaseModel):
     """One page of the task table plus the data its filters need."""
 

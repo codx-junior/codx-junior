@@ -36,7 +36,9 @@ export default {
   data() {
     return {
       failedPanels: [],
-      panelErrorTimeout: null
+      panelErrorTimeout: null,
+      // Number of automatic re-adds already attempted per panel id
+      panelRetries: {}
     }
   },
   computed: {
@@ -79,6 +81,19 @@ export default {
       const panelId = event?.panelId || event?.id
       const panelTitle = this.getPanelTitle(panelId)
       console.error(`Panel error (${panelId}):`, event)
+      // A panel whose component failed to render used to be dropped silently, so
+      // one transient failure (a lazily loaded chunk requested just after a
+      // redeploy, a half restored layout) killed the tab for the whole session:
+      // the panel vanished from the desktop and never came back. Re-add it once
+      // from the store, which still holds the app definition, before giving up.
+      const openApp = panelId ? this.$ui.openApps?.[panelId] : null
+      const attempts = panelId ? (this.panelRetries[panelId] || 0) : 0
+      if (panelId && openApp && attempts < 1) {
+        this.panelRetries[panelId] = attempts + 1
+        this.$storex.views.removePanelFromDesktop(panelId)
+        this.$nextTick(() => this.syncPanelsWithApps())
+        return
+      }
       this.handlePanelError(panelTitle || panelId)
       this.$storex.views.removePanelFromDesktop(panelId)
     },

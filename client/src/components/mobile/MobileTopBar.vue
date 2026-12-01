@@ -73,6 +73,23 @@ function goBack() {
 
         <button
           type="button"
+          class="mobile-icon-btn"
+          :class="$voice.session?.status === 'active' ? 'text-success' : ''"
+          aria-label="Ask codx-junior by voice"
+          @click="$voice.session?.status === 'active' ? $voice.restore() : $voice.openAssistant()"
+        >
+          <img
+            v-if="$voice.session?.status !== 'active'"
+            src="/assistant-icon.png"
+            alt=""
+            class="h-6 w-6 rounded-md"
+            draggable="false"
+          />
+          <i v-else class="fa-solid fa-phone"></i>
+        </button>
+
+        <button
+          type="button"
           class="flex h-10 min-w-10 items-center gap-1.5 rounded-full pl-1 pr-2 active:bg-base-content/10"
           :aria-label="`${username} — open menu`"
           @click="emit('menu')"

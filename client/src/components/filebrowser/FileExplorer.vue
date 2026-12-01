@@ -8,7 +8,9 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 </script>
 
 <template>
-  <div class="w-full h-full flex flex-col gap-2 p-2 overflow-hidden bg-base-300">
+  <!-- `data-ui="file-explorer"` is the anchor frontend automation targets to
+       reach this panel without knowing the route or the panel title. -->
+  <div class="w-full h-full flex flex-col gap-2 p-2 overflow-hidden bg-base-300" data-ui="file-explorer">
     <!-- Toolbar: breadcrumb + actions -->
     <div class="flex items-center gap-2 min-w-0">
       <div class="breadcrumbs text-sm py-0 flex-1 min-w-0 overflow-x-auto">
@@ -184,6 +186,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
           @dragleave.prevent="onDragLeaveEntry"
           @drop.stop.prevent="onDropEntry($event, entry)"
           draggable="true"
+          data-ui="file-entry"
           :data-entry-path="entryPath(entry)"
           :data-folder-path="entry.is_dir ? entryPath(entry) : null"
         >
@@ -193,27 +196,28 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
               class="w-4 text-sm flex-shrink-0"
               :class="getFileIcon(entry)"
             ></i>
-            <span class="text-sm font-mono flex-1 truncate" :title="entry.name">
+            <!-- Cubes icon: the folder already is a codx-junior project.
+                 `data-ui` is the stable anchor frontend automation targets
+                 (ui_action action="highlight" target="project-folder-icon"). -->
+            <i
+              v-if="projectIconFor(entry)"
+              data-ui="project-folder-icon"
+              class="text-xs flex-shrink-0 text-primary"
+              :class="projectIconFor(entry)"
+              aria-hidden="true"
+            ></i>
+
+            <!-- Name: main colour when the folder is a codx-junior project, the
+                 colour of its git status when the file changed (no badges, see
+                 utils/fileEntryName) -->
+            <span
+              class="text-sm font-mono flex-1 truncate"
+              :class="nameClassFor(entry)"
+              :title="nameTitleFor(entry)"
+            >
               {{ entry.name }}
             </span>
 
-            <!-- Folder that already is a codx-junior project -->
-            <span
-              v-if="entry.is_codx_project"
-              class="badge badge-xs badge-primary badge-outline gap-1 flex-shrink-0"
-              title="This folder is a codx-junior project"
-            >
-              <i class="fa-solid fa-cube"></i> project
-            </span>
-
-            <!-- Working tree status (see loadGitStatus) -->
-            <span
-              v-if="gitStatusFor(entry)"
-              class="text-[11px] font-bold font-mono flex-shrink-0"
-              :class="gitStatusFor(entry).color"
-              :title="gitStatusFor(entry).label"
-            >{{ gitStatusFor(entry).badge }}</span>
-            
             <span class="text-xs opacity-70 flex-shrink-0" v-if="!entry.is_dir && !isContentSearching">
               {{ formatSize(entry.size) }}
             </span>
@@ -276,29 +280,25 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
             @dragleave.prevent="onDragLeaveEntry"
             @drop.stop.prevent="onDropEntry($event, entry)"
             draggable="true"
+            data-ui="file-entry"
             :data-entry-path="entryPath(entry)"
             :data-folder-path="entry.is_dir ? entryPath(entry) : null"
-            :title="entry.name"
+            :title="nameTitleFor(entry)"
           >
             <i class="text-4xl" :class="getFileIcon(entry)"></i>
-            <span class="text-xs font-mono w-full text-center truncate">{{ entry.name }}</span>
-
-            <!-- Folder that already is a codx-junior project -->
-            <span
-              v-if="entry.is_codx_project"
-              class="badge badge-xs badge-primary badge-outline gap-1"
-              title="This folder is a codx-junior project"
-            >
-              <i class="fa-solid fa-cube"></i> project
+            <!-- Cubes icon + name: main colour when the folder is a codx-junior
+                 project, the colour of its git status when the file changed
+                 (no badges, see utils/fileEntryName) -->
+            <span class="text-xs font-mono w-full flex items-center justify-center gap-1">
+              <i
+                v-if="projectIconFor(entry)"
+                data-ui="project-folder-icon"
+                class="flex-shrink-0 text-primary"
+                :class="projectIconFor(entry)"
+                aria-hidden="true"
+              ></i>
+              <span class="truncate min-w-0" :class="nameClassFor(entry)">{{ entry.name }}</span>
             </span>
-
-            <!-- Working tree status (see loadGitStatus) -->
-            <span
-              v-if="gitStatusFor(entry)"
-              class="badge badge-xs font-bold font-mono"
-              :class="gitStatusFor(entry).badgeClass"
-              :title="gitStatusFor(entry).label"
-            >{{ gitStatusFor(entry).badge }}</span>
 
             <span class="text-[10px] opacity-60" v-if="!entry.is_dir && !isContentSearching">
               {{ formatSize(entry.size) }}
@@ -349,9 +349,10 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
             @dragleave.prevent="onDragLeaveEntry"
             @drop.stop.prevent="onDropEntry($event, entry)"
             draggable="true"
+            data-ui="file-entry"
             :data-entry-path="entryPath(entry)"
             :data-folder-path="entry.is_dir ? entryPath(entry) : null"
-            :title="entry.name"
+            :title="nameTitleFor(entry)"
           >
             <!-- Icon fallback: shown while the thumbnail loads or when it cannot be rendered -->
             <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 px-2">
@@ -394,23 +395,20 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
               </span>
             </div>
 
-            <!-- Working tree status (see loadGitStatus) -->
-            <span
-              v-if="gitStatusFor(entry)"
-              class="absolute top-1 right-1 z-10 badge badge-xs font-bold font-mono shadow"
-              :class="gitStatusFor(entry).badgeClass"
-              :title="gitStatusFor(entry).label"
-            >{{ gitStatusFor(entry).badge }}</span>
-
-            <!-- Name + size overlay -->
+            <!-- Name + size overlay: the name keeps the colour of the entry
+                 (project folder / git status) instead of carrying badges -->
             <div class="absolute inset-x-0 bottom-0 px-2 py-1 bg-black/60">
-              <div class="text-[11px] font-mono truncate text-white">
-                {{ entry.name }}
+              <div
+                class="text-[11px] font-mono text-white flex items-center gap-1"
+                :title="nameTitleFor(entry)"
+              >
                 <i
-                  v-if="entry.is_codx_project"
-                  class="fa-solid fa-cube text-primary-content"
-                  title="This folder is a codx-junior project"
+                  v-if="projectIconFor(entry)"
+                  class="flex-shrink-0 text-primary"
+                  :class="projectIconFor(entry)"
+                  aria-hidden="true"
                 ></i>
+                <span class="truncate min-w-0" :class="nameClassFor(entry)">{{ entry.name }}</span>
               </div>
               <div class="text-[10px] text-white/60" v-if="!entry.is_dir">{{ formatSize(entry.size) }}</div>
             </div>
@@ -563,6 +561,7 @@ import MoveDialog from './MoveDialog.vue'
 import FileSlideShow from './FileSlideShow.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { onFileEvent, isDirectoryAffected } from '@/utils/fileEvents'
+import { entryNameClass, entryNameTitle, entryProjectIcon } from '@/utils/fileEntryName'
 
 // Formats the browser can render a thumbnail / preview for.
 // Anything else falls back to its file-type icon.
@@ -1533,6 +1532,21 @@ export default {
     },
     gitStatusFor(entry) {
       return this.gitStatusForPath(this.entryPath(entry))
+    },
+    // Text colour of the entry name: the main colour when the folder already is
+    // a codx-junior project, the colour of its git status when the file changed
+    // (modified → warning). Folders never take a status colour: theirs
+    // aggregates the contents (see buildGitStatusMap).
+    nameClassFor(entry) {
+      return entryNameClass(entry, this.gitStatusFor(entry))
+    },
+    nameTitleFor(entry) {
+      return entryNameTitle(entry, this.gitStatusFor(entry))
+    },
+    // Icon rendered before the name: the cubes icon marks the folders that
+    // already are a codx-junior projects (it replaces the removed pill).
+    projectIconFor(entry) {
+      return entryProjectIcon(entry)
     },
     // Path relative to the repository root, as the git API expects it
     toRepoRelativePath(path) {

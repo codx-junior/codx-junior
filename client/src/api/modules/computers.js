@@ -179,6 +179,34 @@ export const computersModule = (API) => ({
     return API.post('/api/computers/library/custom/import', payload)
   },
 
+  /**
+   * Turn a project folder into a coworking image.
+   *
+   * The backend inspects the folder, writes the Docker recipe when it has none,
+   * builds the image and (with `run`) starts a session. `live` bind mounts the
+   * folder into the container so edits show up without a rebuild, and `web`
+   * proxies the app port through Traefik (the site opens in a browser tab).
+   *
+   * `as_task` does not build here: it creates the codx-junior task that builds
+   * the image and answers at once with `queued: true`, the created `task_id`
+   * and its `task_name`, so the gallery never blocks on a minutes long build.
+   */
+  async createCoworkingImageFromFolder(payload) {
+    return API.post('/api/computers/library/custom/from-folder', payload)
+  },
+
+  /**
+   * Rebuild the Docker image of a definition (`docker build` of its context).
+   *
+   * `as_task` does not build here: it creates the codx-junior task that rebuilds
+   * the definition and answers at once with `queued: true`, the created
+   * `task_id` and its `task_name`, so the card never blocks on the build.
+   */
+  async buildCoworkingImage(imageId, options = {}) {
+    const query = options.as_task ? '?as_task=true' : ''
+    return API.post(`/api/computers/library/custom/${imageId}/build${query}`, {})
+  },
+
   async coworkingImage(imageId) {
     return API.get(`/api/computers/library/custom/${imageId}`)
   },
@@ -249,8 +277,16 @@ export const computersModule = (API) => ({
     return API.delete(`/api/computers/${sessionId}${qs}`)
   },
 
-  async restart(sessionId) {
-    return API.post(`/api/computers/${sessionId}/restart`, {})
+  /**
+   * Start the container of a stopped co-desktop.
+   *
+   * With `background` (default) the order is accepted at once and the card
+   * follows the phases through `status_message`; pass `false` to wait for the
+   * final record in the response.
+   */
+  async restart(sessionId, background = true) {
+    const qs = `?background=${background ? 'true' : 'false'}`
+    return API.post(`/api/computers/${sessionId}/restart${qs}`, {})
   },
 
   /**

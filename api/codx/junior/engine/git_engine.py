@@ -533,12 +533,38 @@ class GitEngine:
             return ""
         return expanded
 
+    def get_git_username(self) -> str:
+        """
+        Return the repository user sent with the project token.
+
+        The value comes from the project setting (`git_username`), which may
+        reference a project secret (`{{secret:REPOSITORY_USER}}`) exactly like
+        the token does. GitHub, GitLab, Bitbucket and Azure DevOps accept any
+        non empty user as long as the token is the password, so an empty setting
+        keeps `DEFAULT_TOKEN_USERNAME`.
+
+        Returns:
+            The repository user, never empty.
+
+        Example:
+            >>> engine.get_git_username()
+            'codx-repo-user'
+        """
+        getter = getattr(self.settings, "get_git_username", None)
+        if callable(getter):
+            return str(getter() or "").strip() or DEFAULT_TOKEN_USERNAME
+
+        # Settings object without the helper (older project files)
+        raw = str(getattr(self.settings, "git_username", "") or "").strip()
+        return raw or DEFAULT_TOKEN_USERNAME
+
     def _token_args(self) -> List[str]:
         """
         Return the `-c` override that authenticates a command with the token.
 
         The PAT is sent as an HTTP Basic credential
-        (`x-access-token:<token>`) for the current command only: nothing is
+        (`<repository user>:<token>`, `git_username` when configured and
+        `x-access-token` otherwise) for the current command only: nothing is
         written to the repository config, to the global git config or to a
         credential store, so the token never persists on disk. The HTTP header
         is only used by the HTTP transport, which makes it a no-op for SSH and
@@ -555,7 +581,7 @@ class GitEngine:
         if not token:
             return []
 
-        credentials = f"{DEFAULT_TOKEN_USERNAME}:{token}".encode("utf-8")
+        credentials = f"{self.get_git_username()}:{token}".encode("utf-8")
         encoded = base64.b64encode(credentials).decode("ascii")
         return ["-c", f"{TOKEN_ARG_PREFIX}Authorization: Basic {encoded}"]
 
@@ -4192,6 +4218,17 @@ class GitEngine:
             return self._git_operation_error("Commit message is required")
 
         repo_path = self._get_repo_root()
+        # Paths carried by this commit, captured **before** committing: the
+        # commit log (engine/commit_log.py) records them, so an attempt stays
+        # identifiable even when git refuses it and no sha exists.
+        staged_paths: List[str] = []
+        if not stage_all:
+            listed = self._run_git(["diff", "--cached", "--name-only"], cwd=repo_path)
+            staged_paths = [
+                line.strip()
+                for line in (listed.get("output") or "").splitlines()
+                if line.strip()
+            ]
         if stage_all:
             result = self._commit_all(
                 cwd=repo_path,
@@ -4213,6 +4250,9 @@ class GitEngine:
             stage_all=stage_all,
             staging_errors=result.get("staging_errors", []),
         )
+        # Files this commit carries (staged by ``--all`` or already in the
+        # index): the commit log records them for the history panel.
+        response["files"] = list(result.get("staged") or staged_paths)
         if no_verify:
             # Recorded so the waiver is never silent: the git view shows it and
             # the review of this commit knows the hooks were skipped.

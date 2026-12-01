@@ -63,6 +63,32 @@ export const voiceModule = (API) => ({
   },
 
   /**
+   * Generate one fluent, spoken turn.
+   *
+   * The answer is streamed through the normal `message-event` socket event and
+   * persisted as a chat message; this request only resolves with the final
+   * message. Call it without awaiting it before the answer starts playing.
+   */
+  reply(sessionId, payload) {
+    return API.post(
+      `/api/voice/sessions/${encodeURIComponent(sessionId)}/reply`,
+      payload
+    )
+  },
+
+  /**
+   * Stop the answer and mark it as interrupted (barge-in).
+   * @param {string} sessionId
+   * @param {{message_id?: string, spoken_chars?: number, spoken_text?: string, reason?: string}} payload
+   */
+  interrupt(sessionId, payload = {}) {
+    return API.post(
+      `/api/voice/sessions/${encodeURIComponent(sessionId)}/interrupt`,
+      payload
+    )
+  },
+
+  /**
    * Upload one recorded utterance to the optional local transcription backend.
    * @param {Blob} blob
    * @param {string} language

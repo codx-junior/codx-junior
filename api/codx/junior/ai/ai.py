@@ -138,6 +138,8 @@ class AI:
         *,
         max_response_length: Optional[int] = None,
         callback: Optional[Callable] = None,
+        callback_flush_seconds: Optional[float] = None,
+        minimal_system: bool = False,
         tools: Optional[List[str]] = None,
         headers: Optional[Dict[str, Any]] = None,
         cancellation_token: Optional[CancellationToken] = None,
@@ -185,6 +187,8 @@ class AI:
                         prompt=prompt,
                         max_response_length=max_response_length,
                         callback=callback,
+                        callback_flush_seconds=callback_flush_seconds,
+                        minimal_system=minimal_system,
                         tools=tools,
                         headers=headers,
                         cancellation_token=cancellation_token,
@@ -204,6 +208,8 @@ class AI:
                     prompt=prompt,
                     max_response_length=max_response_length,
                     callback=callback,
+                    callback_flush_seconds=callback_flush_seconds,
+                    minimal_system=minimal_system,
                     tools=tools,
                     headers=headers,
                     cancellation_token=cancellation_token,
@@ -222,6 +228,8 @@ class AI:
         *,
         max_response_length: Optional[int] = None,
         callback: Optional[Callable] = None,
+        callback_flush_seconds: Optional[float] = None,
+        minimal_system: bool = False,
         tools: Optional[List[str]] = None,
         headers: Optional[Dict[str, Any]] = None,
         cancellation_token: Optional[CancellationToken] = None,
@@ -247,6 +255,8 @@ class AI:
             prompt=prompt,
             max_response_length=max_response_length,
             callback=callback,
+            callback_flush_seconds=callback_flush_seconds,
+            minimal_system=minimal_system,
             tools=tools,
             headers=headers,
             cancellation_token=cancellation_token,
@@ -265,6 +275,8 @@ class AI:
         *,
         max_response_length: Optional[int] = None,
         callback: Optional[Callable] = None,
+        callback_flush_seconds: Optional[float] = None,
+        minimal_system: bool = False,
         tools: Optional[List[str]] = None,
         headers: Optional[Dict[str, Any]] = None,
         cancellation_token: Optional[CancellationToken] = None,
@@ -309,6 +321,8 @@ class AI:
             messages=messages,
             config={
                 "callbacks": [callback] if callback else [],
+                "callback_flush_seconds": callback_flush_seconds,
+                "minimal_system": minimal_system,
                 "headers": headers,
                 "tools": tools,
                 "cancellation_token": cancellation_token,
@@ -316,6 +330,10 @@ class AI:
                 "run_context": run_context,
                 "current_chat": current_chat,
                 "vision_content": vision_content,
+                # A caller-supplied completion budget. Plain voice turns use it
+                # so a conversational answer cannot turn into a monologue; it
+                # is forwarded to the provider in SmolAgent's request kwargs.
+                "max_tokens": max_response_length,
             },
         )
 

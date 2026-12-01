@@ -72,6 +72,7 @@ import FindReplaceBox from './FindReplaceBox.vue'
       <div class="relative px-2 md:px-3 pt-2 md:pt-3">
         <textarea
           ref="editor"
+          data-ui="chat-input"
           rows="3"
           class="w-full bg-transparent resize-none outline-none text-sm md:text-base text-base-content placeholder:text-base-content/30 leading-relaxed"
           :placeholder="isEditing ? 'Edit your message...' : (placeholder || 'Write something, or @ to mention a file...')"

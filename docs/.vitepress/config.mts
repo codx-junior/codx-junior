@@ -57,6 +57,7 @@ export default defineConfig({
             { text: 'AI providers and models', link: '/features/ai-providers' },
             { text: 'Development tools (file explorer)', link: '/features/development-tools' },
             { text: 'API', link: '/features/api' },
+            { text: 'API MCP server', link: '/features/api-mcp-server' },
             { text: 'Personal access tokens', link: '/features/personal-access-tokens' }
           ]
         },
@@ -64,6 +65,7 @@ export default defineConfig({
           text: 'Roadmap (hidden in 0.0.1)',
           items: [
             { text: 'Suggested replies', link: '/features/suggested-replies' },
+            { text: 'codx-junior assistant (voice)', link: '/features/voice-assistant' },
             { text: 'Voice conversation', link: '/features/voice-conversation' },
             { text: 'Autonomous agents', link: '/features/autonomous-agents' },
             { text: 'Autonomous tickets', link: '/features/autonomous-tickets' },

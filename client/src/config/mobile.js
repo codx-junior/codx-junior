@@ -6,9 +6,14 @@
 //   • MOBILE_TABS      — the persistent bottom tab bar.
 //   • MOBILE_APP_GROUPS — the "Everything" launcher inside the More sheet.
 //
-// The tab bar is deliberately small: Home, Chats, Tasks and More. Everything else is one tap away from the More sheet, which
-// is searchable and grouped the way people think about the product (work,
-// people, build, insights, account).
+// The tab bar is deliberately small: Home, Harness, Work overview and More.
+// Everything else is one tap away from the More sheet, which is searchable and
+// grouped the way people think about the product (work, people, build,
+// insights, account).
+//
+// Harness mode IS the chat on a phone: a harness session is a normal task chat
+// and the composer is where a ticket (a task) is created, so the old "Chats"
+// list tab and the quick-chat composer are no longer mobile entry points.
 //
 // Route → tab mapping lives in the router metadata (`meta.mobile.tab`), not
 // here, so a route owns how it highlights the bar (see router/index.ts).
@@ -22,16 +27,19 @@ export const MOBILE_TABS = [
     route: { name: 'home' }
   },
   {
-    key: 'chats',
-    label: 'Chats',
-    icon: 'fa-regular fa-comments',
-    route: { name: 'chats' }
+    // The main chat: sessions = task chats, composer = new task.
+    key: 'harness',
+    label: 'Harness',
+    icon: 'fa-solid fa-bolt',
+    route: { name: 'harness-mode' }
   },
   {
+    // Same key (the routes highlight this tab with `meta.mobile.tab: 'tasks'`)
+    // but the label is Planning: it is the single planning entry point.
     key: 'tasks',
-    label: 'Tasks',
-    icon: 'fa-solid fa-list-check',
-    route: { name: 'tasks' }
+    label: 'Work overview',
+    icon: 'fa-solid fa-chart-column',
+    route: { name: 'work-overview' }
   },
   {
     key: 'more',
@@ -66,27 +74,15 @@ export const MOBILE_APP_GROUPS = [
         tone: 'primary'
       },
       {
-        key: 'chats',
-        action: 'chats',
-        title: 'Chats',
-        description: 'All conversations',
-        icon: 'fa-solid fa-inbox',
-        tone: 'info'
-      },
-      {
-        key: 'new-chat',
+        // One chat surface instead of two: the harness lists the sessions of the
+        // project and its composer creates the task, which is what the removed
+        // "Chats" list and "New chat" quick composer used to do.
+        key: 'harness-mode',
         action: 'new-chat',
-        title: 'New chat',
-        description: 'Brief codx-junior in harness mode',
-        icon: 'fa-solid fa-pen-to-square',
+        title: 'Harness',
+        description: 'The main chat: brief codx-junior and create tasks',
+        icon: 'fa-solid fa-bolt',
         tone: 'primary'
-      },
-      {
-        key: 'task-list',
-        title: 'Tasks',
-        description: 'Latest tasks across every board',
-        icon: 'fa-solid fa-list-check',
-        tone: 'success'
       },
       {
         key: 'tasks',
@@ -96,10 +92,10 @@ export const MOBILE_APP_GROUPS = [
         tone: 'success'
       },
       {
-        key: 'planning',
-        title: 'Planning',
-        description: 'Global plan and follow-up',
-        icon: 'fa-solid fa-diagram-project',
+        key: 'work-overview',
+        title: 'Work overview',
+        description: 'What the team did in the last days',
+        icon: 'fa-solid fa-chart-column',
         tone: 'info'
       },
       {
@@ -170,7 +166,7 @@ export const MOBILE_APP_GROUPS = [
       },
       {
         key: 'git-view',
-        title: 'Git',
+        title: 'Repository',
         description: 'Branches, commits and changes',
         icon: 'fa-solid fa-code-branch',
         tone: 'error'
@@ -315,6 +311,7 @@ export const MOBILE_ROUTE_TITLES = {
   root: 'codx-junior',
   home: 'Home',
   chats: 'Chats',
+  'harness-mode': 'Harness',
   chat: 'Chat',
   'chat-workspace': 'Chat',
   'new-chat': 'New chat',
@@ -337,7 +334,7 @@ export const MOBILE_ROUTE_TITLES = {
   'computer-session': 'Computer',
   'file-explorer': 'Files',
   'file-viewer': 'File',
-  'git-view': 'Git',
+  'git-view': 'Repository',
   wiki: 'Wiki',
   docs: 'Docs',
   knowledge: 'Knowledge',

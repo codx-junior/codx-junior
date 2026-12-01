@@ -29,9 +29,9 @@
         <div class="min-w-0 flex-1">
           <h3 class="text-base font-bold">{{ title }}</h3>
           <p class="text-[11px] opacity-60">
-            {{ allowMultiple
+            {{ hint || (allowMultiple
               ? 'Select the project folders the browser must be able to read and write.'
-              : 'Select the project folder the browser must use.' }}
+              : 'Select the project folder the browser must use.') }}
           </p>
         </div>
         <button
@@ -188,6 +188,8 @@ export default {
     /** Already selected project-relative paths ('' means the project root). */
     modelValue: { type: Array, default: () => [] },
     title: { type: String, default: 'Project folders' },
+    /** Caller-specific help line; falls back to the browser wording. */
+    hint: { type: String, default: '' },
     /** Render inside the caller's dialog instead of opening one (wizards). */
     embedded: { type: Boolean, default: false },
     /** Offer creating a folder under the open folder (or the project root). */

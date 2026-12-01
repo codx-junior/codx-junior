@@ -81,7 +81,12 @@ export const APPS = {
     multiInstance: true,
     desktopKey: p => (p.board ? `tasks-${p.board}` : 'tasks'),
     desktopTabId: p => (p.board ? `tasks-${p.board}` : undefined),
-    desktopParams: p => ({ board: p.board }),
+    desktopParams: p => ({
+      board: p.board,
+      // The requested board view travels with the panel params: a manager
+      // opening a sprint from Planning wants its timeline, not the default one.
+      ...(p.view ? { view: p.view } : {})
+    }),
     // Single (non-desktop) mode keeps the open board in the ROUTE (id + name), so
     // refreshing the page or coming back from another route reopens that board
     // (see router/index.ts: "/:projectName/kanban/:board?/:boardName?").
@@ -90,14 +95,32 @@ export const APPS = {
       params: {
         ...(p.board ? { board: p.board } : {}),
         ...(p.boardName ? { boardName: p.boardName } : {})
-      }
+      },
+      ...(p.view ? { query: { view: p.view } } : {})
     })
   },
 
+  // Planning — the roadmap of the CURRENT project: real-time buckets around the
+  // deadlines, the pace prediction and the early alarms (PlanningView.vue). It
+  // used to be an alias of the board panel with `view: 'planning'`, a view the
+  // board never implemented, so "Planning" actually opened the task table.
   planning: {
-    id: 'planning', title: 'Planning', component: 'tasks', icon: 'fa-solid fa-diagram-project',
-    desktopParams: () => ({ view: 'planning' }),
-    route: () => ({ name: 'kanban', query: { view: 'planning' } })
+    id: 'planning', title: 'Planning', component: 'planning',
+    icon: 'fa-solid fa-diagram-project',
+    route: () => ({ name: 'planning' })
+  },
+
+  // Work overview — the ENTRY POINT of the work area (WorkOverviewView.vue):
+  // the recap of the last X days (filter, default 3) — completed, created, open,
+  // blocked, the status distribution, the boards that moved and the period
+  // rows — plus the hand-over to Planning, which owns the roadmap, the
+  // prediction and the early alarms and is in turn the door to every board and
+  // sprint. Planning stays its own app: the overview looks back, Planning looks
+  // forward.
+  'work-overview': {
+    id: 'work-overview', title: 'Work overview', component: 'work-overview',
+    icon: 'fa-solid fa-chart-column',
+    route: () => ({ name: 'work-overview' })
   },
 
   // Agenda / Calendar manager — ONE global agenda across every project
@@ -134,6 +157,14 @@ export const APPS = {
   ciso: {
     id: 'ciso', title: 'CISO', component: 'ciso', icon: 'fa-solid fa-shield-halved',
     route: () => ({ name: 'ciso' })
+  },
+
+  // QA view: the quality control room of the project (status, KPIs, every
+  // test, runs, policy and the rules of the qa/file profiles). The backend is
+  // the deterministic QA engine (`/api/qa/*`), shared with the agent tools.
+  qa: {
+    id: 'qa', title: 'QA', component: 'qa', icon: 'fa-solid fa-vial-circle-check',
+    route: () => ({ name: 'qa' })
   },
 
   chat: {
@@ -214,6 +245,23 @@ export const APPS = {
     })
   },
 
+  // ONE coworking session rendered as an independent VIEW/TAB: the internal
+  // session view (live co-desktop) only, without the coworking manager wrapper
+  // and without its chat pane. Opened from the chevron of the Coworking menu
+  // entry (components/main-menu/CoworkingMenu.vue). One panel per session —
+  // re-opening the same session focuses its existing panel.
+  'coworking-session': {
+    id: 'coworking-session', title: 'Coworking', component: 'coworking-session', icon: 'fa-regular fa-window-maximize',
+    multiInstance: true,
+    desktopKey: p => (p.sessionId ? `coworking-${p.sessionId}` : undefined),
+    desktopTabId: p => (p.sessionId ? `coworking-${p.sessionId}` : undefined),
+    desktopParams: p => ({ sessionId: p.sessionId }),
+    route: p => ({
+      name: 'coworking-session',
+      params: { sessionId: p.sessionId, sessionName: p.sessionName || p.name }
+    })
+  },
+
   // ── Infrastructure (Docker) ───────────────────────────────────────────────
   // Deployed containers, compose stacks, images, volumes, networks and daemon
   // events for the active host. Desktop mode → dockview panel; single/mobile
@@ -240,7 +288,9 @@ export const APPS = {
 
   // ── Git ───────────────────────────────────────────────────────────────────
   'git-view': {
-    id: 'git-view', title: 'Git', component: 'git-view', icon: 'fa-solid fa-code-branch',
+    // Displayed as "Repository" (panel/tab title); the app key, the route and
+    // GitView.vue keep their Git names.
+    id: 'git-view', title: 'Repository', component: 'git-view', icon: 'fa-solid fa-code-branch',
     // A caller can land on a tab and on an explicit comparison (the harness
     // header opens Review on the task branch vs the active branch). Both modes
     // receive the same param names: desktop via `desktopParams`, route via the

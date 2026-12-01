@@ -264,6 +264,29 @@ class HumanWorkingHours(BaseModel):
     end: str = Field(default="18:00")
 
 
+class FeaturePresetSettings(BaseModel):
+    """
+    Admin-selected feature preset (Global Settings -> Feature presets).
+
+    ``profile`` is empty when the installation follows whatever the installer
+    wrote in ``CODX_JUNIOR_ACTIVE_FEATURES``; ``custom`` keeps the exact ids in
+    ``features``. It is stored in its own section (``feature_preset``), so the
+    switch survives a restart, has version history and is exported with the
+    rest of the settings.
+    """
+
+    profile: str = Field(
+        default="",
+        description="Preset id: 'all', 'core' or 'custom'; empty follows the installer",
+    )
+    features: List[str] = Field(
+        default_factory=list,
+        description="Feature ids kept when profile is 'custom'",
+    )
+    updated_at: str = Field(default="", description="When the preset was last changed (ISO 8601)")
+    updated_by: str = Field(default="", description="Username that changed the preset")
+
+
 class GlobalSettings(BaseModel):
     log_ai: bool = Field(default=True)
     
@@ -361,6 +384,11 @@ class GlobalSettings(BaseModel):
     plugins: List[Plugin] = Field(default=[])
 
     chat_global_instructions: str = Field(default="")
+
+    # Feature preset switched by an admin in Global Settings -> Feature presets.
+    # Resolved by codx.junior.features: it decides which functions, links and
+    # views of the image this installation exposes.
+    feature_preset: FeaturePresetSettings = Field(default_factory=FeaturePresetSettings)
     
     
 class Screen(BaseModel):

@@ -113,6 +113,20 @@ export const harnessModule = (API) => ({
   },
 
   /**
+   * Run the waiting messages of a session NOW, in parallel with the running turn.
+   *
+   * A message written while the session is working is queued: the runner of the
+   * session processes it after the current turn, one after another. This starts
+   * an immediate turn on top of the running one without touching that queue.
+   */
+  runNow(sessionId, payload = {}) {
+    return API.post(
+      `/api/harness/sessions/${encodeURIComponent(sessionId)}/run-now`,
+      { message_id: payload.message_id || undefined }
+    )
+  },
+
+  /**
    * Merge the session worktree into its base branch and remove the worktree.
    *
    * Only the worktree is merged and removed (`worktree` workspace sessions):

@@ -226,6 +226,17 @@ export default function Navigate({ $router, $storex }) {
       return $router.currentRoute.value
     },
 
+    // Push a raw location. Used by the frontend-automation tool (`ui_action`
+    // with a `path` target): it is applied from outside this module, so it
+    // needs a way to move the router. An unregistered route resolves to an
+    // error notification instead of a silent no-op.
+    openPath(location) {
+      return Promise.resolve($router.push(location)).catch(error => {
+        console.warn('[Navigation] openPath failed', location, error)
+        $storex.ui.addNotification({ text: `Cannot open ${location}`, type: 'error' })
+      })
+    },
+
     getChatId() {
       return $router.currentRoute.value.params.chatId || null
     },

@@ -296,8 +296,10 @@ class McpHTTPClient:
                 break
         return tools
 
-    def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
-        """Call one MCP tool and render its content as text for the model."""
+    def call_tool_result(
+        self, name: str, arguments: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Call one MCP tool and return the raw ``tools/call`` result."""
         request_id = next(self._ids)
         message = self._post(
             {
@@ -308,8 +310,11 @@ class McpHTTPClient:
             }
         )
         result = self._result(message)
-        if result.get("isError"):
-            return f"MCP tool '{name}' reported an error"
+        return result if isinstance(result, dict) else {}
+
+    def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
+        """Call one MCP tool and render its content as text for the model."""
+        result = self.call_tool_result(name, arguments)
         chunks: List[str] = []
         content = result.get("content")
         if isinstance(content, list):
@@ -333,7 +338,13 @@ class McpHTTPClient:
             )
         if not chunks:
             chunks.append(json.dumps(result, ensure_ascii=False))
-        return "\n".join(chunks)
+        text = "\n".join(chunks)
+        if result.get("isError"):
+            # Keep the server's explanation: "reported an error" alone forces
+            # the agent to guess why (missing permission, invalid destination,
+            # ...), which is exactly what the typed tool result was for.
+            return f"MCP tool '{name}' reported an error: {text}"
+        return text
 
     def probe(self) -> Dict[str, Any]:
         """Initialize and return the server's capabilities and tools."""

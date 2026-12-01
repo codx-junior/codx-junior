@@ -5,6 +5,7 @@ Handles all knowledge base operations including search, indexing, and document m
 Made with ❤️ by codx-junior
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -155,8 +156,18 @@ class KnowledgeEngine:
             Dict with ok status.
         """
         knowledge = Knowledge(settings=self.settings)
-        for path in sources:
-            knowledge.reload_path(path=path)
+
+        async def _reload_all() -> None:
+            for path in sources:
+                await knowledge.reload_path(path=path)
+
+        try:
+            asyncio.run(_reload_all())
+        except RuntimeError as ex:
+            # This endpoint is synchronous and runs in a worker thread. If a
+            # caller invokes it from inside a running loop it must await
+            # ``reload_path`` itself; never drop the coroutine silently.
+            logger.warning("Cannot reload knowledge from a running event loop: %s", ex)
         return {"ok": 1}
 
     def delete_knowledge(self) -> dict:
@@ -453,7 +464,7 @@ class KnowledgeEngine:
             )
             file_path = transcript_info["transcript_file_path"]
 
-        knowledge.reload_path(path=file_path)
+        await knowledge.reload_path(path=file_path)
         self.event_manager.send_knowled_event(type="loaded", file_path=file_path)
 
         if self.settings.project_wiki:

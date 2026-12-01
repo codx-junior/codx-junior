@@ -131,7 +131,9 @@ test('the Git view writes the accepted token to the project settings', () => {
 test('the settings page edits the project token, not the global copy', () => {
   const bindings = settingsSource.match(/v-model="settings\.git_access_token"/g) || []
 
-  assert.equal(bindings.length, 2, 'both the mobile and desktop layouts expose it')
+  // The settings view renders a single layout (the collapsible bar replaced the
+  // duplicated drawer + desktop copies), so the field exists exactly once.
+  assert.equal(bindings.length, 1, 'the token field is rendered once, by the only layout')
   assert.doesNotMatch(
     settingsSource,
     /v-model="globalGit\.git_access_token"/,
@@ -148,7 +150,7 @@ test('the settings page edits the project token, not the global copy', () => {
  * match its own pattern definitions.
  */
 test('the suite never turns source text into executable code', async () => {
-  const ownSource = await readFile(import.meta.url, 'utf8')
+  const ownSource = await readFile(new URL(import.meta.url), 'utf8')
   const forbidden = [
     [new RegExp('\\bnew\\s+' + 'Function\\s*\\('), 'a function is never constructed from a string'],
     [new RegExp('(^|[^.\\w])' + 'eval\\s*\\('), 'source text is never evaluated']

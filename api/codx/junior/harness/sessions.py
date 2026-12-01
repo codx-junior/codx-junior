@@ -33,6 +33,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import prompts
+from .session_events import (
+    SESSION_ACTION_CHANGED,
+    SESSION_ACTION_CREATED,
+    SESSION_ACTION_REMOVED,
+    SESSION_ACTION_UPDATED,
+    emit_session_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +373,48 @@ class HarnessSessionService:
         """The project id recorded on created sessions."""
         return getattr(self.settings, "project_id", None) or None
 
+    # -- change notifications ---------------------------------------------
+
+    def _emit_session(
+        self,
+        action: str,
+        session: Optional[Dict[str, Any]] = None,
+        session_id: Optional[str] = None,
+        session_ids: Optional[Iterable[str]] = None,
+    ) -> bool:
+        """
+        Announce that the session list changed (best effort, never raises).
+
+        The harness sidebar is fed by socket events instead of polling
+        ``GET /harness/sessions``: this is the single place a write says so.
+        When only the id is known the summary is rebuilt from the chat, so the
+        client can patch its row without asking the API.
+
+        Args:
+            action: ``created`` / ``updated`` / ``removed`` / ``changed``.
+            session: Summary of the affected session, when already built.
+            session_id: Id of the affected session (summary loaded from it).
+            session_ids: Ids that left the list (archive).
+
+        Returns:
+            ``True`` when the event was queued.
+        """
+        if session is None and session_id:
+            try:
+                session = self.summary(self._find(session_id))
+            except Exception as ex:  # the row is gone or unreadable: coarse event
+                logger.debug(
+                    "Harness session: no summary for '%s' (%s)", session_id, ex
+                )
+                session = None
+                action = SESSION_ACTION_CHANGED
+        return emit_session_event(
+            action=action,
+            session=session,
+            session_ids=session_ids,
+            settings=self.settings,
+        )
+
     # -- board ------------------------------------------------------------
 
     def ensure_board(self) -> None:
@@ -554,6 +603,9 @@ class HarnessSessionService:
                 archived.append(session_id)
             except Exception as ex:  # pragma: no cover - reported to the caller
                 failed.append({"session_id": session_id, "error": str(ex)})
+        if archived:
+            # Announced once for the whole batch: the clients drop every row.
+            self._emit_session(SESSION_ACTION_REMOVED, session_ids=archived)
         return {"archived": archived, "count": len(archived), "failed": failed}
 
     def summary(self, chat: Any) -> Dict[str, Any]:
@@ -800,7 +852,10 @@ class HarnessSessionService:
             updated_at=now,
         )
         saved = manager.save_chat(chat=chat)
-        return self.summary(saved or chat)
+        summary = self.summary(saved or chat)
+        # The sidebar of every open tab adds the row without asking the API.
+        self._emit_session(SESSION_ACTION_CREATED, session=summary)
+        return summary
 
     # -- list -------------------------------------------------------------
 
@@ -1269,6 +1324,17 @@ class HarnessSessionService:
             engine_session: The request ``CODXJuniorSession`` (event manager and
                 user are reused; settings are cloned for the worktree).
         """
+        # Both edges of a turn are announced: the row goes "running" when the
+        # turn starts and lands on its final phase (done/failed) when it ends,
+        # which is what replaced the 4s list poll of the harness view.
+        self._emit_session(SESSION_ACTION_UPDATED, session_id=session_id)
+        try:
+            await self._execute_turn(session_id, engine_session)
+        finally:
+            self._emit_session(SESSION_ACTION_UPDATED, session_id=session_id)
+
+    async def _execute_turn(self, session_id: str, engine_session: Any) -> None:
+        """Run the turn where the session workspace says (see :meth:`run_turn`)."""
         chat = self._find(session_id)
         self._restore_transcript(chat)
         if self._session_workspace(chat) == WORKSPACE_CURRENT:
@@ -1397,7 +1463,11 @@ class HarnessSessionService:
         if model:
             chat.llm_model = model
         self._manager().save_chat(chat=chat, chat_only=True)
-        return self.get(session_id)
+        detail = self.get(session_id)
+        # The queue/turn restarts on the server, so the row flips to "running"
+        # (or keeps its phase) without the client polling for it.
+        self._emit_session(SESSION_ACTION_UPDATED, session=detail.get("session"))
+        return detail
 
 
 def _profiles(items: Optional[Iterable[Any]]) -> List[str]:

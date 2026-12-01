@@ -9,14 +9,16 @@ Routes (all prefixed with ``/api/voice``)::
     POST   /sessions/{id}/switch    move the call to another chat
     POST   /sessions/{id}/end       end the call
     POST   /sessions/{id}/turns     record the messages of a completed turn
+    POST   /sessions/{id}/reply     fluent conversation: one short, interruptible answer
+    POST   /sessions/{id}/interrupt mark a partial answer the user talked over
     POST   /transcribe              audio clip -> text (faster-whisper, optional)
     POST   /speech                  text -> audio (TTS provider, optional)
 
 The conversation itself is not an API concern: the client posts the spoken
-message with the normal ``POST /api/chats/message`` endpoint, triggers the turn
-with the existing socket event and stores the answer as a normal chat message.
-This router only owns call lifecycle, switching and the optional speech
-backends.
+message with the normal ``POST /api/chats/message`` endpoint and the fluent
+answer is stored/streamed as a normal chat message (``message-event``).
+``/reply`` only generates the fast, profile-aware voice turn; it never creates a
+separate transcript. The optional speech backends are separate routes.
 
 The router is auto-discovered by ``codx.junior.api.discover_routers``.
 """
@@ -30,8 +32,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from starlette.concurrency import run_in_threadpool
 
 from codx.junior.api import get_current_session
+from codx.junior.voice.conversation import (
+    ConversationService,
+    conversation_capabilities,
+)
 from codx.junior.voice.model import (
     SpeechRequest,
+    VoiceConversationRequest,
+    VoiceInterruptRequest,
     VoiceLanguageRequest,
     VoiceSessionCreateRequest,
     VoiceSessionEndRequest,
@@ -73,6 +81,11 @@ def get_voice_service(request: Request) -> VoiceConversationService:
     return VoiceConversationService(get_current_session(request))
 
 
+def get_conversation_service(request: Request) -> ConversationService:
+    """Build the fluent conversation service for the request's session."""
+    return ConversationService(get_current_session(request))
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -92,6 +105,8 @@ def _service_error(ex: Exception) -> HTTPException:
             },
         )
     message = str(ex) or ex.__class__.__name__
+    if "already running" in message.lower():
+        return HTTPException(status_code=409, detail=message)
     status_code = 404 if "not found" in message.lower() else 400
     return HTTPException(status_code=status_code, detail=message)
 
@@ -110,9 +125,12 @@ def voice_capabilities(
 
     The client uses this to decide between its browser engines and the server
     backends; browser support is detected in the browser and is not reported
-    here.
+    here. ``conversation`` describes the fluent voice turn (streaming and
+    interruption are always available; the language list is informational).
     """
-    return capabilities(speech_to_text=stt, synthesizer=synthesizer)
+    result = capabilities(speech_to_text=stt, synthesizer=synthesizer)
+    result["conversation"] = conversation_capabilities()
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +228,54 @@ def record_voice_turn(
     try:
         return service.record_turn(session_id, payload)
     except Exception as ex:  # noqa: BLE001
+        raise _service_error(ex)
+
+
+# ---------------------------------------------------------------------------
+# Fluent conversation turn
+# ---------------------------------------------------------------------------
+
+
+@router.post("/sessions/{session_id}/reply")
+async def voice_conversation_reply(
+    session_id: str,
+    payload: VoiceConversationRequest,
+    service: ConversationService = Depends(get_conversation_service),
+):
+    """Generate one short, spoken and interruptible answer.
+
+    The answer is persisted and streamed through ``message-event`` while it is
+    generated; the HTTP response carries the final message (or the interrupted
+    prefix). The client starts listening to the stream immediately and calls
+    ``/interrupt`` when the user talks over the assistant.
+    """
+    try:
+        return await service.reply(session_id, payload)
+    except HTTPException:
+        raise
+    except Exception as ex:  # noqa: BLE001
+        logger.warning("Could not run the voice conversation turn: %s", ex)
+        raise _service_error(ex)
+
+
+@router.post("/sessions/{session_id}/interrupt")
+def interrupt_voice_conversation(
+    session_id: str,
+    payload: Optional[VoiceInterruptRequest] = None,
+    service: ConversationService = Depends(get_conversation_service),
+):
+    """Stop the live answer and mark the partial message as interrupted.
+
+    This is the server half of barge-in: the client stops its player
+    immediately, then reports how much it actually said. The marker is what the
+    next turn uses to "rethink" instead of repeating the interrupted answer.
+    """
+    try:
+        return service.interrupt(session_id, payload or VoiceInterruptRequest())
+    except HTTPException:
+        raise
+    except Exception as ex:  # noqa: BLE001
+        logger.warning("Could not interrupt the voice conversation: %s", ex)
         raise _service_error(ex)
 
 

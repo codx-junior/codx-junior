@@ -2666,6 +2666,34 @@ def _action_update_task(
     )
 
 
+_SNAPSHOT_FIELDS = (
+    "id", "name", "description", "board", "column", "sprints", "status",
+    "priority", "due_date", "wake_at", "progress", "assignees", "tags",
+    "profiles", "schedule", "schedule_context", "created_at", "updated_at",
+    "file_path",
+)
+
+
+def _sync_chat_snapshot(chat: Chat, saved: Optional[Chat]) -> None:
+    """
+    Copy the persisted state of *saved* over the caller's snapshot (*chat*).
+
+    A caller that keeps using an object loaded before the card was written
+    would otherwise persist its stale copy again on the next save and revert
+    the fields it does not send.
+
+    Args:
+        chat: The caller's snapshot (mutated in place).
+        saved: The freshly persisted chat; ``None`` or *chat* itself is a no-op.
+    """
+    if saved is None or saved is chat:
+        return
+    chat.messages = list(saved.messages or [])
+    for field in _SNAPSHOT_FIELDS:
+        if hasattr(saved, field) and hasattr(chat, field):
+            setattr(chat, field, getattr(saved, field))
+
+
 def _append_comment(
     chat_manager,
     chat: Chat,
@@ -2697,9 +2725,16 @@ def _append_comment(
         files=_to_list(files),
         user=username,
     )
-    chat.messages.append(message)
-    chat_manager.save_chat(chat=chat)
-    return message
+
+    # Append on the PERSISTED card, re-read by id: writing the caller's
+    # snapshot back in full reverted every field it did not send (a comment
+    # right after a move put the card back in its previous column).
+    stored_chat = chat_manager.find_by_id(chat.id) if chat.id else None
+    target = stored_chat if stored_chat is not None else chat
+    target.messages.append(message)
+    saved = chat_manager.save_chat(chat=target)
+    _sync_chat_snapshot(chat, saved)
+    return saved.messages[-1] if saved.messages else message
 
 
 def _latest_assistant_content(chat: Chat) -> str:

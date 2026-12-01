@@ -107,6 +107,41 @@ export const cisoModule = (API) => ({
     return API.post('/api/ciso/chat', payload)
   },
 
+  /**
+   * Create a remediation task from a selection of findings.
+   *
+   * The backend always adds the `codx-junior` profile (the agent that works the
+   * card, `ciso` alone only reviews) and starts the first turn immediately, the
+   * same way `chat()` starts the assessment of a review.
+   *
+   * @param {object} payload - { name, description, scan_id, board, column,
+   *   priority, files, tags, profiles, auto_start }
+   * @returns {Promise<{chat: object, started: boolean, profiles: string[]}>}
+   */
+  createTask(payload = {}) {
+    return API.post('/api/ciso/tasks', payload)
+  },
+
+  /**
+   * Tasks and reviews generated from CISO findings.
+   *
+   * Both are real project chats tagged `ciso`: a remediation task created from
+   * a selection of findings and a review conversation with the ciso profile.
+   * The scan each item came from is returned when the task carries it.
+   *
+   * @param {object} params - { kind, query, includeArchived, limit }
+   *   `kind`: `all` | `task` (fix tasks) | `review` (ciso conversations).
+   * @returns {Promise<{items: object[], total: number, counts: object}>}
+   */
+  tasks({ kind = 'all', query = '', includeArchived = false, limit = 100 } = {}) {
+    const params = new URLSearchParams()
+    params.set('kind', kind || 'all')
+    if (query) params.set('query', query)
+    if (includeArchived) params.set('include_archived', '1')
+    params.set('limit', String(limit))
+    return API.get(`/api/ciso/tasks?${params.toString()}`)
+  },
+
   /** Recent CISO gate verdicts (ciso_verdict journal entries). */
   activity({ limit = 100 } = {}) {
     return API.get(`/api/ciso/activity?limit=${limit}`)

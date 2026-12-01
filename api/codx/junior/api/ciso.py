@@ -19,6 +19,9 @@ Endpoints
     ``PUT    /api/ciso/policy``                   merge/validate/persist policy
     ``POST   /api/ciso/policy/reset``             drop project overrides
     ``POST   /api/ciso/chat``                     open a chat with the ciso profile
+    ``GET    /api/ciso/tasks``                    tasks/reviews created from findings
+    ``POST   /api/ciso/tasks``                    remediation task, codx-junior profile,
+                                                  started immediately
     ``GET    /api/ciso/activity``                 gate journal + statistics
 
 Scans are project-scoped (``?codx_path=`` or the ``x-codx-path`` header, as every
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -101,6 +105,54 @@ class CisoChatRequest(BaseModel):
     )
 
 
+class CisoTaskRequest(BaseModel):
+    """Create a remediation task from a selection of findings.
+
+    The task is a normal project task on a kanban board; what the CISO view
+    guarantees on top is the ``codx-junior`` profile (the agent that works the
+    findings) and that the first turn starts right away.
+    """
+
+    name: str = Field(default="", description="Task title (required)")
+    description: str = Field(
+        default="",
+        description=(
+            "Complete task description: the selected findings, their redacted "
+            "evidence, the remediation and the acceptance checklist (required)"
+        ),
+    )
+    scan_id: str = Field(
+        default="",
+        description="Scan the findings came from (kept for traceability in the task description)",
+    )
+    board: str = Field(default="kanban", description="Destination kanban board")
+    column: str = Field(default="tasks", description="Destination column of that board")
+    priority: Optional[str] = Field(
+        default=None, description="high | medium | low (empty inherits the default)"
+    )
+    files: List[str] = Field(
+        default_factory=list, description="Project files the fix touches"
+    )
+    tags: List[str] = Field(
+        default_factory=list,
+        description="Extra tags; 'security' and 'ciso' are always added",
+    )
+    profiles: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Extra profiles. 'codx-junior' is always added first: it is the "
+            "profile that works the task"
+        ),
+    )
+    auto_start: bool = Field(
+        default=True,
+        description=(
+            "Start the first turn immediately instead of waiting for someone "
+            "to open the card"
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -138,10 +190,168 @@ def _map_error(ex: Exception) -> HTTPException:
 #: reference prevents the asyncio task from being garbage-collected mid-turn.
 _CISO_CHAT_TASKS: set = set()
 
+# ---------------------------------------------------------------------------
+# Work items generated from findings
+# ---------------------------------------------------------------------------
+# Every artifact the security screen creates is a real project chat that
+# carries the ``ciso`` tag:
+#
+#   * a remediation task built from a selection of findings
+#     (``POST /api/chats/tasks`` with tags ``["security", "ciso"]``), and
+#   * a review conversation with the ciso profile
+#     (``POST /api/ciso/chat``, tags ``["ciso", "security", "review"]``).
+#
+# The tag is the source of truth, so the list survives board moves, renames and
+# archiving. ``profiles`` and ``board`` are accepted as extra signals for
+# records created before the tag convention existed.
+CISO_SOURCE_TAG = "ciso"
+
+#: The profile every remediation task carries. A finding selected on the
+#: findings panel is meant to be *fixed*, so the card is created with the
+#: ``codx-junior`` harness profile and its first turn starts on creation: a
+#: remediation task that nobody works is just documentation on a board.
+CISO_TASK_PROFILE = "codx-junior"
+
+#: Tags stamped on a remediation card (callers may add more).
+CISO_TASK_TAGS = ("security", CISO_SOURCE_TAG)
+
+#: The findings panel writes the scan reference into the task description; it is
+#: the only link between a remediation task and the scan that produced it.
+_SCAN_REFERENCE = re.compile(r"Scan:\s*`([^`\s]+)`")
+
+#: Kinds accepted by ``GET /api/ciso/tasks``.
+WORK_ITEM_KINDS = ("all", "task", "review")
+
 
 def _finding_key(finding: Dict[str, Any]) -> str:
     """Return the stable identity used by the findings panel."""
     return f"{finding.get('rule_id', '')}|{finding.get('path') or ''}|{finding.get('line') or 0}"
+
+
+def _tag_set(values: Any) -> set:
+    """Lowercase, stripped set of a chat tag/profile list."""
+    return {str(value).strip().lower() for value in (values or []) if str(value).strip()}
+
+
+def is_ciso_work_item(chat: Any) -> bool:
+    """Return True when *chat* was generated from CISO findings.
+
+    The ``ciso`` tag is authoritative. ``profiles=["ciso"]`` and the ``CISO``
+    board are also accepted, so a review created before the tag convention
+    existed is not invisible on the tasks tab.
+    """
+    if CISO_SOURCE_TAG in _tag_set(getattr(chat, "tags", None)):
+        return True
+    if CISO_SOURCE_TAG in _tag_set(getattr(chat, "profiles", None)):
+        return True
+    return str(getattr(chat, "board", "") or "").strip().lower() == CISO_SOURCE_TAG
+
+
+def _work_item_kind(chat: Any) -> str:
+    """``task`` for a remediation card, ``review`` for a CISO conversation.
+
+    Remediation cards are created through ``POST /api/chats/tasks``, which stores
+    them with ``mode="chat"`` on a kanban board: the mode alone never identifies
+    a card. The ``review`` tag and the ``CISO`` review board are what
+    ``POST /api/ciso/chat`` stamps, so everything else generated from findings is
+    a card. Anything without those markers defaults to ``task``: this helper only
+    ever runs on CISO work items, and a card is the common case.
+    """
+    mode = str(getattr(chat, "mode", "") or "").strip().lower()
+    if mode in ("task", "kanban"):
+        return "task"
+    if "review" in _tag_set(getattr(chat, "tags", None)):
+        return "review"
+    board = str(getattr(chat, "board", "") or "").strip().lower()
+    return "review" if board == CISO_SOURCE_TAG else "task"
+
+
+def _scan_reference(description: str) -> str:
+    """Scan id embedded in a task description (empty when there is none)."""
+    match = _SCAN_REFERENCE.search(str(description or ""))
+    return match.group(1) if match else ""
+
+
+def work_item_payload(chat: Any) -> Dict[str, Any]:
+    """Compact, list-ready projection of one CISO work item."""
+    description = str(getattr(chat, "description", "") or "")
+    last_message = getattr(chat, "task_latest_message", None)
+    return {
+        "id": getattr(chat, "id", "") or "",
+        "name": getattr(chat, "name", "") or "",
+        "kind": _work_item_kind(chat),
+        "mode": getattr(chat, "mode", "") or "",
+        "status": getattr(chat, "status", "") or "",
+        "priority": getattr(chat, "priority", None),
+        "progress": int(getattr(chat, "progress", 0) or 0),
+        "board": getattr(chat, "board", "") or "",
+        "column": getattr(chat, "column", "") or "",
+        "sprints": list(getattr(chat, "sprints", None) or []),
+        "tags": list(getattr(chat, "tags", None) or []),
+        "profiles": list(getattr(chat, "profiles", None) or []),
+        "files": list(getattr(chat, "file_list", None) or []),
+        "description": description[:600],
+        "scan_id": _scan_reference(description),
+        "owner_project_id": getattr(chat, "owner_project_id", None),
+        "project_id": getattr(chat, "project_id", None),
+        "message_count": int(getattr(chat, "message_count", 0) or 0),
+        "process_state": getattr(chat, "task_process_state", "") or "idle",
+        "last_message": last_message if isinstance(last_message, str) else None,
+        "created_at": getattr(chat, "created_at", "") or "",
+        "updated_at": getattr(chat, "updated_at", "") or "",
+        "chat_index": getattr(chat, "chat_index", 0) or 0,
+    }
+
+
+def list_work_items(
+    chat_manager: Any,
+    kind: str = "all",
+    query: str = "",
+    include_archived: bool = False,
+    limit: int = 100,
+) -> Dict[str, Any]:
+    """List the tasks and reviews generated from CISO findings.
+
+    Args:
+        chat_manager: A :class:`codx.junior.chat_manager.ChatManager`.
+        kind: ``all`` | ``task`` (remediation cards) | ``review`` (conversations).
+        query: Case-insensitive filter over name, description, tags and files.
+        include_archived: Also list archived (compressed) tasks.
+        limit: Maximum number of items returned, newest first.
+
+    Returns:
+        ``{"items": [...], "total": n, "counts": {"task": n, "review": n}}``
+    """
+    wanted_kind = str(kind or "all").strip().lower()
+    if wanted_kind not in WORK_ITEM_KINDS:
+        wanted_kind = "all"
+    needle = str(query or "").strip().lower()
+    items: List[Dict[str, Any]] = []
+    for chat in chat_manager.list_chats(include_archived=include_archived) or []:
+        if not is_ciso_work_item(chat):
+            continue
+        payload = work_item_payload(chat)
+        if wanted_kind != "all" and payload["kind"] != wanted_kind:
+            continue
+        if needle:
+            haystack = " ".join(
+                [
+                    payload["name"],
+                    payload["description"],
+                    " ".join(payload["tags"]),
+                    " ".join(payload["files"]),
+                    payload["scan_id"],
+                ]
+            ).lower()
+            if needle not in haystack:
+                continue
+        items.append(payload)
+    items.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+    counts = {"task": 0, "review": 0}
+    for item in items:
+        counts[item["kind"]] = counts.get(item["kind"], 0) + 1
+    bounded = max(1, min(int(limit or 100), 500))
+    return {"items": items[:bounded], "total": len(items), "counts": counts}
 
 
 def _selected_scan_findings(
@@ -292,6 +502,37 @@ async def _run_ciso_turn(session: Any, chat: Any) -> None:
             logger.debug("CISO chat: could not persist the final chat", exc_info=True)
 
 
+def _start_turn_in_background(session: Any, chat: Any) -> None:
+    """Start the first turn of *chat* without blocking the HTTP response.
+
+    Both artifacts the security screen creates start working immediately: a
+    review (``POST /api/ciso/chat``) and a remediation task
+    (``POST /api/ciso/tasks``). The asyncio task is kept in
+    :data:`_CISO_CHAT_TASKS` so it cannot be garbage collected mid-turn.
+    """
+    task = asyncio.create_task(_run_ciso_turn(session, chat))
+    _CISO_CHAT_TASKS.add(task)
+    task.add_done_callback(_CISO_CHAT_TASKS.discard)
+
+
+def _chat_json(chat: Any) -> Dict[str, Any]:
+    """JSON-ready payload of a chat (pydantic v2, with a v1 fallback)."""
+    try:
+        return chat.model_dump(mode="json")
+    except TypeError:  # pragma: no cover - pydantic v1 compatibility
+        return chat.dict()
+
+
+def _merge_names(stamped: Any, extra: Any) -> List[str]:
+    """*stamped* first, then *extra*, without case-insensitive duplicates."""
+    merged: List[str] = []
+    for value in list(stamped or []) + list(extra or []):
+        name = str(value or "").strip()
+        if name and name.lower() not in {existing.lower() for existing in merged}:
+            merged.append(name)
+    return merged
+
+
 @router.post("/chat", status_code=201)
 async def ciso_chat(
     request: Request,
@@ -345,14 +586,129 @@ async def ciso_chat(
     )
     chat = session.get_chat_manager().save_chat(chat)
     if payload.auto_analyze:
-        task = asyncio.create_task(_run_ciso_turn(session, chat))
-        _CISO_CHAT_TASKS.add(task)
-        task.add_done_callback(_CISO_CHAT_TASKS.discard)
+        _start_turn_in_background(session, chat)
+    return {"chat": _chat_json(chat)}
+
+
+@router.post("/tasks", status_code=201)
+async def ciso_create_task(
+    request: Request,
+    payload: CisoTaskRequest,
+    user: Optional[CodxUser] = Depends(get_authenticated_user),
+) -> Dict[str, Any]:
+    """Create a remediation task from findings and start it immediately.
+
+    The card is an ordinary project task (board, column, priority, tags), so it
+    also shows up on its kanban board; the ``ciso`` tag is what makes it a CISO
+    work item on the tasks tab. Two things are guaranteed here instead of being
+    trusted to the client:
+
+    * the ``codx-junior`` profile is always added first, so the selected
+      findings are worked by an agent and the card is not left as
+      documentation on a board;
+    * the first turn starts right away (``auto_start``, the default), exactly
+      like ``POST /api/ciso/chat`` does for a review.
+
+    Returns:
+        ``{"chat": {...}, "started": bool, "profiles": [...]}``.
+    """
+    name = str(payload.name or "").strip()
+    description = str(payload.description or "").strip()
+    if not name or not description:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "'name' and 'description' are required: the task is created with "
+                "the selected findings written into the description."
+            ),
+        )
+
+    session = _session(request)
+    tags = _merge_names(CISO_TASK_TAGS, payload.tags)
+    profiles = _merge_names((CISO_TASK_PROFILE,), payload.profiles)
+    files = [str(path) for path in (payload.files or []) if str(path or "").strip()][:100]
+
     try:
-        chat_payload = chat.model_dump(mode="json")
-    except TypeError:  # pragma: no cover - pydantic v1 compatibility
-        chat_payload = chat.dict()
-    return {"chat": chat_payload}
+        task = session.get_task_manager().create_task(
+            name=name,
+            description=description,
+            board=payload.board,
+            column=payload.column,
+            priority=payload.priority,
+            files=files,
+            tags=tags,
+            profiles=profiles,
+            user=getattr(user, "username", None) or None,
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=422, detail=str(ex))
+    except Exception as ex:
+        raise _map_error(ex)
+
+    started = bool(payload.auto_start)
+    if started:
+        _start_turn_in_background(session, task)
+
+    logger.info(
+        "CISO task created: id=%s scan=%s profiles=%s started=%s",
+        getattr(task, "id", ""),
+        payload.scan_id,
+        profiles,
+        started,
+    )
+    return {
+        "chat": _chat_json(task),
+        "started": started,
+        "profiles": list(getattr(task, "profiles", None) or profiles),
+    }
+
+
+@router.get("/tasks")
+def ciso_tasks(
+    request: Request,
+    kind: str = Query(
+        default="all",
+        description="all | task (remediation cards) | review (ciso conversations)",
+    ),
+    query: str = Query(
+        default="",
+        description="Filter by name, description, tag, file or scan id",
+    ),
+    include_archived: bool = Query(
+        default=False,
+        description="Also list archived (compressed) tasks",
+    ),
+    limit: int = Query(default=100, ge=1, le=500),
+    _user: Optional[CodxUser] = Depends(get_authenticated_user),
+) -> Dict[str, Any]:
+    """Work items generated from CISO findings, newest first.
+
+    A finding is reviewed in two ways from the security screen, and both
+    produce a real project chat that has to be findable later:
+
+    * **Create task** on a selection of findings → a kanban task (tag
+      ``ciso``, the affected files and a checklist) that someone fixes;
+    * **Ask CISO** on a selection of findings → a review conversation with the
+      ``ciso`` profile.
+
+    This endpoint is the read side of that tab: it lists both kinds with their
+    board/column/status, the scan they came from (when the task description
+    contains it) and the ids needed to open them.
+
+    Returns:
+        ``{"items": [...], "total": n, "counts": {"task": n, "review": n}}``
+    """
+    try:
+        chat_manager = _session(request).get_chat_manager()
+        return list_work_items(
+            chat_manager,
+            kind=kind,
+            query=query,
+            include_archived=include_archived,
+            limit=limit,
+        )
+    except Exception as ex:
+        raise _map_error(ex)
 
 
 # ---------------------------------------------------------------------------

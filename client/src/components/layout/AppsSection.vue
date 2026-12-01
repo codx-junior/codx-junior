@@ -1,6 +1,7 @@
 <script setup>
 import NavItem from './NavItem.vue'
-import ProjectDetailt from '../ProjectDetailt.vue'
+import AssistantNavItem from './AssistantNavItem.vue'
+import CoworkingNavItem from './CoworkingNavItem.vue'
 import PinnedProjectsSwitcher from './PinnedProjectsSwitcher.vue';
 import { isMultiInstance } from '@/config/apps'
 import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
@@ -8,22 +9,11 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
 
 <template>
   <div class="px-2 py-3 shrink-0 border-b border-base-content/5">
-    <div class="flex gap-2 pb-1 min-w-0">  
-      
-      <!-- Project selector: visible as soon as a project exists. On the
-           workspace bootstrap (`/projects`) the URL has no project segment yet,
-           but the active project is known — hiding the selector there was the
-           "first load has no project selector" bug. -->
-      <ProjectDetailt
-        v-if="!isCollapsed && canShowProjectSelector"
-        class="flex-1 min-w-0"
-        @click.stop=""
-        @select="onProjectSelected"
-        @open="$emit('overlay-open')"
-        @close="$emit('overlay-close')"
-      />
-
-    </div>
+    <!-- There is NO project selector here: the sidebar is the launcher, and
+         switching project happens in the Home view, which owns the picker
+         (views/HomeView.vue renders the same ProjectDetailt component). The
+         pinned quick switcher below stays: it is a fast jump to a favourite,
+         not a replacement for the picker. -->
 
     <!-- Pinned projects quick switcher (icons only while the rail is collapsed) -->
     <PinnedProjectsSwitcher 
@@ -44,6 +34,20 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         :is-collapsed="isCollapsed"
         @click="handleNavigateToHome"
       />
+
+      <!-- Assistant: the workspace-level voice entry, like the top-bar mic but
+           permanent and visible from every view. It uses the product artwork,
+           not a generic FontAwesome icon. -->
+      <AssistantNavItem :is-collapsed="isCollapsed" />
+
+      <!-- Home stays alone at the top: it is the entry point of the whole
+           product. The rest of the launcher is grouped the way people think
+           about the product (work, communication, build). -->
+      <div v-if="!isCollapsed" class="mx-2 my-1 border-t border-base-content/10"></div>
+
+      <div v-if="!isCollapsed" class="px-3 pt-2 pb-0.5 text-[10px] font-semibold uppercase tracking-widest text-base-content/30 select-none">
+        Work
+      </div>
 
       <NavItem
         v-if="companyEnabled"
@@ -68,11 +72,13 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNavigateToTeam"
       />
 
-      <NavItem
-        icon="fa-regular fa-window-maximize"
-        label="Coworking"
+      <!-- Coworking: the label opens the MANAGER; the chevron right after it
+           lists the sessions so one can be opened as its own view/tab
+           (`coworking-session`, no manager wrapper, no chat pane). -->
+      <CoworkingNavItem
         :is-collapsed="isCollapsed"
-        @click="handleNavigateToCoworking"
+        @open-manager="handleNavigateToCoworking"
+        @open-session="handleOpenCoworkingSession"
       />
 
       <NavItem
@@ -96,23 +102,17 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNewCompany"
       />
 
-      <!-- Tasks: the general table of the latest tasks across every board.
-           Boards are opened from a row, so the board canvas is not a separate
-           launcher item. -->
+      <!-- Tasks has no launcher of its own any more: the cross-project table
+           is the Follow-up surface of the company Activity view and the board
+           canvas opens from a board. The work area STARTS at the Work overview
+           (the recap of the last X days), which hands over to Planning and from
+           Planning to every board and sprint. -->
       <NavItem
-        v-if="appEnabled('task-list')"
-        icon="fas fa-list-check"
-        label="Tasks"
+        v-if="appEnabled('work-overview')"
+        icon="fas fa-chart-column"
+        label="Work overview"
         :is-collapsed="isCollapsed"
-        @click="handleNavigateToTasks"
-      />
-
-      <NavItem
-        v-if="appEnabled('planning')"
-        icon="fas fa-diagram-project"
-        label="Planning"
-        :is-collapsed="isCollapsed"
-        @click="handleNavigateToPlanning"
+        @click="handleNavigateToWorkOverview"
       />
 
       <!-- Agenda / Calendar manager: ONE global agenda across every project
@@ -127,6 +127,10 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         :is-collapsed="isCollapsed"
         @click="handleNavigateToCalendar"
       />
+
+      <div v-if="!isCollapsed" class="px-3 pt-3 pb-0.5 text-[10px] font-semibold uppercase tracking-widest text-base-content/30 select-none">
+        Communication
+      </div>
 
       <NavItem
         v-if="appEnabled('messenger')"
@@ -144,6 +148,21 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNavigateToMeet"
       />
 
+      <!-- Project channel (design/project-channel.md): shipped after 0.0.1.
+           The route and the component stay in the codebase; the install feature
+           profile decides whether the launcher is visible. -->
+      <NavItem
+        v-if="appEnabled('channel')"
+        icon="fas fa-tower-broadcast"
+        label="Channel"
+        :is-collapsed="isCollapsed"
+        @click="handleNavigateToChannel"
+      />
+
+      <div v-if="!isCollapsed" class="px-3 pt-3 pb-0.5 text-[10px] font-semibold uppercase tracking-widest text-base-content/30 select-none">
+        Build
+      </div>
+
       <NavItem
         v-if="appEnabled('file-explorer')"
         icon="fas fa-folder-open"
@@ -152,10 +171,12 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNavigateToFileExplorer"
       />
 
+      <!-- Displayed as "Repository": only the link text changed, the app key,
+           the route and GitView.vue keep their Git names. -->
       <NavItem
         v-if="appEnabled('git-view')"
         icon="fas fa-code-branch"
-        label="Git"
+        label="Repository"
         :is-collapsed="isCollapsed"
         @click="handleNavigateToGitView"
       />
@@ -171,6 +192,17 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         @click="handleNavigateToCiso"
       />
 
+      <!-- QA: status, KPIs, every test, runs and the rules. Registered as
+           'qa' in config/apps.js, so it opens a dockview panel on desktop and
+           "/:projectName/qa" otherwise. -->
+      <NavItem
+        v-if="appEnabled('qa')"
+        icon="fas fa-vial-circle-check"
+        label="QA"
+        :is-collapsed="isCollapsed"
+        @click="handleNavigateToQa"
+      />
+
       <!-- `/api/infra/*` is admin-only, including the container shell. Hide the
            entry for other roles instead of opening a view that can only 403. -->
       <NavItem
@@ -179,17 +211,6 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         label="Infrastructure"
         :is-collapsed="isCollapsed"
         @click="handleNavigateToInfra"
-      />
-
-      <!-- Project channel (design/project-channel.md): shipped after 0.0.1.
-           The route and the component stay in the codebase; the install feature
-           profile decides whether the launcher is visible. -->
-      <NavItem
-        v-if="appEnabled('channel')"
-        icon="fas fa-tower-broadcast"
-        label="Channel"
-        :is-collapsed="isCollapsed"
-        @click="handleNavigateToChannel"
       />
 
     </div>
@@ -202,16 +223,13 @@ import { isAppEnabled } from '@/config/features'
 export default {
   props: {
     isCollapsed: { type: Boolean, default: false },
-    moreExpanded: { type: Boolean, default: false },
-    // Only /<companySlug>/workspace/<projectName>/… gets the project selector.
-    inWorkspaceMode: { type: Boolean, default: false }
+    moreExpanded: { type: Boolean, default: false }
   },
-  emits: ['update:moreExpanded', 'close', 'overlay-open', 'overlay-close'],
+  emits: ['update:moreExpanded', 'close'],
   mounted() {
-    // The selector and the launcher read the project store. The shell can mount
-    // before the first project refresh finishes (deep link / first login), so
-    // make sure the catalogue is requested here as well — this is what made the
-    // project selector look missing until a task screen forced a load.
+    // The launcher and the pinned-projects switcher read the project store. The
+    // shell can mount before the first project refresh finishes (deep link /
+    // first login), so make sure the catalogue is requested here as well.
     if (!(this.$storex.projects.allProjects || []).length) {
       this.$storex.projects.loadAllProjects?.()
     }
@@ -226,12 +244,6 @@ export default {
     companyEnabled() {
       return this.$storex.features?.companyEnabled !== false
     },
-    // Show the switcher whenever there is a project to show. The URL only has a
-    // project segment on workspace routes, but the bootstrap `/projects` screen
-    // also needs a way to switch before the first workspace navigation.
-    canShowProjectSelector() {
-      return Boolean(this.inWorkspaceMode || this.$storex.projects.activeProject)
-    },
     // Install-time feature filters (see config/features.js). Fails open while
     // the profile is loading or unavailable.
     appEnabled() {
@@ -239,7 +251,8 @@ export default {
     }
   },
   methods: {
-    // Project selector → switch the ACTIVE PROJECT.
+    // Pinned project (or the Home view picker through its own handler) → switch
+    // the ACTIVE PROJECT.
     //
     // The switch is store-driven: `activeProjectChanged` reloads the project's
     // settings, chats, models and boards while the shell (sidebar + desktop
@@ -342,6 +355,10 @@ export default {
       // (dockview panel on desktop, "/:projectName/harness-mode" otherwise).
       // Calling the opener directly — instead of the local setActiveTab helper —
       // is what makes the link work in both modes.
+      // `startNewSession` clears the last visited session first: the entry means
+      // "new chat", so the workspace must open on the composer, not on the
+      // transcript the user was reading before.
+      this.$storex.harness?.startNewSession()
       this.$storex.ui.openApp('harness-mode')
       this.$emit('close')
     },
@@ -350,22 +367,37 @@ export default {
     handleNavigateToHome() {
       this.openApp('home')
     },
-    // Coworking is the shared co-working/browser-session surface. In the
-    // company product it is a company section; in workspace mode the browser
-    // session manager is the same place.
+    // Coworking is the shared co-working/browser-session surface. It is an APP,
+    // not a company section: it must behave exactly like Git, Files or Home.
+    //
+    // It used to short-circuit to `company-home` with `section: 'coworking'`
+    // whenever the company feature was on, so the entry ALWAYS landed on the
+    // company workplace — in desktop mode it did not open a tab and in
+    // workspace single mode it did not open the app view. Routing it through
+    // the unified opener is what makes it a dockview TAB on desktop and the
+    // app VIEW (`/:companySlug/workspace/:projectName/browsers`, or
+    // `/:projectName/browsers` in the legacy shell) in single mode.
+    // The company workplace still reaches the same surface through its own
+    // CoWorking section (views/CompanyView.vue).
     handleNavigateToCoworking() {
-      if (this.companyEnabled) {
-        const company = this.$storex.company?.activeCompany || this.$storex.company?.defaultCompany
-        if (company?.slug) {
-          this.$storex.$router.push({
-            name: 'company-home',
-            params: { companySlug: company.slug, section: 'coworking' }
-          }).catch(() => {})
-          this.$emit('close')
-          return
-        }
-      }
       this.openApp('browser-sessions')
+    },
+    // Opens ONE coworking session as an independent view/tab (the
+    // `coworking-session` app). It does NOT go through the local openApp()
+    // helper: that one wraps the payload with its own flags, while here the
+    // session id IS the payload (one desktop panel per session, and the
+    // "/:projectName/coworking/:sessionId" route in single/mobile mode).
+    handleOpenCoworkingSession(session) {
+      if (!session?.id) return
+      this.$ui.openApp({
+        appKey: 'coworking-session',
+        payload: {
+          sessionId: session.id,
+          name: session.name,
+          sessionName: session.slug || session.name
+        }
+      })
+      this.$emit('close')
     },
     handleNavigateToTasks() {
       this.openApp('task-list')
@@ -373,6 +405,9 @@ export default {
     // Board canvas (kept for callers that need to open a board directly).
     handleNavigateToKanban() {
       this.openApp('tasks')
+    },
+    handleNavigateToWorkOverview() {
+      this.openApp('work-overview')
     },
     handleNavigateToPlanning() {
       this.openApp('planning')
@@ -388,6 +423,11 @@ export default {
     // entry as the menu / route: desktop panel or single-mode route).
     handleNavigateToCiso() {
       this.openApp('ciso')
+    },
+    // Opens the QA view for the active project (same app registry entry as
+    // the menu / route: desktop panel or single-mode route).
+    handleNavigateToQa() {
+      this.openApp('qa')
     },
     handleNavigateToCompany() {
       // Company is the root shell, never a project panel. Hidden in workspace

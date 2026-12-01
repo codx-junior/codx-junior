@@ -2,6 +2,8 @@
 import MenubarItem from './MenubarItem.vue'
 import SettingsMenu from './SettingsMenu.vue'
 import DevMenu from './DevMenu.vue'
+import LogsMenu from './LogsMenu.vue'
+import CoworkingMenu from './CoworkingMenu.vue'
 import MenuDivider from './MenuDivider.vue'
 import { $storex } from '@/store'
 import { isAppEnabled, isFeatureEnabled } from '@/config/features'
@@ -35,6 +37,9 @@ function openCompanySettings() {
 // New chat = harness mode (brief → agent run → delivery), same destination as
 // the left bar. Harness diagnostics is no longer a launcher item.
 function openNewChat() {
+  // "New chat" must open the composer, not the session the harness workspace
+  // was showing: `startNewSession` clears the selection before opening the app.
+  $storex.harness?.startNewSession()
   $storex.ui.openApp('harness-mode')
 }
 
@@ -55,16 +60,16 @@ function featureEnabled(featureId) {
 </script>
 
 <template>
-  <MenubarItem @click="$ui.openApp('home')">
+  <MenubarItem data-ui="menu-home" @click="$ui.openApp('home')">
     <i class="fa-solid fa-home"></i>
     Home
   </MenubarItem>
-  <MenubarItem @click="openNewChat">
+  <MenubarItem data-ui="menu-new-chat" @click="openNewChat">
     <i class="fa-solid fa-plus"></i>
     New chat
   </MenubarItem>
 
-  <MenubarItem @click="toggleDesktop">
+  <MenubarItem data-ui="menu-desktop" @click="toggleDesktop">
     <i class="fa-solid fa-table-columns"></i>
     Desktop
     <span
@@ -92,7 +97,7 @@ function featureEnabled(featureId) {
     <i class="fa-solid fa-building-user"></i>
     Company settings
   </MenubarItem>
-  <MenubarItem v-if="appEnabled('projects')" @click="openProjects">
+  <MenubarItem v-if="appEnabled('projects')" data-ui="menu-projects" @click="openProjects">
     <i class="fa-solid fa-cubes"></i>
     Projects
   </MenubarItem>
@@ -103,22 +108,18 @@ function featureEnabled(featureId) {
   <MenubarItem v-if="appEnabled('wiki')" @click="$ui.setActiveTab('wiki')">
     <i class="fa-solid fa-graduation-cap"></i> Wiki
   </MenubarItem>
-  <MenubarItem v-if="appEnabled('task-list')" @click="$ui.openApp('task-list')">
-    <i class="fa-solid fa-list-check"></i>
-    Tasks
-  </MenubarItem>
-  <MenubarItem v-if="appEnabled('planning')" @click="$ui.openPlanning()">
-    <i class="fa-solid fa-diagram-project"></i>
-    Planning
+  <MenubarItem v-if="appEnabled('work-overview')" data-ui="menu-work-overview" @click="$ui.openWorkOverview()">
+    <i class="fa-solid fa-chart-column"></i>
+    Work overview
   </MenubarItem>
   <MenubarItem v-if="appEnabled('team')" @click="$ui.setActiveTab('team')">
     <i class="fa-solid fa-people-group"></i>
     Team
   </MenubarItem>
-  <MenubarItem v-if="appEnabled('team')" @click="$ui.openApp('browser-sessions')">
-    <i class="fa-regular fa-window-maximize"></i>
-    Coworking
-  </MenubarItem>
+  <!-- Coworking: the label opens the coworking manager, the chevron right
+       after it opens the list of sessions so a single one can be opened as its
+       OWN view/tab, without the manager wrapper (CoworkingMenu.vue). -->
+  <CoworkingMenu />
   <MenubarItem v-if="featureEnabled('meetings')" @click="$ui.openMeetingSetup({ source: 'manual' })">
     <i class="fa-solid fa-video"></i>
     New meeting
@@ -134,20 +135,25 @@ function featureEnabled(featureId) {
   <MenubarItem v-if="appEnabled('browser-sessions')" @click="$ui.setActiveTab('browser-sessions')">
     <i class="fa-solid fa-desktop"></i> Computer sessions
   </MenubarItem>
+  <!-- Repository = the git-view app (changes, branches, history). Only the
+       display text is "Repository": the app key, the route and the components
+       keep their `git-view` / GitView names. -->
   <MenubarItem v-if="appEnabled('git-view')" @click="$ui.openGitView()">
-    <i class="fa-solid fa-code-branch"></i> Git
+    <i class="fa-solid fa-code-branch"></i> Repository
   </MenubarItem>
   <MenubarItem v-if="appEnabled('ciso')" @click="$ui.openApp('ciso')">
     <i class="fa-solid fa-shield-halved"></i> CISO
   </MenubarItem>
-  <MenubarItem v-if="appEnabled('analytics')" @click="$ui.setActiveTab('analytics')">
-    <i class="fa-solid fa-chart-area"></i>
-    Analytics
-  </MenubarItem>
+  <!-- Infrastructure = the Docker view (containers, compose stacks, images,
+       volumes, networks, daemon events) of the active host. Admin-only and
+       feature-gated by the install profile (config/features.js → infra). -->
   <MenubarItem v-if="$users.isAdmin && appEnabled('infra')" @click="$ui.openInfra()">
     <i class="fa-solid fa-server"></i>
     Infrastructure
   </MenubarItem>
+  <!-- Logs: admin diagnostics submenu — every log surface (all logs, API
+       monitoring, chat logs, decision model logs) plus the analytics views. -->
+  <LogsMenu v-if="$users.isAdmin" />
   <DevMenu />
   <MenuDivider />
   <SettingsMenu />

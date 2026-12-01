@@ -4,7 +4,7 @@
  *   node tests/voiceWait.test.mjs
  */
 import assert from 'node:assert/strict'
-import { findAssistantReply } from '../src/utils/voice/waitForReply.js'
+import { findAssistantMessage, findAssistantReply, watchAssistantReply } from '../src/utils/voice/waitForReply.js'
 
 let failed = 0
 
@@ -61,6 +61,35 @@ await test('returns null for unknown messages', () => {
   assert.equal(findAssistantReply([], 'u1'), null)
   assert.equal(findAssistantReply(null, 'u1'), null)
   assert.equal(findAssistantReply([user], ''), null)
+})
+
+await test('findAssistantMessage returns the streamed message too', () => {
+  const streaming = { doc_id: 'a1', role: 'assistant', reply_to: 'u1', content: 'Hel', done: false }
+  assert.equal(findAssistantMessage([user, streaming], 'u1'), streaming)
+})
+
+await test('watchAssistantReply reports updates and resolves when done', async () => {
+  const messages = [user]
+  const store = {
+    chats: { chats: { c1: { messages } } },
+    store: { subscribe() { return () => {} } }
+  }
+  const seen = []
+  const promise = watchAssistantReply({
+    store,
+    chatId: 'c1',
+    userMessageId: 'u1',
+    pollMs: 10,
+    onUpdate: message => seen.push(message.content)
+  })
+  messages.push({ doc_id: 'a1', role: 'assistant', reply_to: 'u1', content: 'Hola', done: false })
+  await new Promise(resolve => setTimeout(resolve, 80))
+  messages[1].content = 'Hola. ¿Qué tal?'
+  messages[1].done = true
+  const final = await promise
+  assert.equal(final.content, 'Hola. ¿Qué tal?')
+  assert.ok(seen.includes('Hola'))
+  assert.equal(seen.at(-1), 'Hola. ¿Qué tal?')
 })
 
 if (failed) {

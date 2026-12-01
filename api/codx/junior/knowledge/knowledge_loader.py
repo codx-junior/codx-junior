@@ -3,6 +3,7 @@ import os
 import time
 import subprocess
 import pathlib
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Optional, Dict, List
 
@@ -26,35 +27,97 @@ class KnowledgeLoader:
         self.settings = settings
         self.callback = callback
 
+    @staticmethod
+    def _metadata(entry) -> Dict:
+        """Return the metadata dict of a source-map entry (Document or dict)."""
+        metadata = getattr(entry, "metadata", None)
+        if metadata is None and isinstance(entry, Mapping):
+            # Legacy/custom backends used ``{"metadata": {...}}`` entries.
+            metadata = entry.get("metadata", entry)
+        return metadata if isinstance(metadata, Mapping) else {}
+
+    @classmethod
+    def _last_update(cls, entry) -> Optional[datetime]:
+        """Parse the ``last_update`` of a source-map entry."""
+        value = cls._metadata(entry).get("last_update")
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, (int, float)):
+            try:
+                return datetime.fromtimestamp(value)
+            except (OSError, OverflowError, ValueError):
+                return None
+        try:
+            return datetime.fromisoformat(str(value))
+        except (TypeError, ValueError):
+            return None
+
     def should_index_doc(self, file_path, last_update, current_sources):
-        if not last_update:
+        """
+        Decide whether a file still needs indexing.
+
+        ``current_sources`` is the source map (path -> Document/dict). When it
+        is absent the caller is only validating an existing document
+        (``clean_deleted_documents``): existence is enough, never re-index from
+        a validation call.
+
+        The source map now stores ``file_mtime_ns`` and ``file_md5``. The mtime
+        check is the fast path: an unchanged file costs one ``stat`` and no
+        content read. Older entries without those fields fall back to the md5
+        check, and then to the previous behaviour.
+
+        This answers "is this file different from the index", not "is it safe
+        to index right now". The quiet window for a file that is still being
+        written belongs to the caller (``ChangeManager``), because mentions
+        must still see a *recent* change even when indexing waits for it.
+        """
+        if current_sources is None:
             return True
-        file_stats = os.stat(file_path)
+
+        # A list of known sources is used by the full-reload path, which
+        # intentionally reads every file.
+        if not isinstance(current_sources, Mapping):
+            return True
+
+        try:
+            file_stats = os.stat(file_path)
+        except OSError:
+            return False
+
         if file_stats.st_size == 0 or file_stats.st_size > (50 * 1024):
             return False
 
-        # Check if the file was modified within the last 10 minutes
-        ten_minutes_ago = time.time() - 10 * 60
-        if file_stats.st_mtime > ten_minutes_ago:
-            return False
-        
-        if current_sources: 
-            if file_path not in current_sources:
-                # New file
-                return True
-            
-            file_md5 = calculate_md5(file_path)
-            current_file_md5 = current_sources[file_path].get("file_md5")
-            if file_md5 == current_file_md5:
-                return False
-
-        last_doc_update = int(os.path.getmtime(file_path))
-        logger.info("File last update check last_update: %s - last_doc_update: %s", last_update, last_doc_update)
-        
-        if not last_update or last_doc_update > last_update:
+        entry = current_sources.get(file_path)
+        if entry is None:
+            # Never indexed: new, regardless of how old the file is.
             return True
 
-        return False
+        metadata = self._metadata(entry)
+
+        stored_mtime_ns = metadata.get("file_mtime_ns")
+        if stored_mtime_ns is not None:
+            try:
+                if int(file_stats.st_mtime_ns) == int(stored_mtime_ns):
+                    return False
+            except (TypeError, ValueError):
+                pass
+
+        stored_md5 = metadata.get("file_md5")
+        if stored_md5:
+            return calculate_md5(file_path) != stored_md5
+
+        # Legacy entry: ``last_update`` is the indexing time, not the file
+        # mtime, so it can only tell us "indexed after this mtime".
+        if last_update is None:
+            last_update = self._last_update(entry)
+        if last_update is not None:
+            try:
+                return file_stats.st_mtime > last_update.timestamp()
+            except (OSError, ValueError):
+                return True
+        return True
 
     def is_valid_file(self, file, current_sources_and_updates=None, path=None, current_sources=None, knowledge_file_ignore: [str] =[]):
         if not os.path.isfile(file):
@@ -70,13 +133,29 @@ class KnowledgeLoader:
             # logger.error(f"File '{file}' is ignored due to matching ignore patterns: {file_errors}.")
             return False
 
-        last_update = None
-        if current_sources_and_updates and file in current_sources_and_updates:
-            last_update = current_sources_and_updates[file]["metadata"]["last_update"]
-            last_update = datetime.fromisoformat(last_update)
+        # The same information travelled in two differently shaped arguments:
+        # ``current_sources`` (path -> Document) and
+        # ``current_sources_and_updates`` (the legacy name). Normalise here so
+        # a Document entry is never indexed as if it were a plain dict (that
+        # used to raise ``TypeError`` as soon as the index had any source).
+        source_map = None
+        for candidate in (current_sources, current_sources_and_updates):
+            if isinstance(candidate, Mapping):
+                source_map = candidate
+                break
 
-        if not self.should_index_doc(file_path=file, last_update=last_update, current_sources=current_sources):
-            logger.error(f"File '{file}' should not be indexed based on existing criteria (size, time, or content).")
+        last_update = None
+        if source_map is not None and file in source_map:
+            last_update = self._last_update(source_map[file])
+        elif current_sources_and_updates is not None and file in current_sources_and_updates:
+            last_update = self._last_update(current_sources_and_updates[file])
+
+        if not self.should_index_doc(file_path=file, last_update=last_update, current_sources=source_map):
+            logger.debug(
+                "File '%s' should not be indexed based on existing criteria "
+                "(size, time, or content).",
+                file,
+            )
             return False
 
         return True

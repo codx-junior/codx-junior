@@ -2166,13 +2166,35 @@ class ChatManager:
         :param metadata: Dict of metadata fields to update (excluding messages).
         :return: The persisted chat.
         """
-        # Update only metadata fields, preserve messages
+        # Apply the update to the PERSISTED card, re-read by id, never to the
+        # caller's snapshot: a partial update must not revert the fields it does
+        # not send. Writing the in-memory copy back in full dropped a previous
+        # move (board/column/status/progress) on a ``wake_at``-only call and the
+        # ``wake_at`` on the following move.
+        manager = self._resolve_owner_manager(chat)
+        stored_chat = manager.find_by_id(chat.id) if chat.id else None
+        if stored_chat is None:
+            stored_chat = manager._load_stored_chat(chat)
+        target = stored_chat if stored_chat is not None else chat
+
         for key, value in metadata.items():
-            if key != "messages" and hasattr(chat, key):
-                setattr(chat, key, value)
+            if key != "messages" and hasattr(target, key):
+                setattr(target, key, value)
         
         # Save with chat_only=True to preserve messages
-        updated_chat = self.save_chat(chat=chat, chat_only=True)
+        updated_chat = manager.save_chat(chat=target, chat_only=True)
+
+        if updated_chat is not chat:
+            # Refresh the caller's snapshot with what was really persisted, so a
+            # later full write from it cannot resurrect the old values.
+            for field in (
+                "id", "name", "description", "board", "column", "sprints",
+                "status", "priority", "due_date", "wake_at", "progress",
+                "assignees", "tags", "profiles", "schedule",
+                "schedule_context", "created_at", "updated_at", "file_path",
+            ):
+                if hasattr(updated_chat, field) and hasattr(chat, field):
+                    setattr(chat, field, getattr(updated_chat, field))
         
         logger.info(
             "update_chat_metadata: updated metadata for chat '%s'",
@@ -2530,7 +2552,16 @@ class ChatManager:
             # fields cannot be mutated back into the cache.
             chat_data = thaw_payload(chat_data)
         chat = Chat(**chat_data)
-        
+
+        # The path the chat was READ FROM is authoritative. The persisted JSON
+        # may carry a ``file_path`` written by another machine/mount (or none at
+        # all on legacy cards), and ``save_chat`` deletes the superseded file by
+        # that path: with a stale value a moved card is written at the new
+        # location while the old file survives, so the next ``find_by_id`` can
+        # return the copy holding the PREVIOUS board/column and silently revert
+        # the move.
+        chat.file_path = chat_file
+
         # ADDED: Ensure chat always has an ID
         if not chat.id:
             # Try to extract ID from filename
@@ -2660,16 +2691,29 @@ class ChatManager:
                 # the exact filename scan (cheap on a miss, and only on a miss).
 
         all_paths = self.chat_paths()
-        file_path = next(
-            (
-                path for path in all_paths
-                if os.path.basename(path).endswith(f".{wanted}.json")
-                or os.path.basename(path).endswith(f".{wanted}.yaml")
-            ),
-            None,
-        )
-        if file_path:
-            return self.load_chat_from_path(chat_file=file_path)
+        matches = [
+            path for path in all_paths
+            if os.path.basename(path).endswith(f".{wanted}.json")
+            or os.path.basename(path).endswith(f".{wanted}.yaml")
+        ]
+        if matches:
+            if len(matches) > 1:
+                # An interrupted move leaves two files for the same id. The
+                # newest one carries the current board/column, so it wins: the
+                # old copy used to be returned (whichever tree hit came first)
+                # and the next write silently reverted the move.
+                def _mtime(path: str) -> float:
+                    try:
+                        return os.stat(path).st_mtime
+                    except OSError:  # pragma: no cover - file vanished
+                        return 0.0
+
+                matches.sort(key=_mtime, reverse=True)
+                logger.warning(
+                    "find_by_id: %d files for chat '%s', using newest at %s",
+                    len(matches), wanted, matches[0],
+                )
+            return self.load_chat_from_path(chat_file=matches[0])
 
         # CHANGED: log the count instead of dumping every path (log noise)
         logger.error(

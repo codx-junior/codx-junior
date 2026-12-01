@@ -15,7 +15,10 @@ import {
 import { nextProgressPlan } from '@/utils/voice/progress'
 import { speechPreview } from '@/utils/voice/speechText'
 import { createVoicePlayer } from '@/utils/voice/player'
-import { waitForAssistantReply } from '@/utils/voice/waitForReply'
+import { createSpeechStream } from '@/utils/voice/streamingSpeech'
+import {
+  watchAssistantReply
+} from '@/utils/voice/waitForReply'
 
 /**
  * Voice conversation store.
@@ -33,7 +36,6 @@ import { waitForAssistantReply } from '@/utils/voice/waitForReply'
 let capture = null
 let player = null
 let timerInterval = null
-let turnAbort = null
 let initialized = false
 // Monotonic token that cancels an in-flight startCall when the panel is closed.
 let startAttempt = 0
@@ -55,10 +57,52 @@ let bargeWatchdog = null
 let bargeLevelStarting = false
 let currentSpeechText = ''
 
+// ── Fluent conversation ──────────────────────────────────────────────────
+// The answer is spoken sentence by sentence while the model streams it.
+let speechQueue = []
+let speechWorker = null
+let speechQueueGeneration = 0
+let speechStream = null
+let spokenText = ''
+// Last sentences played, used by the echo filter when the microphone picks up
+// the assistant's own voice from the speakers.
+let recentSpeechText = ''
+let currentReplyMessage = null
+let conversationTurn = 0
+let turnSettled = true
+// The barge detector already heard the first words; keep them so the next
+// capture can complete the utterance instead of losing its beginning.
+let pendingBargeSeed = ''
+let pendingBargeSeedTimer = null
+// Aborts the store-subscription watcher of the current streamed reply.
+let replyWatchAbort = null
+
+// Spoken system phrases. The assistant must use the user's language even for
+// the short "I'm listening" confirmations, before the model answers.
+const CALL_PHRASES = {
+  en: {
+    listening: "I'm listening.",
+    resumed: "I'm listening again.",
+    ended: 'Call ended.',
+    nothing: 'There is nothing to repeat yet.'
+  },
+  es: {
+    listening: 'Te escucho.',
+    resumed: 'Vuelvo a escucharte.',
+    ended: 'Llamada finalizada.',
+    nothing: 'Todavía no hay nada que repetir.'
+  }
+}
+
+function callPhrase(language, key) {
+  const family = String(language || 'en').toLowerCase().split(/[-_]/)[0]
+  return (CALL_PHRASES[family] || CALL_PHRASES.en)[key] || CALL_PHRASES.en[key]
+}
+
 const STATUS_LABELS = {
   idle: 'Ready',
   connecting: 'Connecting…',
-  listening: 'Listening',
+  listening: 'Your turn',
   transcribing: 'Transcribing…',
   thinking: 'Thinking…',
   speaking: 'Speaking…',
@@ -105,6 +149,12 @@ export const state = () => ({
   switching: false,
   pendingSwitch: null,
   lastReply: null,
+  // Fluent conversation state.
+  responding: false,
+  interrupted: false,
+  profile: '',
+  profileName: '',
+  spokenText: '',
   narrateProgress: true,
   progressText: ''
 })
@@ -245,6 +295,19 @@ export const mutations = mutationTree(state, {
   setLastReply(state, message) {
     state.lastReply = message || null
   },
+  setResponding(state, responding) {
+    state.responding = Boolean(responding)
+  },
+  setInterrupted(state, interrupted) {
+    state.interrupted = Boolean(interrupted)
+  },
+  setProfile(state, profile) {
+    state.profile = profile || ''
+    state.profileName = profile || ''
+  },
+  setSpokenText(state, text) {
+    state.spokenText = text || ''
+  },
   setNarrateProgress(state, value) {
     state.narrateProgress = Boolean(value)
   },
@@ -313,17 +376,56 @@ function disposeCapture() {
 
 function disposePlayer() {
   speechGeneration++
+  clearSpeechQueue()
   stopBargeMonitor()
   if (player) {
     try { player.stop() } catch (error) { /* already gone */ }
   }
 }
 
-function abortTurn() {
-  if (turnAbort) {
-    try { turnAbort.abort() } catch (error) { /* already aborted */ }
-    turnAbort = null
+/** Drop every sentence still waiting to be spoken and cancel its playback. */
+function clearSpeechQueue() {
+  speechQueueGeneration++
+  speechQueue = []
+  recentSpeechText = ''
+  if (speechWorker) {
+    // The worker loop checks the generation and exits after the current await.
+    speechWorker = null
   }
+}
+
+/** Start a fresh sentence stream for one conversation turn. */
+function resetSpeechStream() {
+  speechStream = createSpeechStream()
+  spokenText = ''
+}
+
+/** Remember the first words the barge detector heard for the next capture. */
+function setBargeSeed(text) {
+  pendingBargeSeed = String(text || '').trim()
+  if (pendingBargeSeedTimer) clearTimeout(pendingBargeSeedTimer)
+  pendingBargeSeedTimer = setTimeout(() => {
+    pendingBargeSeedTimer = null
+    pendingBargeSeed = ''
+  }, 15000)
+}
+
+/** Stop watching the streamed reply of the current turn. */
+function abortReplyWatch() {
+  if (!replyWatchAbort) return
+  try { replyWatchAbort.abort() } catch (error) { /* already aborted */ }
+  replyWatchAbort = null
+}
+
+/** Consume (and clear) the barge seed, returning the text to prepend. */
+function takeBargeSeed() {
+  if (pendingBargeSeedTimer) {
+    clearTimeout(pendingBargeSeedTimer)
+    pendingBargeSeedTimer = null
+  }
+  const value = pendingBargeSeed
+  pendingBargeSeed = ''
+  return value
 }
 
 function ensurePlayer() {
@@ -378,7 +480,9 @@ function startBargeRecognition({ state, commit, dispatch }) {
       console.debug('[voice] barge-in detected by recognition:', heard)
       bargeTriggered = true
       stopBargeMonitor()
-      dispatch('handleBargeIn')
+      // The recognizer already heard the user's first words. Hand them to the
+      // capture that starts next so the beginning of the sentence is not lost.
+      dispatch('handleBargeIn', { heard })
     }
 
     recognition.onerror = event => {
@@ -581,6 +685,14 @@ export const actions = actionTree(
         commit('setStatus', 'idle')
         commit('setStartedAt', null)
         commit('setElapsed', 0)
+        commit('setResponding', false)
+        commit('setInterrupted', false)
+        commit('setProfile', '')
+        conversationTurn++
+        turnSettled = true
+        abortReplyWatch()
+        clearSpeechQueue()
+        resetSpeechStream()
       }
       commit('setOpen', true)
       commit('setMinimized', false)
@@ -683,16 +795,23 @@ export const actions = actionTree(
       if (attempt !== startAttempt) return null
 
       try {
+        if (!state.profile && target.profiles?.length) {
+          commit('setProfile', target.profiles[0])
+        }
         const response = await $storex.api.voice.createSession({
           chat_id: target.id,
           session_id: sessionId || undefined,
           owner_project_id: target.owner_project_id || undefined,
           language: state.language,
+          profile: state.profile || undefined,
           announce,
           meta: { client: 'web', source: 'voice-call' }
         })
         const session = response?.session
         if (!session) throw new Error('the server did not return a voice session')
+        if (session.meta?.profile) {
+          commit('setProfile', session.meta.profile)
+        }
         if (attempt !== startAttempt) {
           // The user cancelled while the session was being created: do not
           // leave an invisible active call behind.
@@ -760,7 +879,10 @@ export const actions = actionTree(
           // Audible confirmation also unlocks SpeechSynthesis on browsers that
           // require a user gesture before the first utterance.
           await dispatch('speak', {
-            text: response?.resumed ? "I'm listening again." : "I'm listening.",
+            text: callPhrase(
+              state.language,
+              response?.resumed ? 'resumed' : 'listening'
+            ),
             force: true,
             allowBargeIn: false
           })
@@ -789,13 +911,77 @@ export const actions = actionTree(
       }
     },
 
+    /**
+     * Open the codx-junior assistant: a per-project chat that is always the
+     * same conversation, so "Alexa" remembers the workspace context across
+     * calls without mixing the assistant into a task chat.
+     *
+     * Invoked by the global microphone in the top bar. It starts the call
+     * immediately (no setup step); the existing setup panel remains the entry
+     * point for voice calls attached to a specific chat.
+     */
+    async openAssistant({ dispatch, commit }) {
+      const project = $storex.projects.activeProject
+      if (!project) {
+        $storex.ui.addNotification({
+          text: 'Open a project before talking to the assistant.',
+          type: 'warning'
+        })
+        return null
+      }
+      const name = 'codx-junior assistant'
+      if (!($storex.chats.allChats || []).length) {
+        try {
+          await $storex.chats.loadChats()
+        } catch (error) {
+          console.warn('[voice] could not load chats for the assistant', error)
+        }
+      }
+      let chat = ($storex.chats.allChats || []).find(candidate =>
+        (candidate.name || '').toLowerCase() === name &&
+        (candidate.board || '') === 'codx-junior'
+      )
+      if (!chat) {
+        try {
+          chat = await $storex.chats.createNewChat({
+            name,
+            description:
+              'Voice assistant conversation: projects, tasks, settings and support.',
+            mode: 'chat',
+            board: 'codx-junior',
+            column: 'assistant',
+            profiles: [],
+            meta_data: { assistant: true }
+          })
+        } catch (error) {
+          commit('setError', error)
+          $storex.ui.addNotification({
+            text: `Could not open the assistant: ${error.message || error}`,
+            type: 'error'
+          })
+          return null
+        }
+      }
+      if (!chat?.id) return null
+      try {
+        await $storex.chats.loadChat({
+          id: chat.id,
+          owner_project_id: chat.owner_project_id
+        })
+        $storex.ui.openChat(chat)
+      } catch (error) {
+        console.warn('[voice] could not open the assistant chat', error)
+      }
+      return dispatch('startCall', { chat })
+    },
+
     /** Start a call in a brand new chat (from scratch). */
     async startNewConversation({ dispatch, commit }) {
       try {
         const stamp = new Date().toLocaleString()
         const chat = await $storex.chats.createNewChat({
-          name: `Voice call ${stamp}`,
-          description: 'Voice conversation started from a call.',
+          name: `codx-junior assistant ${stamp}`,
+          description: 'Voice assistant conversation.',
           mode: 'chat',
           profiles: []
         })
@@ -833,6 +1019,7 @@ export const actions = actionTree(
         commit('setLanguage', session.language)
         commit('setLanguageManual', true)
       }
+      if (session.meta?.profile) commit('setProfile', session.meta.profile)
       try {
         await $storex.chats.loadChat({
           id: session.chat_id,
@@ -868,16 +1055,23 @@ export const actions = actionTree(
       }
     },
 
-    /** Create/recreate the microphone capture and start listening. */
-    async startListening({ state, commit, dispatch }) {
+    /**
+     * Start (or resume) microphone capture.
+     *
+     * `background` keeps the microphone open while the assistant is THINKING
+     * without changing the visible status: a human can interrupt a pause
+     * before the first token, and the model must yield immediately.
+     */
+    async startListening({ state, commit, dispatch }, { background = false } = {}) {
       if (!state.session || state.session.status !== 'active') return
       if (state.muted) {
         commit('setStatus', 'idle')
         return
       }
-      if (['thinking', 'transcribing', 'speaking', 'switching', 'connecting'].includes(state.status)) {
+      if (['transcribing', 'speaking', 'switching', 'connecting'].includes(state.status)) {
         return
       }
+      if (state.status === 'thinking' && !background) return
       const support = state.support?.speechRecognition
         ? state.support
         : detectVoiceSupport(window, navigator)
@@ -917,7 +1111,9 @@ export const actions = actionTree(
         commit('setCaptureMode', capture.getMode())
       }
       commit('setError', null)
-      commit('setStatus', 'listening')
+      if (!background && state.status !== 'thinking') {
+        commit('setStatus', 'listening')
+      }
       try {
         await capture.start()
       } catch (error) {
@@ -944,7 +1140,7 @@ export const actions = actionTree(
       } else {
         commit('setError', null)
         if (state.status === 'speaking') dispatch('startBargeMonitor')
-        await dispatch('startListening')
+        await dispatch('startListening', { background: state.status === 'thinking' })
       }
     },
 
@@ -970,20 +1166,37 @@ export const actions = actionTree(
 
     /** Final transcript: command, or a normal chat message. */
     async handleFinalTranscript({ state, commit, dispatch }, text) {
-      const value = String(text || '').trim()
+      let value = String(text || '').trim()
       if (!value) return
       if (!state.session || state.session.status !== 'active') return
-      if (['thinking', 'transcribing', 'switching', 'speaking'].includes(state.status)) return
+      if (['transcribing', 'switching'].includes(state.status)) return
+
+      // Barge-in: the detector heard the first words before the assistant
+      // stopped. Prepend them so the user's sentence is complete.
+      const seed = takeBargeSeed()
+      if (seed && !value.toLowerCase().startsWith(seed.toLowerCase())) {
+        value = `${seed} ${value}`.trim()
+      }
 
       if (parseEndCommand(value)) {
+        await dispatch('interruptTurn', {
+          reason: 'stopped',
+          startListening: false
+        })
         return dispatch('endCall', { reason: 'voice command', announce: true })
       }
       const command = parseSwitchCommand(value)
       if (command.matched) {
+        if (state.responding || ['thinking', 'speaking'].includes(state.status)) {
+          await dispatch('interruptTurn', {
+            reason: 'user_spoke',
+            startListening: false
+          })
+        }
         const handled = await dispatch('switchByQuery', command.query)
         if (handled !== false) return handled
         // No chat matches the name: it may be a normal instruction ("switch
-        // to the develop branch"), so let the agent answer it.
+        // to the develop branch"), so let the conversation answer it.
       }
       return dispatch('sendTranscript', value)
     },
@@ -1017,9 +1230,15 @@ export const actions = actionTree(
     async switchToChat({ state, commit, dispatch }, { chat, reason = '' } = {}) {
       if (!state.session || state.session.status !== 'active') return
       if (!chat?.id) return
-      if (['thinking', 'transcribing'].includes(state.status)) {
-        // Moving mid-turn would leave the answer in the old chat while the
-        // call listens in the new one.
+      // A running answer is stopped exactly like a barge-in: the partial stays
+      // in the old chat and the call moves on.
+      if (state.responding || ['thinking', 'speaking'].includes(state.status)) {
+        await dispatch('interruptTurn', {
+          reason: 'user_spoke',
+          startListening: false
+        })
+      }
+      if (state.status === 'transcribing') {
         commit('setError', 'Wait for the current answer before switching chats.')
         $storex.ui.addNotification({
           text: 'Wait for the current answer before switching chats.',
@@ -1050,6 +1269,9 @@ export const actions = actionTree(
         commit('setChatId', response.session.chat_id)
         commit('setPendingSwitch', null)
         commit('setInterim', '')
+        // The destination chat brings its own active profile; a call resumed
+        // there must talk as that profile, not as the previous chat's one.
+        commit('setProfile', response.chat?.profiles?.[0] || '')
         // Open the destination chat so the transcript follows the call.
         try {
           await $storex.chats.loadChat({
@@ -1209,18 +1431,21 @@ export const actions = actionTree(
       await startLevelBargeMonitor({ state, commit, dispatch })
     },
 
-    async handleBargeIn({ state, commit, dispatch }) {
-      if (state.status !== 'speaking' || state.muted) return
-      speechGeneration++
-      stopBargeMonitor()
-      if (player) {
-        try { player.stop() } catch (error) { /* already stopped */ }
-      }
-      commit('setInterim', '')
+    async handleBargeIn({ state, commit, dispatch }, { heard = '' } = {}) {
+      if (state.muted) return
+      if (state.status !== 'speaking' && !state.responding) return
+      // The detector already heard the beginning of the user's sentence; the
+      // capture that starts next completes it.
+      setBargeSeed(heard)
+      await dispatch('interruptTurn', {
+        reason: 'barge_in',
+        startListening: false
+      })
+      commit('setInterim', String(heard || '').trim())
       commit('setStatus', 'listening')
       commit('setError', null)
-      // Let the recognizer release the microphone before the normal capture
-      // starts again (otherwise the two engines can race for the device).
+      // Let the barge recognizer release the microphone before the normal
+      // capture starts again (otherwise the two engines race for the device).
       await new Promise(resolve => setTimeout(resolve, 120))
       await dispatch('startListening')
     },
@@ -1257,6 +1482,10 @@ export const actions = actionTree(
       }
       const preview = speechPreview(value)
       if (!preview) return
+      // An explicit announcement/replay owns the audio: drop any sentence still
+      // queued from the live answer.
+      clearSpeechQueue()
+      turnSettled = true
       // Never keep the normal recognizer running while the barge detector
       // starts its own: two SpeechRecognition instances fight for the mic.
       await dispatch('stopListening')
@@ -1305,6 +1534,11 @@ export const actions = actionTree(
     },
 
     async stopSpeaking({ state, commit, dispatch }) {
+      // Stopping a live answer is the same intent as barge-in: the server must
+      // stop generating and mark the partial message, not only silence it.
+      if (state.responding) {
+        return dispatch('interruptTurn', { reason: 'stopped' })
+      }
       speechGeneration++
       disposePlayer()
       player = null
@@ -1315,27 +1549,46 @@ export const actions = actionTree(
     },
 
     /** Post one spoken/typed instruction and wait for the answer. */
+    /**
+     * Post one spoken/typed utterance and start a fluent voice turn.
+     *
+     * This never waits for the whole answer: the server streams the assistant
+     * message through `message-event`, `handleStreamingReply` speaks complete
+     * sentences as they appear, and the microphone stays open while the model
+     * is thinking so the user can take the turn back at any time.
+     */
     async sendTranscript({ state, commit, dispatch }, text) {
       const value = String(text || '').trim()
       if (!value) return
       if (!state.session || state.session.status !== 'active') return
-      if (['thinking', 'transcribing', 'switching'].includes(state.status)) return
+      if (state.status === 'transcribing' || state.status === 'switching') return
       const chat = $storex.chats.chats?.[state.chatId]
       if (!chat) {
         commit('setError', 'The call chat is not loaded')
         return
       }
 
-      // A typed instruction may arrive while the previous answer is still
-      // being spoken: stop the audio before starting the new turn.
+      // If an answer is still being generated or spoken, the user just took
+      // the turn: cancel it before starting the new one, exactly like barge-in.
+      if (state.responding || ['thinking', 'speaking'].includes(state.status)) {
+        await dispatch('interruptTurn', {
+          reason: 'user_spoke',
+          startListening: false
+        })
+      }
+
       disposePlayer()
-      await dispatch('stopListening')
+      resetSpeechStream()
+      turnSettled = false
+      const turn = ++conversationTurn
+      currentReplyMessage = null
+      commit('setResponding', true)
+      commit('setInterrupted', false)
+      commit('setSpokenText', '')
       commit('setStatus', 'thinking')
       commit('setInterim', '')
       commit('setError', null)
       commit('setLevel', 0)
-      abortTurn()
-      turnAbort = new AbortController()
 
       const userMessage = {
         role: 'user',
@@ -1349,6 +1602,7 @@ export const actions = actionTree(
           voice: {
             session_id: state.session.session_id,
             language: state.language,
+            mode: 'conversation',
             source: 'voice'
           }
         }
@@ -1357,74 +1611,249 @@ export const actions = actionTree(
       try {
         await $storex.chats.addMessage({ chat, message: userMessage })
         $storex.chats.startChatProcessing({ chatId: chat.id })
-        await $storex.projects.chatWihProject(chat)
-        dispatch('startProgressNarration', {
-          chatId: chat.id,
-          userMessageId: userMessage.doc_id
-        })
-        const reply = await waitForAssistantReply({
+
+        // Start the watcher BEFORE the request: the first streamed event may
+        // arrive while the browser is still asking for microphone access.
+        const controller = new AbortController()
+        abortReplyWatch()
+        replyWatchAbort = controller
+        const watched = watchAssistantReply({
           store: $storex,
           chatId: chat.id,
           userMessageId: userMessage.doc_id,
-          signal: turnAbort.signal
+          signal: controller.signal,
+          onUpdate: reply =>
+            dispatch('handleStreamingReply', { reply, turn })
         })
-        await dispatch('stopProgressNarration')
-        commit('setLastReply', reply)
-        if (reply?.error) {
-          await dispatch('announce', `The task failed: ${reply.error}`)
-        } else {
-          await dispatch('speak', { text: reply?.content || 'Done. The answer is in the chat.' })
-        }
-        try {
-          await $storex.api.voice.recordTurn(state.session.session_id, {
+        const requested = $storex.api.voice
+          .reply(state.session.session_id, {
             user_message_id: userMessage.doc_id,
-            assistant_message_id: reply?.doc_id || null,
-            user_text: value,
-            assistant_text: reply?.content || ''
+            text: value,
+            language: state.language,
+            profile: state.profile || undefined,
+            screen_path: window.location?.pathname || '',
+            screen_title: document.title || ''
           })
-        } catch (recordError) {
-          console.warn('[voice] could not record the turn', recordError)
-        }
-        // Always refresh the session: a tool may have requested a switch even
-        // when recording the turn failed.
-        try {
-          const refreshed = await $storex.api.voice.getSession(state.session.session_id)
-          if (refreshed?.session) {
-            commit('setSession', refreshed.session)
-            commit('setPendingSwitch', refreshed.session.pending_switch || null)
-          }
-        } catch (sessionError) {
-          console.warn('[voice] could not refresh the call session', sessionError)
-        }
-        // A tool may have asked to move the call; apply it after the answer.
-        if (state.pendingSwitch?.chat_id) {
-          const target = state.pendingSwitch
-          commit('setPendingSwitch', null)
-          await dispatch('switchToChat', {
-            chat: { id: target.chat_id, name: target.chat_name },
-            reason: target.reason || 'assistant requested'
+          .then(() => {
+            // Success: keep the race open. The watcher is the source of truth
+            // for the streamed message and resolves when it is done.
+            return new Promise(() => {})
           })
-        }
+
+        // Keep the microphone open while the model thinks. The visible status
+        // stays "thinking"; a final transcript cancels this turn. Do not await
+        // it: a permission prompt must not delay the first streamed sentence.
+        dispatch('startListening', { background: true })
+
+        const reply = await Promise.race([watched, requested])
+        if (turn !== conversationTurn) return null
+        abortReplyWatch()
+        await dispatch('handleConversationDone', { reply, turn })
         return reply
       } catch (error) {
+        if (turn !== conversationTurn) return null
         if (error?.name === 'AbortError') return null
-        console.error('[voice] turn failed', error)
+        console.error('[voice] conversation turn failed', error)
+        abortReplyWatch()
+        turnSettled = true
+        commit('setResponding', false)
         commit('setError', error)
-        commit('setStatus', 'error')
+        const message = String(
+          error?.response?.data?.detail || error?.message || error
+        )
         if (state.session?.status === 'active') {
-          await dispatch('announce', `Something went wrong: ${error.message || error}`)
+          commit('setStatus', 'error')
+          await dispatch('announce', `Something went wrong: ${message}`)
           await dispatch('startListening')
         }
         return null
+      }
+    },
+
+    /**
+     * Feed one streamed assistant state into the sentence speaker.
+     */
+    handleStreamingReply({ state, commit, dispatch }, { reply, turn } = {}) {
+      if (turn !== conversationTurn || !reply) return
+      currentReplyMessage = reply
+      commit('setLastReply', reply)
+      if (!speechStream) resetSpeechStream()
+      const chunks = speechStream.update(reply.content || '')
+      for (const chunk of chunks) {
+        dispatch('enqueueSpeech', chunk)
+      }
+    },
+
+    /**
+     * Flush the last sentence and close the turn once playback drains.
+     */
+    async handleConversationDone({ state, commit, dispatch }, { reply, turn } = {}) {
+      if (turn !== conversationTurn || !reply) return
+      currentReplyMessage = reply
+      turnSettled = true
+      commit('setLastReply', reply)
+      commit('setResponding', false)
+      if (!speechStream) resetSpeechStream()
+      const chunks = speechStream.finish(reply.content || '')
+      for (const chunk of chunks) {
+        dispatch('enqueueSpeech', chunk)
+      }
+      if (!speechQueue.length && !speechWorker) {
+        await dispatch('finishSpeechTurn')
+      }
+      // The server recorded the pair already; refresh the call counters so the
+      // recovery list and the compact call summary stay current.
+      try {
+        const sessionId = state.session?.session_id
+        if (!sessionId) return
+        const refreshed = await $storex.api.voice.getSession(sessionId)
+        if (refreshed?.session && state.session?.session_id === refreshed.session.session_id) {
+          commit('setSession', refreshed.session)
+        }
+      } catch (error) {
+        console.warn('[voice] could not refresh the call session', error)
+      }
+    },
+
+    /**
+     * Queue one sentence for playback. The first sentence pauses the normal
+     * recognizer and starts the barge-in monitor; later sentences append.
+     */
+    enqueueSpeech({ state, commit, dispatch }, text) {
+      const value = String(text || '').trim()
+      if (!value) return
+      if (!state.session || state.session.status !== 'active') return
+      if (state.muted) return
+      const canSpeak =
+        state.support.speechSynthesis ||
+        state.capabilities?.synthesis?.available
+      if (!canSpeak) return
+      speechQueue.push(value)
+      return dispatch('drainSpeechQueue')
+    },
+
+    /**
+     * Speak the queued sentences sequentially. A new turn or a barge-in bumps
+     * `speechQueueGeneration`, which makes the loop abandon its stale queue.
+     */
+    async drainSpeechQueue({ state, commit, dispatch }) {
+      if (speechWorker) return
+      speechWorker = true
+      const generation = speechQueueGeneration
+      try {
+        if (!speechQueue.length) return
+        if (state.status !== 'speaking' && !state.muted) {
+          await dispatch('stopListening')
+          commit('setStatus', 'speaking')
+          dispatch('startBargeMonitor')
+        }
+        while (
+          speechQueue.length &&
+          generation === speechQueueGeneration &&
+          state.session?.status === 'active'
+        ) {
+          const text = speechQueue.shift()
+          recentSpeechText = `${recentSpeechText} ${text}`.trim().slice(-600)
+          currentSpeechText = recentSpeechText
+          const serverAudio =
+            state.useServerVoice && state.capabilities?.synthesis?.available
+              ? async speech => {
+                  const blob = await $storex.api.voice.speech({
+                    text: speech,
+                    language: state.language,
+                    speed: 1
+                  })
+                  return blob
+                }
+              : null
+          try {
+            await ensurePlayer().speak(text, {
+              language: state.language,
+              serverAudio
+            })
+          } catch (error) {
+            console.warn('[voice] sentence playback failed', error)
+          }
+          spokenText = `${spokenText} ${text}`.trim()
+          commit('setSpokenText', spokenText)
+        }
       } finally {
-        await dispatch('stopProgressNarration')
-        turnAbort = null
+        speechWorker = null
+        if (generation === speechQueueGeneration) {
+          if (turnSettled && !speechQueue.length) {
+            dispatch('finishSpeechTurn')
+          }
+        }
+      }
+    },
+
+    /**
+     * Restore listening after the answer has been fully spoken.
+     */
+    async finishSpeechTurn({ state, commit, dispatch }) {
+      if (!turnSettled || speechWorker || speechQueue.length) return
+      stopBargeMonitor()
+      if (state.session?.status === 'active' && !state.muted) {
+        commit('setStatus', 'listening')
+        commit('setError', null)
+        await dispatch('startListening')
+      } else if (state.session?.status === 'active') {
+        commit('setStatus', 'idle')
+      }
+    },
+
+    /**
+     * Stop the live turn and tell the server where the user cut in.
+     *
+     * Barge-in is never "just stop the audio": the partial answer is marked as
+     * interrupted in the chat and the next turn receives that marker, which is
+     * what lets the profile rethink instead of repeating itself.
+     */
+    async interruptTurn({ state, commit, dispatch }, { reason = 'barge_in', startListening = true } = {}) {
+      const session = state.session
+      if (!session || session.status !== 'active') return
+      const assistantId = currentReplyMessage?.doc_id || ''
+      const spoken = spokenText || ''
+      const wasActive =
+        state.responding || ['thinking', 'speaking'].includes(state.status)
+
+      conversationTurn++
+      turnSettled = true
+      abortReplyWatch()
+      clearSpeechQueue()
+      disposePlayer()
+      dispatch('stopProgressNarration')
+      commit('setResponding', false)
+      if (wasActive) commit('setInterrupted', true)
+
+      if (wasActive) {
+        const payload = {
+          message_id: assistantId || undefined,
+          spoken_chars: spoken.length,
+          spoken_text: spoken,
+          reason
+        }
+        $storex.api.voice
+          .interrupt(session.session_id, payload)
+          .catch(error => console.warn('[voice] could not mark the interruption', error))
+      }
+      currentReplyMessage = null
+
+      if (startListening) {
+        commit('setStatus', 'listening')
+        await dispatch('startListening')
       }
     },
 
     /** Typed fallback for browsers without a working microphone. */
     async sendTyped({ dispatch }, text) {
       return dispatch('sendTranscript', text)
+    },
+
+    /** Choose the role the assistant speaks as (applies from the next turn). */
+    async setProfile({ commit }, profile) {
+      commit('setProfile', profile)
+      return true
     },
 
     async setLanguage({ commit, state, dispatch }, language) {
@@ -1510,7 +1939,19 @@ export const actions = actionTree(
       }
       startAttempt++
       await dispatch('stopProgressNarration')
-      abortTurn()
+      if (state.responding) {
+        await dispatch('interruptTurn', {
+          reason: 'stopped',
+          startListening: false
+        })
+      }
+      conversationTurn++
+      turnSettled = true
+      abortReplyWatch()
+      clearSpeechQueue()
+      resetSpeechStream()
+      commit('setResponding', false)
+      commit('setInterrupted', false)
       disposeCapture()
       disposePlayer()
       player = null
@@ -1521,6 +1962,7 @@ export const actions = actionTree(
       commit('setMuted', false)
       commit('setInterim', '')
       commit('setLevel', 0)
+      commit('setProfile', '')
       let response = null
       try {
         response = await $storex.api.voice.endSession(session.session_id, {
@@ -1538,7 +1980,7 @@ export const actions = actionTree(
       if (announce) {
         try {
           const currentPlayer = createVoicePlayer()
-          await currentPlayer.speak('Call ended.')
+          await currentPlayer.speak(callPhrase(state.language, 'ended'))
           currentPlayer.stop()
         } catch (error) {
           /* A missing voice engine must not keep the overlay open. */

@@ -107,16 +107,25 @@ class Knowledge:
         except Exception as ex:
             logger.error("Error loading knowledge %s", ex)
 
-    async def reload_path(self, path: str):
+    async def reload_path(self, path: str) -> int:
+        """
+        Index one file (or folder) and return the number of documents indexed.
+
+        Returning the count lets the background change check tell "indexed"
+        apart from "this format produces no documents", so an unsupported file
+        is not retried on every cycle.
+        """
         try:
             documents = self.loader.load(path=path)
             if documents:
                 await self.index_documents(documents, raiseIfError=True)
                 logger.info("reload_path DONE %s %d documents", path, len(documents))
-            else:
-                logger.info("File '%s' produced no documents", path)
+                return len(documents)
+            logger.info("File '%s' produced no documents", path)
+            return 0
         except Exception as e:
             logger.exception("Error in reload_path for %s: %s", path, e)
+            return 0
 
     def get_all_documents(self, include=[]):
         return self.get_db().get_all_documents(include=include)
@@ -686,6 +695,21 @@ FROM THIS CONTENT:
         """
         sources = [d.metadata["source"] for d in self.get_db().get_all_sources().values()]
         return sources
+
+    def get_all_sources_metadata(self):
+        """
+        Get the raw source-map entries without building Document objects.
+
+        Returns:
+            Dict of source path -> metadata (last_update, file_mtime_ns, file_md5...).
+        """
+        getter = getattr(self.get_db(), "get_all_sources_metadata", None)
+        if callable(getter):
+            return getter()
+        return {
+            source: document.metadata
+            for source, document in self.get_db().get_all_sources().items()
+        }
 
     def get_db_info(self):
         """Get database information."""

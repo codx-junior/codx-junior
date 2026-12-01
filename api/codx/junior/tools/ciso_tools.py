@@ -503,13 +503,16 @@ def secrets_list(**kwargs) -> ToolResponse:
             logs=["CISO secrets: 0 declared"],
         )
     rows = [
-        "| Name | Source | Status | Allowed tools | Description |",
-        "| --- | --- | --- | --- | --- |",
+        "| Name | Scope | Source | Status | Allowed tools | Description |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for meta in entries:
         tools = ", ".join(meta.allow_tools) or "-"
+        scope = meta.scope
+        if meta.inherited_from:
+            scope = f"{meta.scope} (from {meta.inherited_from})"
         rows.append(
-            f"| `{meta.name}` | {meta.source} | {meta.status} | {tools} | "
+            f"| `{meta.name}` | {scope} | {meta.source} | {meta.status} | {tools} | "
             f"{meta.description or '-'} |"
         )
     rows.append("")
@@ -518,10 +521,18 @@ def secrets_list(**kwargs) -> ToolResponse:
         '`{"command": "docker login --password-stdin registry.local", '
         '"stdin": "{{secret:NAME}}"}`. A handle inside `command` is rejected.'
     )
+    rows.append("")
+    rows.append(
+        "Scope: `project` secrets live in `<project>/.codx/secrets` and only that "
+        "project reads them; `global` ones live in `~/.codx-junior/secrets` and "
+        "every project reads them. When both declare the same name the PROJECT "
+        "declaration wins (value and grants), so a project overrides an "
+        "inherited credential."
+    )
     return ToolResponse(
         user_response="\n".join(rows),
         llm_response="\n".join(
-            f"- {meta.name} [{meta.source}] {meta.status}" for meta in entries
+            f"- {meta.name} [{meta.scope}] {meta.status}" for meta in entries
         ),
         logs=[f"CISO secrets: {len(entries)} declared"],
     )

@@ -28,6 +28,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from codx.junior.api.global_settings import is_admin_user
+from codx.junior.chat.assistant_guard import (
+    AI_SOURCE,
+    GUARD_SOURCE,
+    guarded_completion,
+    guarded_reply,
+)
+from codx.junior.chat.chat_context import SETUP_CONTEXT, assistant_system_prompt
 from codx.junior.features import describe as describe_features
 from codx.junior.global_settings import (
     get_model,
@@ -255,6 +262,19 @@ def _qa_answer(message: str, context: Optional[Dict[str, Any]] = None) -> str:
     )
 
 
+#: Endpoint-specific rules appended to the `codx-junior-settings` system prompt.
+#: The assistant is NOT a coding agent: it runs with the restricted built-in
+#: profile and the `setup` context, and the guard below enforces that in code.
+SETUP_ASSISTANT_RULES = (
+    "## SETUP ASSISTANT (first-run wizard)\n"
+    "You help a developer install and configure a self-hosted codx-junior "
+    "workspace: adding a project, connecting an OpenAI-compatible model, and "
+    "troubleshooting first-run issues. Be concise (under 180 words), concrete "
+    "and friendly. Never invent API keys or share secrets. A project is "
+    "required; an AI provider is optional."
+)
+
+
 def _ai_answer(message: str, history: Optional[List[Dict[str, str]]] = None) -> Optional[str]:
     """Ask the configured model for a setup answer. Returns None if unavailable."""
     settings = read_global_settings()
@@ -281,14 +301,12 @@ def _ai_answer(message: str, history: Optional[List[Dict[str, str]]] = None) -> 
     )
     messages = [{
         "role": "system",
-        "content": (
-            "You are codx-junior's setup assistant. You help a developer install "
-            "and configure a self-hosted codx-junior workspace: adding a project, "
-            "connecting an OpenAI-compatible model, and troubleshooting first-run "
-            "issues. Be concise (under 180 words), concrete and friendly. Never "
-            "invent API keys or share secrets. A project is required; an AI "
-            "provider is optional."
-        ),
+        # `tools=[]`: this endpoint dispatches NO tools. Without it the prompt
+        # (built from the `codx-junior-settings` profile) told the model it had
+        # `settings_read`/`settings_propose`, and the model answered with an
+        # inline `<｜｜DSML｜｜invoke …>` block the panel rendered as raw text.
+        "content": assistant_system_prompt(SETUP_CONTEXT, extra=SETUP_ASSISTANT_RULES,
+                                          tools=[]),
     }]
     for item in (history or [])[-6:]:
         role = item.get("role")
@@ -296,13 +314,16 @@ def _ai_answer(message: str, history: Optional[List[Dict[str, str]]] = None) -> 
         if role in ("user", "assistant") and content:
             messages.append({"role": role, "content": content[:4000]})
     messages.append({"role": "user", "content": message})
-    response = client.chat.completions.create(
-        model=model.ai_model or model.name,
-        messages=messages,
+    # The model is reached through the sanctioned entry point only: it dispatches
+    # the completion and sanitizes the answer (assistant_guard.guarded_completion).
+    answer, _blocked = guarded_completion(
+        SETUP_CONTEXT,
+        client,
+        model.ai_model or model.name,
+        messages,
         temperature=0.2,
     )
-    answer = response.choices[0].message.content if response.choices else ""
-    return (answer or "").strip() or None
+    return answer or None
 
 
 @router.post("/assistant")
@@ -315,13 +336,31 @@ async def setup_assistant(
     if not message:
         raise HTTPException(status_code=422, detail="Write a question first.")
     ai = _ai_state()
-    if ai["configured"]:
-        try:
-            answer = await asyncio.to_thread(_ai_answer, message, payload.history)
-            if answer:
-                return {"answer": answer, "source": "ai", "configured": True}
-        except Exception as ex:
-            logger.warning("setup assistant AI call failed, using QA: %s", ex)
+    # RESTRICTED assistant: every turn goes through `guarded_reply`, the single
+    # sanctioned entry point: a code/command request is answered with the
+    # `codx-junior-settings` refusal and the model is NEVER called, and an answer
+    # that dumped a program is replaced by the same refusal.
+    # See codx.junior.chat.assistant_guard.
+    generate = (
+        (lambda: _ai_answer(message, payload.history))
+        if ai["configured"]
+        else None
+    )
+    try:
+        answer, source = await asyncio.to_thread(
+            guarded_reply, SETUP_CONTEXT, message, generate
+        )
+    except Exception as ex:
+        logger.warning("setup assistant AI call failed, using QA: %s", ex)
+        answer, source = "", ""
+    if source == GUARD_SOURCE:
+        return {
+            "answer": answer,
+            "source": GUARD_SOURCE,
+            "configured": bool(ai["configured"]),
+        }
+    if source == AI_SOURCE and answer:
+        return {"answer": answer, "source": AI_SOURCE, "configured": True}
     return {
         "answer": _qa_answer(message, payload.context),
         "source": "qa",

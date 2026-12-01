@@ -25,13 +25,14 @@ test('the Home launcher goes through the unified opener', () => {
   assert.doesNotMatch(sidebar, /handleNavigateToHome\(\) \{[\s\S]{0,120}?\$router\.push/)
 })
 
-test('the Harness diagnostics launcher opens like Git and File Explorer', () => {
+test('the Harness launcher is gone from the apps menu', () => {
   const sidebar = read('src/components/layout/AppsSection.vue')
 
-  assert.match(sidebar, /label="Harness"[\s\S]{0,160}?@click="handleNavigateToHarness"/)
-  assert.match(sidebar, /handleNavigateToHarness\(\) \{\s*this\.openApp\('harness'\)\s*\}/)
+  // The harness has its own mode view: it is not an app entry anymore.
+  assert.doesNotMatch(sidebar, /label="Harness"/)
+  assert.doesNotMatch(sidebar, /handleNavigateToHarness/)
 
-  // Parity check: the reference launchers use the very same helper.
+  // Parity check: the remaining launchers still use the very same helper.
   for (const handler of ['handleNavigateToGitView', 'handleNavigateToFileExplorer']) {
     assert.match(
       sidebar,
@@ -39,4 +40,33 @@ test('the Harness diagnostics launcher opens like Git and File Explorer', () => 
       `${handler} must keep using openApp()`
     )
   }
+})
+
+test('the Coworking launcher opens the app, not the company section', () => {
+  const sidebar = read('src/components/layout/AppsSection.vue')
+
+  // The handler must be the bare unified opener: a dockview TAB on desktop and
+  // the app VIEW in single/mobile mode. It used to short-circuit to
+  // `company-home` with `section: 'coworking'`, so the entry always landed on
+  // the company workplace in every mode.
+  assert.match(
+    sidebar,
+    /handleNavigateToCoworking\(\) \{\s*this\.openApp\('browser-sessions'\)\s*\}/
+  )
+  const handler = sidebar.match(/handleNavigateToCoworking\(\) \{([\s\S]*?)\n    \},/)
+  assert.ok(handler, 'handleNavigateToCoworking must stay a simple handler')
+  assert.doesNotMatch(handler[1], /company-home/, 'no company redirect in the launcher')
+  assert.doesNotMatch(handler[1], /section: 'coworking'/, 'no company section in the launcher')
+})
+
+test('the Coworking app has both a desktop panel and a single-mode route', () => {
+  const apps = read('src/config/apps.js')
+  const router = read('src/router/index.ts')
+
+  // `browser-sessions` is what the launcher opens. Desktop mode resolves the
+  // registry entry into a dockview panel; single mode pushes its `route`.
+  assert.match(apps, /'browser-sessions': \{[\s\S]{0,220}?route: \(\) => \(\{ name: 'browsers' \}\)/)
+  assert.match(router, /name: 'browsers', component: BrowsersSessionManager/)
+  // …and the route is mounted under the company/workspace prefix as well.
+  assert.match(router, /const ADVANCED_ROUTES = PROJECT_ROUTES\.map/)
 })

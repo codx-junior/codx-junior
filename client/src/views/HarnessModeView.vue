@@ -21,9 +21,9 @@ import HarnessModeSidebar from '@/components/harness/mode/HarnessModeSidebar.vue
 import HarnessHome from '@/components/harness/mode/HarnessHome.vue'
 import HarnessSessionView from '@/components/harness/mode/HarnessSessionView.vue'
 import {
-  DEFAULT_HARNESS_WORKSPACE,
   followUpProfiles,
   modeForProfiles,
+  normalizeWorkspace,
   tierProfileName as tierProfileForMode
 } from '@/utils/harnessMode.js'
 
@@ -45,10 +45,40 @@ const localModels = ref([])
 const homeRef = ref(null)
 const sessionRef = ref(null)
 
-let pollTimer = null
+// Live updates: the harness service broadcasts `codx-junior-harness-sessions`
+// when a session is created, updated (a turn started/finished, a follow-up was
+// queued) or archived, so this view loads the list ONCE on mount and follows
+// the socket from then on. No interval, no idle requests.
+const HARNESS_SESSIONS_EVENT = 'codx-junior-harness-sessions'
+let socketSubscribed = false
+let socketRetryTimer = null
 
 const isMobile = computed(() => $storex.ui.isMobile)
 const project = computed(() => $storex.projects.activeProject)
+
+/**
+ * Projects the harness works in besides the active one.
+ *
+ * The composer selector adds a project here instead of switching the active
+ * project: the app keeps running in the active workspace and the chosen project
+ * (a child project, typically) becomes a node of the left bar and the project
+ * the next ticket runs in.
+ */
+const workingProjects = computed(() => {
+  const byId = $storex.projects?.allProjectsById || {}
+  return ($storex.harness.workingProjects || [])
+    .map(id => byId[id])
+    .filter(item => item?.project_id)
+})
+
+// Project the NEXT ticket runs in. Empty means "the active project".
+const workingProjectId = ref('')
+const composerProject = computed(() => {
+  const chosen = workingProjects.value.find(
+    item => String(item.project_id) === String(workingProjectId.value)
+  )
+  return chosen || project.value
+})
 const projects = computed(() => {
   const all = $storex.projects.allProjects || []
   const visible = $storex.company?.visibleProjectIds
@@ -63,17 +93,36 @@ const projects = computed(() => {
 })
 
 // ── Branch + workspace selector ────────────────────────────────────────────
-// The ticket is bound to a branch of the project and runs either in an isolated
-// task worktree cut from it (`worktree`, default) or in the project checkout on
-// that branch (`current`). The choice is persisted by the backend and honoured
+// The ticket runs on a branch of the project: an isolated task worktree cut
+// from it (`worktree`, default) or the project checkout on it (`current`). The
+// composer has NO branch selector, so the ticket is bound to the branch checked
+// out in the project (a `?branch=` deep link, or the "+" of a branch node, still
+// preselects another one). The choice is persisted by the backend and honoured
 // by every follow-up turn.
 const branches = ref([])
 const currentBranch = ref('')
 const selectedBranch = ref('')
-const workspaceMode = ref(DEFAULT_HARNESS_WORKSPACE)
+// The choice belongs to the project, not to the page: it is stored so the
+// toggle survives a reload instead of silently falling back to the default
+// while the composer keeps saying something else.
+const WORKSPACE_STORAGE_KEY = 'codx-junior:harness-workspace'
+
+function workspaceStorageKey(projectId = '') {
+  return `${WORKSPACE_STORAGE_KEY}:${String(projectId || 'default')}`
+}
+
+function storedWorkspaceMode(projectId = '') {
+  try {
+    return normalizeWorkspace(window.localStorage.getItem(workspaceStorageKey(projectId)), '')
+  } catch (error) {
+    return ''
+  }
+}
+
+const workspaceMode = ref(normalizeWorkspace(storedWorkspaceMode()))
 
 async function loadBranches() {
-  const api = project.value?.$api || $storex.api
+  const api = composerProject.value?.$api || $storex.api
   if (!api?.repo?.branches) return
   try {
     const payload = await api.repo.branches()
@@ -82,9 +131,17 @@ async function loadBranches() {
       .map(item => (typeof item === 'string' ? item : item?.name))
       .filter(Boolean)
     branches.value = [...new Set(list)]
-    currentBranch.value = String(payload?.active_branch || '').trim() || currentBranch.value
+    // `/repo/branches` answers `active_branch` (older payloads: a different
+    // key). Without it the `current` toggle would fall back to the generic
+    // "Current branch" label, so the project store is the last resort.
+    currentBranch.value = String(payload?.active_branch || payload?.current_branch || '').trim()
+      || currentBranch.value
+      || String($storex.projects?.currentBranch || '').trim()
+      || branches.value[0]
+      || ''
   } catch (error) {
     branches.value = []
+    currentBranch.value = currentBranch.value || String($storex.projects?.currentBranch || '').trim()
   }
   // A deep link (`?branch=`) preselects the branch of the ticket.
   const requested = String(route.query.branch || '').trim()
@@ -95,18 +152,34 @@ async function loadBranches() {
   }
 }
 
-/** Branch picked in the composer. */
-function selectBranch(branch) {
-  selectedBranch.value = String(branch || '')
-}
-
 /** Where the next chat runs: isolated `worktree` or the project `current` branch. */
 function selectWorkspaceMode(value) {
-  workspaceMode.value = String(value || '') === 'current' ? 'current' : DEFAULT_HARNESS_WORKSPACE
+  workspaceMode.value = normalizeWorkspace(value)
+  try {
+    window.localStorage.setItem(workspaceStorageKey(project.value?.project_id), workspaceMode.value)
+  } catch (error) {
+    // Storage disabled (private mode): the toggle still applies to this page.
+  }
 }
 
-watch(() => project.value?.project_id, () => { loadBranches() }, { immediate: true })
+watch(() => project.value?.project_id, (projectId) => {
+  const stored = storedWorkspaceMode(projectId)
+  if (stored) workspaceMode.value = stored
+  // The working projects belong to the active project: restore its list and
+  // drop a composer target that is no longer part of it.
+  $storex.harness.restoreWorkingProjects(projectId)
+  if (workingProjectId.value && !($storex.harness.workingProjects || []).includes(workingProjectId.value)) {
+    workingProjectId.value = ''
+  }
+  loadBranches()
+}, { immediate: true })
 
+// The composer project changed (the user picked a working project): its
+// branches are the ones the ticket will be based on.
+watch(() => composerProject.value?.project_id, (current, previous) => {
+  if (current === previous) return
+  loadBranches()
+})
 const sessions = computed(() => $storex.harness.sessions || [])
 const runningCount = computed(() => $storex.harness.runningCount || 0)
 const activeSessionId = computed(() => $storex.harness.activeSessionId || '')
@@ -122,10 +195,20 @@ const chat = computed(() => {
 })
 const isLive = computed(() => String(session.value?.phase || '').toLowerCase() === 'running')
 // The list entry is the freshest phase/timing source (the detail's `session`
-// is a snapshot taken when it was loaded). Comparing both tells the poll when
-// a turn started or finished and the detail (diff/files) must be reloaded.
+// is a snapshot taken when it was loaded). Comparing both tells when a turn
+// started or finished — pushed by the socket — so the detail (diff/files) is
+// reloaded at the right moment and never on a timer.
 const listedSession = computed(() =>
   sessions.value.find(item => item.session_id === activeSessionId.value) || null
+)
+
+watch(
+  () => String(listedSession.value?.phase || ''),
+  (phase, previous) => {
+    if (!activeSessionId.value || !phase || phase === previous) return
+    if (String(detail.value?.session?.phase || '').toLowerCase() === phase) return
+    $storex.harness.loadSession({ id: activeSessionId.value, silent: true }).catch(() => {})
+  }
 )
 const loadingSessions = computed(() => $storex.harness.loadingSessions)
 const loadingSession = computed(() => $storex.harness.loadingSession)
@@ -204,6 +287,69 @@ function applyRouteSession() {
   selectSession(requested, { updateRoute: false })
 }
 
+/**
+ * "New chat" from any launcher (left bar, sidebar menu, avatar menu, mobile
+ * menu) must land on the composer, never on the last visited session.
+ *
+ * The store already cleared `activeSessionId`, which is what makes an unmounted
+ * view render `HarnessHome`; this watcher runs `newSession()` for the view that
+ * IS mounted, dropping the `?session=` query as well so a later remount cannot
+ * resume the previous session.
+ */
+watch(
+  () => $storex.harness.newSessionRequest,
+  (value, previous) => {
+    if (!value || value === previous) return
+    newSession()
+  }
+)
+
+function socketManager() {
+  return $storex.api?.socket || project.value?.$api?.socket || null
+}
+
+/**
+ * Apply one harness session socket event to the store.
+ *
+ * The server ships the changed summary (created/updated) or the ids that left
+ * the list (removed), so the cached tree is patched in place; only a coarse
+ * `changed` ends in ONE debounced list request.
+ */
+function onSessionsEvent(data) {
+  $storex.harness.onSessionsEvent?.(data)
+}
+
+/**
+ * Reload the list after a reconnect.
+ *
+ * Events emitted while the socket was down are lost, so one request is cheaper
+ * than a tree that silently stays stale. `SocketManager` keeps one listener
+ * per event name and re-attaches them on connect.
+ */
+function onSocketConnect() {
+  $storex.harness.loadSessions?.({ silent: true }).catch(() => {})
+}
+
+function subscribeSessionEvents() {
+  if (socketSubscribed) return true
+  const manager = socketManager()
+  if (!manager) return false
+  manager.on(HARNESS_SESSIONS_EVENT, onSessionsEvent)
+  manager.on('connect', onSocketConnect)
+  socketSubscribed = true
+  return true
+}
+
+function unsubscribeSessionEvents() {
+  if (!socketSubscribed) return
+  const manager = socketManager()
+  if (manager) {
+    manager.off(HARNESS_SESSIONS_EVENT)
+    manager.off('connect')
+  }
+  socketSubscribed = false
+}
+
 async function refresh({ silent = true } = {}) {
   await $storex.harness.loadSessions({ silent })
   if (!activeSessionId.value) return
@@ -226,13 +372,24 @@ onMounted(async () => {
   if (activeSessionId.value && !detail.value) {
     await $storex.harness.loadSession({ id: activeSessionId.value })
   }
-  pollTimer = setInterval(() => {
-    refresh({ silent: true }).catch(() => {})
-  }, 4000)
+  // The socket singleton may still be connecting: retry briefly until it
+  // exists, so the tree follows its events from the first render on.
+  if (!subscribeSessionEvents()) {
+    let attempts = 0
+    socketRetryTimer = setInterval(() => {
+      attempts += 1
+      if (subscribeSessionEvents() || attempts >= 10) {
+        clearInterval(socketRetryTimer)
+        socketRetryTimer = null
+      }
+    }, 1000)
+  }
 })
 
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  if (socketRetryTimer) clearInterval(socketRetryTimer)
+  socketRetryTimer = null
+  unsubscribeSessionEvents()
 })
 
 // ── Navigation ──────────────────────────────────────────────────────────────
@@ -288,10 +445,15 @@ function newSession() {
  */
 function onNewSession(payload = {}) {
   const branch = String(payload?.branch || '').trim()
+  const projectId = String(payload?.project_id || '').trim()
+  // "+" of a project node runs the ticket in THAT project: the active one
+  // clears the composer target, a working one becomes the target.
+  if (projectId) {
+    workingProjectId.value = projectId === String(project.value?.project_id || '') ? '' : projectId
+  }
   if (branch) selectedBranch.value = branch
   newSession()
 }
-
 function closeSession() {
   $storex.harness.selectSession('')
   syncRoute({})
@@ -304,17 +466,21 @@ async function selectProject(target) {
   if (!target?.project_id || target.project_id === project.value?.project_id) return
   mobileSessions.value = false
   actionError.value = ''
-  // The catalogs belong to the previous project until the new one loads.
-  localProfiles.value = []
-  localModels.value = []
-  selectedProfiles.value = []
-  selectedModel.value = ''
+  // The ACTIVE project never changes here: the chosen project becomes the
+  // WORKING project of the next ticket (its own node in the left bar) while the
+  // app keeps running around the current workspace.
+  const projectId = String(target.project_id || '').trim()
+  if (projectId === String(project.value?.project_id || '')) {
+    workingProjectId.value = ''
+    return
+  }
+  mobileSessions.value = false
+  actionError.value = ''
+  $storex.harness.addWorkingProject(projectId)
+  workingProjectId.value = projectId
   try {
-    await $storex.projects.activeProjectChanged(target)
-    $storex.harness.reset()
-    await syncRoute({}, { ...route.params, projectName: target.project_name })
-    await ensureProfilesAndModels()
     await $storex.harness.loadSessions()
+    await loadBranches()
   } catch (ex) {
     actionError.value = errorMessage(ex)
   }
@@ -376,6 +542,9 @@ async function submit(payload) {
       model: selectedModel.value || undefined,
       branch: selectedBranch.value || undefined,
       workspace: workspaceMode.value,
+      // The ticket runs in the composer project: a working (child) project or
+      // the active one. The active project itself is never switched.
+      project_id: composerProject.value?.project_id || undefined,
       attachments
     })
     homeRef.value?.clear?.()
@@ -486,7 +655,6 @@ watch(
         @select-project="selectProject"
         @toggle-collapse="collapsed = !collapsed"
         @diagnostics="openDiagnostics"
-        @settings="openSettings"
         @refresh="refresh({ silent: false })"
       />
     </template>
@@ -513,7 +681,6 @@ watch(
           @select-project="selectProject"
           @toggle-collapse="mobileSessions = false"
           @diagnostics="openDiagnostics"
-          @settings="openSettings"
           @refresh="refresh({ silent: false })"
         />
       </div>
@@ -521,9 +688,11 @@ watch(
 
     <!-- Main pane -->
     <main class="flex-1 min-w-0 h-full relative">
-      <!-- Mobile top bar: sessions drawer + title -->
+      <!-- Mobile top bar. Only the COMPOSER shows it: an open session owns the
+           top bar itself (HarnessSessionView), so the two bars never stack and
+           the header cannot eat a third of the screen. -->
       <div
-        v-if="isMobile"
+        v-if="isMobile && !activeSessionId"
         class="absolute top-0 left-0 right-0 z-20 flex items-center gap-2 px-2 py-1.5 bg-base-200/80 backdrop-blur border-b border-base-content/10"
       >
         <button
@@ -536,14 +705,13 @@ watch(
         </button>
         <span class="text-xs font-semibold truncate">codx-junior HARNESS</span>
         <span v-if="runningCount" class="badge badge-success badge-xs">{{ runningCount }}</span>
+        <!-- The composer is on screen here, so this bar only opens the sessions
+             drawer: "New" would be a no-op. -->
         <span class="grow"></span>
-        <button type="button" class="btn btn-ghost btn-xs" @click="newSession">
-          <i class="fa-solid fa-plus text-[10px]"></i>
-          New
-        </button>
       </div>
 
-      <div class="h-full" :class="isMobile && 'pt-9'">
+      <!-- Only the composer keeps room for the bar above. -->
+      <div class="h-full" :class="isMobile && !activeSessionId && 'pt-9'">
         <HarnessSessionView
           v-if="activeSessionId"
           ref="sessionRef"
@@ -559,6 +727,7 @@ watch(
           :models="models"
           :mode="mode"
           @back="closeSession"
+          @open-sessions="mobileSessions = true"
           @open-chat="openChat"
           @open-git="openGit"
           @open-diagnostics="openDiagnostics"
@@ -571,7 +740,7 @@ watch(
         <HarnessHome
           v-else
           ref="homeRef"
-          :project="project"
+          :project="composerProject"
           :mode="mode"
           :profiles="allProfiles"
           :selected-profiles="selectedProfiles"
@@ -579,11 +748,10 @@ watch(
           :selected-model="selectedModel"
           :creating="creating"
           :error="error"
-          :branches="branches"
           :branch="selectedBranch"
           :current-branch="currentBranch"
           :workspace-mode="workspaceMode"
-          @update:branch="selectBranch"
+          @select-project="selectProject"
           @update:workspace-mode="selectWorkspaceMode"
           @update:mode="setMode"
           @update:profiles="selectedProfiles = $event"

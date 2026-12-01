@@ -34,6 +34,11 @@ from pydantic import BaseModel
 from codx.junior.api import get_current_session
 from codx.junior.engine import CODXJuniorSession
 from codx.junior.model.model import CodxUser
+from codx.junior.provider_secrets import (
+    SecretStorageError,
+    provider_secret_name,
+    store_provider_api_key,
+)
 from codx.junior.project.project_discover import get_all_projects_snapshot
 from codx.junior.security.ciso import vault as ciso_vault
 from codx.junior.security.ciso.policy import resolve_policy
@@ -75,6 +80,18 @@ class SecretPayload(BaseModel):
     # by default -- a credential is not inherited down the folder tree unless the
     # operator says so. Ignored for the global scope, which every project reads.
     share_with_children: bool = False
+
+
+class ProviderKeyPayload(BaseModel):
+    """The API key of an AI provider, stored as a machine-wide secret.
+
+    The provider settings never receive the value: the answer carries the handle
+    (``{{secret:<ProviderName>Key}}``) to write into ``ai_providers``.
+    """
+
+    provider: str
+    api_key: str
+    description: str = ""
 
 
 def _settings_of(session: Optional[CODXJuniorSession]) -> Any:
@@ -363,6 +380,45 @@ def save_secret(
         getattr(user, "username", None) or "project user",
     )
     return {"secrets": saved, "saved": [entry["name"] for entry in saved]}
+
+
+@router.put("/provider-key")
+def save_provider_key(
+    payload: ProviderKeyPayload,
+    user: Optional[CodxUser] = Depends(get_authenticated_user),
+) -> Dict[str, Any]:
+    """Store an AI provider API key in the machine-wide vault.
+
+    Provider settings are global, so the key is a global secret and admins only.
+    The value is written, never returned: the response carries the handle
+    (``{{secret:<ProviderName>Key}}``) that ``ai_providers`` must keep, and
+    ``get_provider_settings`` resolves it when it builds the connection.
+    """
+    if getattr(user, "role", None) != "admin":
+        raise HTTPException(status_code=403, detail="Global secrets are admin only.")
+    provider = (payload.provider or "").strip()
+    if not provider:
+        raise HTTPException(status_code=422, detail="The provider name is required.")
+    try:
+        handle = store_provider_api_key(
+            provider, payload.api_key, description=payload.description
+        )
+    except SecretStorageError as ex:
+        raise HTTPException(status_code=503, detail=str(ex)) from ex
+    name = provider_secret_name(provider)
+    logger.info(
+        "Secrets: provider key for '%s' stored as '%s' by %s",
+        provider,
+        name,
+        getattr(user, "username", None) or "an admin",
+    )
+    return {
+        "provider": provider,
+        "name": name,
+        "handle": handle,
+        "scope": ciso_vault.SCOPE_GLOBAL,
+        "status": "ready",
+    }
 
 
 @router.delete("/{name}")

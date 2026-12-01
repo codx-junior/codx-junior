@@ -4,6 +4,7 @@ import ProjectIcon from '../ProjectIcon.vue'
 import ChatNodeHoverPanel from './ChatNodeHoverPanel.vue'
 import Modal from '../Modal.vue'
 import moment from 'moment'
+import ProgressSignal from '../common/ProgressSignal.vue'
 </script>
 
 <template>
@@ -28,7 +29,9 @@ import moment from 'moment'
             :width="3"
             :project="$chats.getChatWorkingProject(chat)" />
           <div v-if="isUpdating">
-            <span class="loading loading-bars loading-xs shrink-0 text-info"></span>
+            <!-- Spinner while the turn runs; pulsating error dot when the API
+                 connection is lost (see ProgressSignal). -->
+            <ProgressSignal variant="bars" size="xs" />
           </div>
           <ChatIcon v-else :mode="chat.mode" class="text-xs shrink-0" />
           <div :class="unreadCountReactive ? 'text-warning/60' : 'text-success/60'">

@@ -43,11 +43,46 @@ VOICE_NOTICE_KEY = "voice_notice"
 VOICE_USER = "codx-junior"
 
 START_NOTICE = (
-    "Voice call started. Speak (or type) your instruction and I will answer "
-    "aloud. Everything we say is kept in this chat."
+    "codx-junior assistant is listening. Ask about your projects, task status, "
+    "settings or support, and I will answer in short turns. Speak naturally: I "
+    "stop talking as soon as you do. Everything we say is kept in this chat."
 )
 RESUME_NOTICE = "Voice call resumed in this chat. I am listening again."
 END_NOTICE = "Voice call ended. The conversation stays in this chat."
+
+#: Localized notice text. The assistant must speak the user's language, and the
+#: notice is a normal chat message the user reads (and may hear through a
+#: screen reader). English and Spanish are native; other locales fall back to
+#: English until they get a translation.
+NOTICES = {
+    "en": {"started": START_NOTICE, "resumed": RESUME_NOTICE, "ended": END_NOTICE},
+    "es": {
+        "started": (
+            "El asistente de codx-junior está escuchando. Pregunta por tus "
+            "proyectos, el estado de las tareas, la configuración o la ayuda, y "
+            "responderé en turnos cortos. Habla con naturalidad: callo en cuanto "
+            "empiezas a hablar. Todo lo que digamos queda en este chat."
+        ),
+        "resumed": "Llamada reanudada en este chat. Vuelvo a escuchar.",
+        "ended": "Llamada finalizada. La conversación queda en este chat.",
+    },
+}
+
+
+def _language_family(language: Optional[str]) -> str:
+    """Return the ISO-639-1 base of a locale (``es-ES`` -> ``es``)."""
+    value = str(language or "").strip().lower().replace("_", "-")
+    return value.split("-")[0] if value else "en"
+
+
+def notice_for(language: Optional[str], key: str) -> str:
+    """Return the localized call notice for *language* / *key*."""
+    family = _language_family(language)
+    return (
+        NOTICES.get(family, {}).get(key)
+        or NOTICES["en"].get(key)
+        or ""
+    )
 
 
 class VoiceConversationService:
@@ -99,6 +134,24 @@ class VoiceConversationService:
         if chat is None:
             return fallback
         return (chat.name or fallback or chat.id or "chat").strip()
+
+    def get_session_chat(self, session_id: str) -> Tuple[VoiceSession, Optional[Chat]]:
+        """Return one session and the chat it is currently talking to.
+
+        The pair is used by the fluent conversation service: the session owns
+        the call state (language, profile override, counters) and the chat owns
+        the transcript. Raises ``VoiceSessionNotFound`` for an unknown id.
+
+        :param session_id: Voice session id.
+        :return: ``(session, chat)``; ``chat`` is ``None`` when it was deleted.
+        """
+        session = self.store.get(session_id, required=True)
+        chat = self._find_chat(
+            session.chat_id,
+            session.owner_project_id,
+            required=False,
+        )
+        return session, chat
 
     def _meta_for(
         self,
@@ -239,6 +292,9 @@ class VoiceConversationService:
         title = (payload.title or self._chat_name(chat)).strip()
         before = self.store.get(payload.session_id) if payload.session_id else None
         resumed = bool(before and before.status == VoiceSessionStatus.ENDED)
+        meta = dict(payload.meta or {})
+        if payload.profile:
+            meta["profile"] = payload.profile
 
         session, created = self.store.create_or_resume(
             chat_id=chat.id,
@@ -247,7 +303,7 @@ class VoiceConversationService:
             title=title,
             session_id=payload.session_id,
             project_id=chat.project_id,
-            meta=payload.meta,
+            meta=meta,
         )
         if payload.language:
             session.language = payload.language
@@ -255,11 +311,11 @@ class VoiceConversationService:
 
         notice = None
         if payload.announce and created:
-            notice = START_NOTICE
-            self._add_notice(chat, session, START_NOTICE, "started")
+            notice = notice_for(session.language, "started")
+            self._add_notice(chat, session, notice, "started")
         elif payload.announce and resumed:
-            notice = RESUME_NOTICE
-            self._add_notice(chat, session, RESUME_NOTICE, "resumed")
+            notice = notice_for(session.language, "resumed")
+            self._add_notice(chat, session, notice, "resumed")
         # Refresh: the notice/meta writes changed the persisted chat.
         chat = self._find_chat(chat.id, required=False) or chat
 
@@ -361,12 +417,18 @@ class VoiceConversationService:
         if chat is not None:
             chat = self._set_chat_voice_meta(chat, session, "ended")
             if payload.announce and was_active:
-                self._add_notice(chat, session, END_NOTICE, "ended")
+                self._add_notice(
+                    chat, session, notice_for(session.language, "ended"), "ended"
+                )
             chat = self._find_chat(chat.id, required=False) or chat
         return {
             "session": session.model_dump(mode="json"),
             "chat": self.serialize_chat(chat),
-            "notice": END_NOTICE if payload.announce and was_active else None,
+            "notice": (
+                notice_for(session.language, "ended")
+                if payload.announce and was_active
+                else None
+            ),
         }
 
     # ------------------------------------------------------------------ turns

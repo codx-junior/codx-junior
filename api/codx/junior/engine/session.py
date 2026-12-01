@@ -106,8 +106,20 @@ class CODXJuniorSession:
     # -------------------------------------------------------------------------
 
     def update_last_access_time(self) -> None:
-        """Update the last access time to now."""
+        """Update the last access time and wake the project's change check.
+
+        The background scheduler no longer polls every project on a short
+        timer. Touching a project through the API is the signal that it is
+        active, so it gets a prompt check (coalesced by the scheduler) while
+        idle projects keep backing off.
+        """
         self.settings.last_access_time = str(datetime.now())
+        try:
+            from codx.junior.background import request_project_check
+
+            request_project_check(self.settings)
+        except Exception as ex:  # pragma: no cover - a request must never fail here
+            logger.debug("Cannot request a project check: %s", ex)
 
     def switch_project(self, project_id: str) -> "CODXJuniorSession":
         """Switch to a different project by ID."""

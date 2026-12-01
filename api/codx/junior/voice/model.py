@@ -148,11 +148,82 @@ class VoiceSessionCreateRequest(BaseModel):
         default=None, description="Owner project of the chat, when known"
     )
     language: str = Field(default="en-US", description="Preferred speech language")
+    profile: str = Field(
+        default="",
+        description=(
+            "Profile that answers the conversation. Empty inherits the chat's "
+            "active profile(s), so a call started inside a task keeps its team."
+        ),
+    )
     title: str = Field(default="", description="Optional title; the chat name is used otherwise")
     announce: bool = Field(
         default=True, description="Add a short notice message to the chat"
     )
     meta: Dict[str, Any] = Field(default_factory=dict, description="Free-form client metadata")
+
+
+class VoiceConversationRequest(BaseModel):
+    """Payload for ``POST /api/voice/sessions/{id}/reply``.
+
+    The fluent conversation mode generates one short, spoken answer for the
+    latest user utterance. The user message is normally persisted by the client
+    beforehand (``user_message_id`` points at it); ``text`` is the fallback for
+    a client that sends the utterance in the same request.
+    """
+
+    session_id: Optional[str] = Field(
+        default=None, description="Deprecated: the session is in the path"
+    )
+    user_message_id: str = Field(
+        default="", description="doc_id of the user message being answered"
+    )
+    text: str = Field(
+        default="", max_length=20000, description="Utterance when it was not persisted"
+    )
+    language: Optional[str] = Field(
+        default=None, description="Language override for this turn"
+    )
+    profile: str = Field(
+        default="", description="Profile that answers; empty uses the chat profiles"
+    )
+    screen_path: str = Field(
+        default="", max_length=500, description="Browser route the user is looking at"
+    )
+    screen_title: str = Field(
+        default="", max_length=300, description="Browser page title, when available"
+    )
+    resume: bool = Field(
+        default=False,
+        description=(
+            "The user asked to continue an interrupted answer instead of "
+            "starting a new line of thought"
+        ),
+    )
+
+
+class VoiceInterruptRequest(BaseModel):
+    """Payload for ``POST /api/voice/sessions/{id}/interrupt``.
+
+    Sent when the user talks over the assistant (barge-in) or when they start a
+    new request while the answer is still being generated.
+    """
+
+    message_id: Optional[str] = Field(
+        default=None, description="Assistant message to mark; latest live one by default"
+    )
+    spoken_chars: int = Field(
+        default=0, ge=0, description="Characters the user actually heard"
+    )
+    spoken_text: str = Field(
+        default="",
+        max_length=8000,
+        description="What the assistant managed to say before the interruption",
+    )
+    reason: str = Field(
+        default="barge_in",
+        max_length=80,
+        description="barge_in | user_spoke | stopped | superseded",
+    )
 
 
 class VoiceSessionSwitchRequest(BaseModel):

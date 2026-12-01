@@ -3,20 +3,23 @@ import AISettings from './AISettings.vue'
 import ExportImportButton from '@/components/ExportImportButton.vue'
 import SecurityUserList from '@/components/security/SecurityUserList.vue'
 import GeneralSettings from '@/components/global_settings/GeneralSettings.vue'
+import FeaturePresets from '@/components/global_settings/FeaturePresets.vue'
 import SecretsEditor from '@/components/secrets/SecretsEditor.vue'
 import UpdatePanel from '@/components/global_settings/UpdatePanel.vue'
 import EffortsSettings from '@/components/global_settings/EffortsSettings.vue'
 import ChatGlobalPrompts from '@/components/global_settings/ChatGlobalPrompts.vue'
 import PluginsEditor from '@/components/global_settings/plugins/PluginsEditor.vue'
+import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
 </script>
 
 <template>
-  <div class="w-full h-full container" v-if="settings">
+  <div class="w-full h-full container" v-if="settings" data-ui="global-settings">
     <div class="w-full h-full flex">
       <!-- Collapsible left bar: the same navigation on every screen size.
            Expanded it shows labels, collapsed it is an icon rail (w-16), so a
            phone keeps the full width for the content instead of an overlay. -->
       <aside
+        data-ui="global-settings-sidebar"
         :class="[
           'flex flex-col bg-base-200 border-r border-base-100 shrink-0 transition-all duration-200',
           collapsed ? 'w-16' : 'w-64'
@@ -42,10 +45,15 @@ import PluginsEditor from '@/components/global_settings/plugins/PluginsEditor.vu
           </button>
         </div>
 
+        <!-- codx-junior assistant for these settings: it answers questions about
+             them and its changes wait for approval in the panel. -->
+        <SettingsAssistant scope="global" :style="{ display: 'contents' }" @applied="loadSettings" />
+
         <nav class="flex-1 overflow-y-auto p-2 space-y-1">
           <button
             v-for="item in navItems"
             :key="item.id"
+            :data-ui="`settings-tab-${item.id}`"
             @click="activeTab = item.id"
             :title="collapsed ? item.label : undefined"
             :class="[
@@ -99,16 +107,17 @@ import PluginsEditor from '@/components/global_settings/plugins/PluginsEditor.vu
       <!-- Main Content -->
       <main class="flex-1 flex flex-col overflow-hidden min-w-0">
         <div class="border-b border-base-100 px-4 @md:px-8 py-4 bg-base-100">
-          <h2 class="text-xl @md:text-2xl font-bold text-base-content truncate">
+          <h2 class="text-xl @md:text-2xl font-bold text-base-content truncate" data-ui="settings-title">
             {{ getActiveLabel() }}
           </h2>
           <p class="text-sm text-base-content/60 mt-1">{{ getActiveDescription() }}</p>
         </div>
 
-        <div class="flex-1 overflow-y-auto p-4 @md:p-8">
+        <div class="flex-1 overflow-y-auto p-4 @md:p-8" data-ui="settings-content">
           <SecurityUserList :settings="settings" v-if="activeTab === 'users'" />
           <SecretsEditor v-if="activeTab === 'secrets'" scope="all" default-scope="global" />
           <GeneralSettings :settings="settings" v-if="activeTab === 'general'" />
+          <FeaturePresets v-if="activeTab === 'presets'" />
           <AISettings :settings="settings" v-if="activeTab === 'ai'" />
           <EffortsSettings :settings="settings" v-if="activeTab === 'efforts'" />
           <ChatGlobalPrompts :settings="settings" v-if="activeTab === 'prompts'" />
@@ -133,6 +142,10 @@ export default {
       collapsed: false,
       navItems: [
         { id: 'general', label: 'General', icon: 'fa-sliders' },
+        // Which functions, links and views this installation exposes. The
+        // preset is stored in Global Settings, so an admin can resize the
+        // product without reinstalling with another feature profile.
+        { id: 'presets', label: 'Feature presets', icon: 'fa-table-cells-large' },
         { id: 'update', label: 'Updates', icon: 'fa-cloud-arrow-down' },
         { id: 'ai', label: 'AI Models', icon: 'fa-brain' },
         // Efforts, chat instructions and plugins are edited here again: the
@@ -233,6 +246,7 @@ export default {
     getActiveDescription() {
       const descriptions = {
         general: 'Configure basic settings and preferences',
+        presets: 'Choose the feature preset this installation exposes: functions, links and views',
         update: 'Update this installation: pull the latest image and recreate the container',
         ai: 'Manage AI models and LLM configurations',
         efforts: 'Named budgets the profiles of the team view are linked to',

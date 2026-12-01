@@ -1,3 +1,5 @@
+import { runGitOperation } from '../gitOperationEvents'
+
 /**
  * Repository (git) API module
  * Handles every git operation used by the Git view: repository info, branches,
@@ -194,6 +196,38 @@ const remoteRequest = (API, path, query, operation, credential) => API
   .catch((error) => {
     throw withCredentialRequest(error, operation)
   })
+
+/**
+ * Run one git operation over the socket event transport.
+ *
+ * The long operations (remote sync, commit, merge, rebase, branch changes and
+ * the AI commit message) answer with an **event** instead of a blocking REST
+ * response, so they can no longer be cut by an HTTP timeout — the Git view used
+ * to report a timeout for work that had actually succeeded.
+ *
+ * When the socket is not connected (offline start, test environment) the REST
+ * endpoint is used instead, so every caller keeps working without events.
+ *
+ * A failed event response rejects with an error carrying
+ * `response.data.detail`, the same shape an axios failure has, so
+ * `requires_credentials` still opens the credential dialog.
+ *
+ * @param {Object} API - API instance.
+ * @param {string} operation - Operation name understood by the backend
+ * (`fetch`, `pull`, `push`, `commit`, `commit_message`, `merge`, `rebase`,
+ * `create_branch`, `checkout_branch`, `delete_branch`).
+ * @param {Object} params - Operation parameters (same names as the REST payload).
+ * @param {Function} restCall - Fallback performing the REST request.
+ * @returns {Promise<Object>} Operation result.
+ * @throws {GitCredentialsRequiredError} When the remote needs credentials.
+ */
+const gitOperation = (API, operation, params, restCall) => {
+  const overEvents = runGitOperation(API, operation, params)
+  if (!overEvents) return restCall()
+  return overEvents.catch((error) => {
+    throw withCredentialRequest(error, operation)
+  })
+}
 
 export const repoModule = (API) => ({
   // ── Repository overview ───────────────────────────────────────────────────
@@ -520,7 +554,9 @@ export const repoModule = (API) => ({
     instructions,
     max_diff_chars
   } = {}) {
-    return API.post('/api/git/repo/validate', {
+    // The AI review reads every diff of the change and runs the profiles: on a
+    // big change it outlives the HTTP hops in front of the API.
+    const params = {
       profiles,
       source,
       from_branch: from_branch || null,
@@ -529,7 +565,10 @@ export const repoModule = (API) => ({
       staged,
       instructions: instructions || null,
       max_diff_chars
-    })
+    }
+    return gitOperation(API, 'validate', params, () =>
+      API.post('/api/git/repo/validate', params)
+    )
   },
 
   // ── Commit graph ──────────────────────────────────────────────────────────
@@ -571,28 +610,35 @@ export const repoModule = (API) => ({
 
   /** Stage files (defaults to every change when no path is given). */
   stage(paths) {
-    return API.post('/api/git/repo/stage', { paths: asList(paths) })
-      .then((result) => {
-        invalidateDiffs(API)
-        return result
-      })
+    const params = { paths: asList(paths) }
+    return gitOperation(API, 'stage', params, () =>
+      API.post('/api/git/repo/stage', params)
+    ).then((result) => {
+      invalidateDiffs(API)
+      return result
+    })
   },
 
   /** Remove files from the index. */
   unstage(paths) {
-    return API.post('/api/git/repo/unstage', { paths: asList(paths) })
-      .then((result) => {
-        invalidateDiffs(API)
-        return result
-      })
+    const params = { paths: asList(paths) }
+    return gitOperation(API, 'unstage', params, () =>
+      API.post('/api/git/repo/unstage', params)
+    ).then((result) => {
+      invalidateDiffs(API)
+      return result
+    })
   },
 
   /** Roll files back to the last commit. */
   discard(paths, includeStaged = true) {
-    return API.post('/api/git/repo/discard', {
+    const params = {
       paths: asList(paths),
       include_staged: includeStaged
-    }).then((result) => {
+    }
+    return gitOperation(API, 'discard', params, () =>
+      API.post('/api/git/repo/discard', params)
+    ).then((result) => {
       invalidateDiffs(API)
       return result
     })
@@ -782,18 +828,118 @@ export const repoModule = (API) => ({
     )
   },
 
+  // ── CISO gate (staged files) ───────────────────────────────────────────────
+
+  /**
+   * CISO status of the staged files.
+   *
+   * The same scan the pre-commit hook runs, without the decision, so the commit
+   * panel can show whether the gate is needed, whether there are issues, or
+   * whether this exact staged content was already stamped for one commit.
+   *
+   * `state` is `empty`, `clean`, `findings`, `approved` or `unavailable`; the
+   * answer carries the flagged `paths`/`rules` (never the credential) and the
+   * `approval` record with its remaining lifetime.
+   *
+   * @returns {Promise<Object>} `{ state, staged, blocking, findings, paths, rules, details, approval, approval_applies, message }`.
+   *
+   * @example
+   * const { state, paths } = await api.repo.cisoStatus()
+   */
+  cisoStatus() {
+    return API.get('/api/git/repo/ciso/staged')
+  },
+
+  /**
+   * Stamp the CURRENT staged content as CISO-approved for ONE commit.
+   *
+   * Same one-commit approval as the `--approve` pre-commit flag: the hook stops
+   * blocking for that content, the stamp is spent by the commit and any later
+   * edit changes the fingerprint, so the new content is reviewed again. Nothing
+   * is exempt by path.
+   *
+   * @param {Object} [params] - Options.
+   * @param {number} [params.ttl] - Approval lifetime in seconds.
+   * @returns {Promise<Object>} The CISO status after stamping.
+   */
+  cisoApprove({ ttl } = {}) {
+    return API.post('/api/git/repo/ciso/staged/approve', ttl ? { ttl } : {})
+  },
+
+  /**
+   * Revoke the stamp of the staged content, so the gate blocks again.
+   *
+   * @returns {Promise<Object>} The CISO status after revoking.
+   */
+  cisoRevoke() {
+    return API.post('/api/git/repo/ciso/staged/revoke', {})
+  },
+
+  /**
+   * Per-file CISO severity of the files changed in the working tree.
+   *
+   * The changes tree uses it to paint a badge on the files a reviewer must look
+   * at. Only `medium`, `high` and `critical` are reported (a `low` warning next
+   * to a filename is noise): the answer maps a repository-relative path to
+   * `{ path, severity, rules, groups, findings, blocking }` and never carries the
+   * matched content.
+   *
+   * @returns {Promise<Object>} `{ success, error, scanned, skipped, truncated, staged, worktree, files }`.
+   *
+   * @example
+   * const { files } = await api.repo.cisoSeverity()
+   * files['config.py']?.severity // 'critical'
+   */
+  cisoSeverity() {
+    return API.get('/api/git/repo/ciso/severity')
+  },
+
   /**
    * Commit the working tree.
    *
    * @param {Object} params - `{ message, stage_all, allow_empty }`.
    * @returns {Promise<Object>} Operation result.
    */
-  commit({ message, stage_all = true, allow_empty = false } = {}) {
-    return API.post('/api/git/repo/commit', { message, stage_all, allow_empty })
-      .then((result) => {
-        invalidateDiffs(API)
-        return result
-      })
+  commit({ message, stage_all = true, allow_empty = false, skip_ciso = false } = {}) {
+    return gitOperation(
+      API,
+      'commit',
+      { message, stage_all, allow_empty, skip_ciso },
+      () => API.post('/api/git/repo/commit', { message, stage_all, allow_empty, skip_ciso })
+    ).then((result) => {
+      invalidateDiffs(API)
+      return result
+    })
+  },
+
+  // ── Commit log ────────────────────────────────────────────────────────────
+
+  /**
+   * Recorded commit attempts of the project, newest first.
+   *
+   * Every attempt is stored by the backend (`engine/commit_log.py`) with its
+   * timestamp, branch, user, files and result (`success` / `failed` with the
+   * error, or `running` while it is in flight), so the history survives a
+   * reload and shows the failures too — not only the last operation.
+   *
+   * @param {Object} [params] - `{ limit }` (1-500, default 25).
+   * @returns {Promise<Array>} Attempts, newest first.
+   *
+   * @example
+   * const attempts = await api.repo.commitLog({ limit: 10 })
+   */
+  commitLog({ limit = 25 } = {}) {
+    return API.get(`/api/git/repo/commit/log${toQuery({ limit })}`)
+  },
+
+  /**
+   * One recorded commit attempt.
+   *
+   * @param {string} id - Attempt id (`commit-...`).
+   * @returns {Promise<Object>} The attempt (404 when it does not exist).
+   */
+  commitLogEntry(id) {
+    return API.get(`/api/git/repo/commit/log/${encodeURIComponent(id)}`)
   },
 
   // ── Commit message ────────────────────────────────────────────────────────
@@ -820,11 +966,16 @@ export const repoModule = (API) => ({
    * const { message, fallback } = await api.repo.commitMessage({ hint: 'fixes #42' })
    */
   commitMessage({ hint, include_body = true, max_diff_chars } = {}) {
-    return API.post('/api/git/repo/commit/message', {
-      hint: hint || null,
-      include_body,
-      max_diff_chars
-    })
+    return gitOperation(
+      API,
+      'commit_message',
+      { hint: hint || null, include_body, max_diff_chars },
+      () => API.post('/api/git/repo/commit/message', {
+        hint: hint || null,
+        include_body,
+        max_diff_chars
+      })
+    )
   },
 
   // ── Remote operations ─────────────────────────────────────────────────────
@@ -843,12 +994,17 @@ export const repoModule = (API) => ({
    * @throws {GitCredentialsRequiredError} When the remote needs credentials.
    */
   fetch({ remote, prune, credential } = {}) {
-    return remoteRequest(
+    return gitOperation(
       API,
-      '/api/git/repo/fetch',
-      { remote, prune: prune === undefined ? undefined : (prune ? 1 : 0) },
       'fetch',
-      credential
+      { remote, prune: prune === undefined ? undefined : !!prune, credential },
+      () => remoteRequest(
+        API,
+        '/api/git/repo/fetch',
+        { remote, prune: prune === undefined ? undefined : (prune ? 1 : 0) },
+        'fetch',
+        credential
+      )
     )
   },
 
@@ -863,12 +1019,17 @@ export const repoModule = (API) => ({
    * @throws {GitCredentialsRequiredError} When the remote needs credentials.
    */
   pull({ remote, branch, credential } = {}) {
-    return remoteRequest(
+    return gitOperation(
       API,
-      '/api/git/repo/pull',
-      { remote, branch },
       'pull',
-      credential
+      { remote, branch, credential },
+      () => remoteRequest(
+        API,
+        '/api/git/repo/pull',
+        { remote, branch },
+        'pull',
+        credential
+      )
     )
   },
 
@@ -894,16 +1055,26 @@ export const repoModule = (API) => ({
    * }
    */
   push({ remote, branch, set_upstream, credential } = {}) {
-    return remoteRequest(
+    return gitOperation(
       API,
-      '/api/git/repo/push',
+      'push',
       {
         remote,
         branch,
-        set_upstream: set_upstream === undefined ? undefined : (set_upstream ? 1 : 0)
+        set_upstream: set_upstream === undefined ? undefined : !!set_upstream,
+        credential
       },
-      'push',
-      credential
+      () => remoteRequest(
+        API,
+        '/api/git/repo/push',
+        {
+          remote,
+          branch,
+          set_upstream: set_upstream === undefined ? undefined : (set_upstream ? 1 : 0)
+        },
+        'push',
+        credential
+      )
     )
   },
 
@@ -916,26 +1087,40 @@ export const repoModule = (API) => ({
    * @returns {Promise<Object>} Operation result.
    */
   createBranch({ branch, from_branch, checkout = false } = {}) {
-    return API.post('/api/git/repo/branch', {
-      branch,
-      from_branch: from_branch || undefined,
-      checkout
-    })
+    return gitOperation(
+      API,
+      'create_branch',
+      { branch, from_branch: from_branch || undefined, checkout },
+      () => API.post('/api/git/repo/branch', {
+        branch,
+        from_branch: from_branch || undefined,
+        checkout
+      })
+    )
   },
 
   /** Check out a branch (tracks the remote branch when needed). */
   checkoutBranch(branch) {
-    return API.post('/api/git/repo/branch/checkout', { branch })
-      .then((result) => {
-        invalidateDiffs(API)
-        return result
-      })
+    return gitOperation(
+      API,
+      'checkout_branch',
+      { branch },
+      () => API.post('/api/git/repo/branch/checkout', { branch })
+    ).then((result) => {
+      invalidateDiffs(API)
+      return result
+    })
   },
 
   /** Delete a local branch (and its worktree when it has one). */
   deleteBranch(branch, { force = true } = {}) {
-    return API.delete(
-      `/api/git/repo/branch${toQuery({ branch, force: force ? 1 : 0 })}`
+    return gitOperation(
+      API,
+      'delete_branch',
+      { branch, force },
+      () => API.delete(
+        `/api/git/repo/branch${toQuery({ branch, force: force ? 1 : 0 })}`
+      )
     )
   },
 
@@ -967,16 +1152,30 @@ export const repoModule = (API) => ({
     delete_worktree = false,
     keep_conflicts = true
   } = {}) {
-    return API.post('/api/git/repo/merge', {
-      from_branch,
-      to_branch,
-      message: message || undefined,
-      delete_branch,
-      no_commit,
-      squash,
-      delete_worktree,
-      keep_conflicts
-    }).then((result) => {
+    return gitOperation(
+      API,
+      'merge',
+      {
+        from_branch,
+        to_branch,
+        message,
+        delete_branch,
+        no_commit,
+        squash,
+        delete_worktree,
+        keep_conflicts
+      },
+      () => API.post('/api/git/repo/merge', {
+        from_branch,
+        to_branch,
+        message: message || undefined,
+        delete_branch,
+        no_commit,
+        squash,
+        delete_worktree,
+        keep_conflicts
+      })
+    ).then((result) => {
       // The merge changes the index / working tree (and, with no_commit, leaves
       // the result staged): cached file diffs must not survive it.
       invalidateDiffs(API)
@@ -1000,11 +1199,16 @@ export const repoModule = (API) => ({
    * await api.repo.rebase({ onto_branch: 'main', branch: 'fix-login' })
    */
   rebase({ onto_branch, branch, keep_conflicts = true } = {}) {
-    return API.post('/api/git/repo/rebase', {
-      onto_branch,
-      branch: branch || undefined,
-      keep_conflicts
-    })
+    return gitOperation(
+      API,
+      'rebase',
+      { onto_branch, branch, keep_conflicts },
+      () => API.post('/api/git/repo/rebase', {
+        onto_branch,
+        branch: branch || undefined,
+        keep_conflicts
+      })
+    )
   },
 
   // ── Local PR lifecycle ────────────────────────────────────────────────────

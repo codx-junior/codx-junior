@@ -124,6 +124,15 @@ function close() {
   $storex.ui.closeMobileMenu()
 }
 
+function openVoiceAssistant() {
+  close()
+  if ($storex.voice?.session?.status === 'active') {
+    $storex.voice.restore()
+    return
+  }
+  $storex.voice.openAssistant()
+}
+
 function openSearch() {
   searchInput.value?.focus()
 }
@@ -134,6 +143,9 @@ function openApp(app) {
   // New chat is harness mode: the full-screen session workspace, identical to
   // the desktop left-bar entry. The old chat modal is no longer the entry.
   if (app.action === 'new-chat') {
+    // Same contract as the desktop bars: "New chat" opens the composer, so the
+    // last visited session is forgotten before the view is shown.
+    $storex.harness?.startNewSession()
     $storex.ui.openApp({ appKey: 'harness-mode' })
     return
   }
@@ -326,6 +338,30 @@ function toneClass(tone) {
                   New project
                 </button>
               </div>
+            </section>
+
+            <!-- Voice assistant: the workspace-level entry, always present. -->
+            <section class="mt-3">
+              <button
+                type="button"
+                class="flex w-full items-center gap-3 rounded-2xl border border-codx-primary/25 bg-gradient-to-r from-codx-primary/15 to-codx-secondary/5 p-3 text-left active:bg-codx-primary/20"
+                :class="$storex.voice?.session?.status === 'active' ? 'border-codx-primary/50' : ''"
+                @click="openVoiceAssistant"
+              >
+                <img src="/assistant-icon.png" alt="" class="h-11 w-11 shrink-0 rounded-xl" draggable="false" />
+                <span class="min-w-0 flex-1">
+                  <span class="block text-[10px] font-semibold uppercase tracking-wider text-codx-primary/70">codx-junior</span>
+                  <span class="block truncate text-sm font-bold leading-tight">Assistant</span>
+                  <span class="block truncate text-[10px] text-base-content/50">
+                    {{ $storex.voice?.session?.status === 'active' ? 'In a call — tap to resume' : 'Talk to your projects' }}
+                  </span>
+                </span>
+                <span
+                  v-if="$storex.voice?.session?.status === 'active'"
+                  class="rounded-full bg-success/15 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-success"
+                >Live</span>
+                <i v-else class="fa-solid fa-wave-square text-codx-primary/60" aria-hidden="true"></i>
+              </button>
             </section>
 
             <!-- Project matches while searching -->

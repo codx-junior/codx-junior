@@ -22,6 +22,7 @@
  * `POST /library/custom/import`, `GET/PUT/DELETE /library/custom/{id}`.
  */
 import { declaredEnv } from '../../utils/imageEnv'
+import BrowserFolderPicker from './BrowserFolderPicker.vue'
 
 const VISIBILITY_OPTIONS = [
   { value: 'user', label: 'Only me', hint: 'Only its creator sees it' },
@@ -46,16 +47,19 @@ const VISIBILITY_CLASSES = {
 export default {
   name: 'CoworkingImageGallery',
   emits: ['select', 'close'],
+  components: { BrowserFolderPicker },
   data() {
     return {
       images: [],
       loading: false,
       error: null,
       query: '',
-      // '' | 'create' | 'import': which inline form is open.
+      // '' | 'create' | 'import' | 'folder': which inline form is open.
       mode: '',
       saving: false,
       formError: null,
+      // The project folder picker replaces the folder form while it is open.
+      folderPicker: false,
       // Image whose assistant prompt is expanded.
       promptImage: null,
       // Object URLs of the icons served by `/library/custom/{id}/media`.
@@ -75,7 +79,17 @@ export default {
         git_ref: 'main',
         visibility: 'project',
         projects: ''
-      }
+      },
+      // "From folder": the project folder IS the build context.
+      folderForm: {
+        folder: '',
+        prompt: '',
+        live: true,
+        run: true,
+        web: true
+      },
+      // image id -> the build/run outcome shown under its card.
+      builds: {}
     }
   },
   computed: {
@@ -160,12 +174,39 @@ export default {
         .map(entry => entry.trim())
         .filter(Boolean)
     },
-    notify(text, type = 'success') {
-      this.$storex.ui.addNotification({ text, type })
+    notify(text, type = 'success', extra = {}) {
+      // `extra` carries the fields the bell uses to label and deep-link the
+      // entry (`chat_id`, `task_name`) instead of only showing its text.
+      this.$storex.ui.addNotification({ ...extra, text, type })
+    },
+    errorText(error, fallback) {
+      // A failed request must always explain itself: FastAPI answers `detail` as
+      // a string, a list of errors or an object, and a transport error may carry
+      // no message at all. Never render an empty message.
+      const detail = error?.response?.data?.detail
+      if (typeof detail === 'string' && detail.trim()) return detail
+      if (detail) {
+        try {
+          return JSON.stringify(detail)
+        } catch {
+          return fallback
+        }
+      }
+      const message = typeof error?.message === 'string' ? error.message.trim() : ''
+      const status = error?.response?.status
+      const suffix = status ? ` (HTTP ${status})` : ''
+      if (message && status) return `${message}${suffix}`
+      if (message) return message
+      return `${fallback}${suffix}`
     },
     reportError(error, fallback) {
-      this.formError = error?.response?.data?.detail || error.message || fallback
+      this.formError = this.errorText(error, fallback)
       this.notify(this.formError, 'error')
+    },
+    /** Open the task that owns a delegated build, straight from the card. */
+    openTask(entry) {
+      if (!entry?.task_id) return
+      this.$storex.ui.openChat({ id: entry.task_id, name: entry.task_name })
     },
 
     // ── forms ──────────────────────────────────────────────────────────────
@@ -177,8 +218,151 @@ export default {
       this.mode = this.mode === 'import' ? '' : 'import'
       this.formError = null
     },
+    startFolder() {
+      this.mode = this.mode === 'folder' ? '' : 'folder'
+      this.formError = null
+      this.folderPicker = false
+    },
+    /**
+     * Open the project folder explorer for the build context.
+     *
+     * Same component the browser settings use for the *Downloads folder*
+     * (`BrowserFolderPicker`), in single mode: a build context is one folder.
+     */
+    openFolderPicker() {
+      this.mode = 'folder'
+      this.folderPicker = true
+      this.formError = null
+    },
+    /**
+     * Folder chosen in the explorer.
+     *
+     * The project root is refused: the backend builds one *project folder*, so
+     * selecting the whole project would only fail later with "A project folder
+     * is required".
+     */
+    onFolderPicked(selection) {
+      this.folderPicker = false
+      const chosen = (selection || [])[0] || ''
+      if (!chosen) {
+        this.formError =
+          'Choose a subfolder of the project: the project root cannot be a build context'
+        return
+      }
+      this.folderForm.folder = chosen
+      this.formError = null
+    },
+    /**
+     * Hand the build to a codx-junior task.
+     *
+     * This is the UI side of "Create an image from the website folder so I can
+     * test": a `docker build` takes minutes, so the backend creates the task
+     * that builds the image (profile `codx-junior-max`, with every argument of
+     * the build in its description) and answers at once. The gallery only has to
+     * tell the user that a new task was created.
+     */
+    async submitFromFolder() {
+      const folder = this.folderForm.folder.trim()
+      if (!folder) {
+        this.formError = 'Choose the project folder to build'
+        return
+      }
+      this.saving = true
+      this.formError = null
+      try {
+        const result = await this.$storex.api.computers.createCoworkingImageFromFolder({
+          folder,
+          prompt: this.folderForm.prompt.trim(),
+          live: this.folderForm.live,
+          run: this.folderForm.run,
+          web: this.folderForm.web,
+          as_task: true
+        })
+        if (result?.queued) {
+          // Nothing was built here: the task owns the build now.
+          this.mode = ''
+          this.folderForm.prompt = ''
+          const label = result.task_name || `Build ${folder}`
+          this.notify(
+            `New task "${label}" created: it builds the image from ${folder}. Follow it on the board.`,
+            'success',
+            { chat_id: result.task_id, task_name: label }
+          )
+          await this.load()
+          return
+        }
+        const imageId = result?.image?.id
+        if (imageId) this.builds = { ...this.builds, [imageId]: result }
+        this.mode = ''
+        await this.load()
+        this.notify(this.buildSummary(result))
+      } catch (error) {
+        this.reportError(error, 'Could not build the image from the folder')
+      } finally {
+        this.saving = false
+      }
+    },
+    /**
+     * Rebuild the Docker image of an existing definition.
+     *
+     * The rebuild is a `docker build` too (minutes), so it is delegated to a task
+     * as well: the backend answers `queued` with the created task and the card
+     * never blocks. The notification carries the task id, so the bell opens it.
+     */
+    async buildImage(image) {
+      const current = this.builds[image.id] || {}
+      this.builds = { ...this.builds, [image.id]: { ...current, building: true } }
+      try {
+        const result = await this.$storex.api.computers.buildCoworkingImage(
+          image.id,
+          { as_task: true }
+        )
+        if (result?.queued) {
+          // Nothing was built here: the task owns the rebuild now. The card keeps
+          // that state explicitly, so a build result it never got is never
+          // rendered as a silent failure.
+          const label = result.task_name || `Rebuild ${image.name}`
+          this.builds = {
+            ...this.builds,
+            [image.id]: {
+              building: false,
+              queued: true,
+              task_id: result.task_id,
+              task_name: label
+            }
+          }
+          this.notify(
+            `New task "${label}" created: it rebuilds ${image.name}. Follow it on the board.`,
+            'success',
+            { chat_id: result.task_id, task_name: label }
+          )
+          return
+        }
+        this.builds = { ...this.builds, [image.id]: result }
+        await this.load()
+        this.notify(this.buildSummary(result))
+      } catch (error) {
+        const message = this.errorText(error, 'Could not start the rebuild')
+        this.builds = {
+          ...this.builds,
+          [image.id]: { building: false, failed: true, error: message }
+        }
+        this.reportError(error, 'Could not start the rebuild')
+      }
+    },
+    /** One sentence describing a FolderImageBuildResponse. */
+    buildSummary(result) {
+      const ref = result?.image_ref || 'the image'
+      if (result?.ok) {
+        return `Built ${ref}${result.live_changes ? ' (live changes on)' : ''}`
+      }
+      const lines = String(result?.log || '').split('\n').filter(Boolean)
+      const last = lines.length ? lines[lines.length - 1] : ''
+      return `The build of ${ref} failed${last ? `: ${last}` : ''}`
+    },
     cancelForm() {
       this.mode = ''
+      this.folderPicker = false
       this.formError = null
     },
     async submitCreate() {
@@ -319,10 +503,10 @@ export default {
         name: image.name,
         description: image.description || 'Custom coworking image',
         category: 'Coworking',
-        live_view: 'screenshot',
+        live_view: image.web_app ? 'web' : 'screenshot',
         live_port: image.live_port || null,
         live_scheme: 'http',
-        strip_prefix: false,
+        strip_prefix: Boolean(image.web_app),
         control: 'docker',
         viewer_user: image.desktop_user || null,
         tags: image.tags || []
@@ -367,6 +551,14 @@ export default {
         @click="startImport"
       >
         <i class="fa-solid fa-file-import"></i> Import
+      </button>
+      <button
+        type="button"
+        class="btn btn-xs"
+        :class="mode === 'folder' ? 'btn-primary' : 'btn-outline'"
+        @click="startFolder"
+      >
+        <i class="fa-solid fa-folder-open"></i> From folder
       </button>
       <label class="input input-xs input-bordered flex items-center gap-2 flex-1 min-w-[10rem]">
         <i class="fa-solid fa-magnifying-glass text-base-content/40"></i>
@@ -455,6 +647,73 @@ export default {
       </p>
     </div>
 
+    <!-- The base folder is picked with the project explorer, never typed blind. -->
+    <BrowserFolderPicker
+      v-if="mode === 'folder' && folderPicker"
+      embedded
+      mode="single"
+      title="Build context folder"
+      hint="Select the project folder the image is built from. Its Dockerfile is used when it has one, otherwise a recipe is generated from what the inspection finds."
+      :model-value="folderForm.folder ? [folderForm.folder] : []"
+      @select="onFolderPicked"
+      @close="folderPicker = false"
+    />
+
+    <div v-if="mode === 'folder' && !folderPicker" class="rounded-xl border border-base-content/10 bg-base-200/40 p-2.5 flex flex-col gap-1.5">
+      <div class="flex flex-wrap gap-1.5 items-center">
+        <button
+          type="button"
+          class="btn btn-xs flex-1 min-w-[10rem] justify-start gap-1.5 overflow-hidden"
+          :aria-label="folderForm.folder
+            ? `Change the build context folder (${folderForm.folder})`
+            : 'Choose the build context folder'"
+          @click="openFolderPicker"
+        >
+          <i class="fa-solid fa-folder-open flex-shrink-0"></i>
+          <span class="truncate font-mono text-[11px]">
+            {{ folderForm.folder || 'Choose a folder…' }}
+          </span>
+        </button>
+        <button
+          v-if="folderForm.folder"
+          type="button"
+          class="btn btn-ghost btn-xs btn-circle text-base-content/50"
+          aria-label="Clear the build context folder"
+          @click="folderForm.folder = ''"
+        >
+          <i class="fa-solid fa-eraser"></i>
+        </button>
+        <label class="label cursor-pointer gap-1 text-[11px]">
+          <input v-model="folderForm.live" type="checkbox" class="checkbox checkbox-xs" />
+          live changes
+        </label>
+        <label class="label cursor-pointer gap-1 text-[11px]">
+          <input v-model="folderForm.web" type="checkbox" class="checkbox checkbox-xs" />
+          open in a tab
+        </label>
+        <label class="label cursor-pointer gap-1 text-[11px]">
+          <input v-model="folderForm.run" type="checkbox" class="checkbox checkbox-xs" />
+          start it
+        </label>
+        <button class="btn btn-xs btn-primary" :disabled="saving" @click="submitFromFolder">
+          <span v-if="saving" class="loading loading-spinner loading-xs"></span>
+          <i v-else class="fa-solid fa-hammer"></i> Build image
+        </button>
+        <button class="btn btn-xs btn-ghost" @click="cancelForm">Cancel</button>
+      </div>
+      <input
+        v-model="folderForm.prompt"
+        class="input input-xs input-bordered"
+        placeholder="What is this folder? e.g. Create an image from the website folder so I can test"
+      />
+      <p class="text-[10px] leading-snug text-base-content/50">
+        The folder is the build context: its <code>Dockerfile</code> is used when it has one,
+        otherwise a recipe is generated from what the inspection finds (static site, Node or
+        Python app). <code>live changes</code> bind mounts the folder so edits show up without a
+        rebuild; <code>open in a tab</code> publishes the app port through Traefik.
+      </p>
+    </div>
+
     <p v-if="formError" class="rounded-lg bg-error/10 px-2.5 py-2 text-[11px] text-error">
       <i class="fa-solid fa-circle-exclamation mr-1"></i>{{ formError }}
     </p>
@@ -527,6 +786,16 @@ export default {
           <div class="flex flex-wrap items-center gap-1">
             <span v-for="tag in image.tags || []" :key="tag" class="badge badge-xs badge-ghost">{{ tag }}</span>
             <span class="flex-1"></span>
+            <button
+              v-if="image.context_folder"
+              class="btn btn-xs btn-ghost"
+              :disabled="builds[image.id]?.building"
+              title="docker build of the folder context"
+              @click="buildImage(image)"
+            >
+              <span v-if="builds[image.id]?.building" class="loading loading-spinner loading-xs"></span>
+              <i v-else class="fa-solid fa-hammer mr-1"></i>Build
+            </button>
             <button class="btn btn-xs btn-ghost" @click="togglePrompt(image)">
               <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Prompt
             </button>
@@ -544,6 +813,58 @@ export default {
               </button>
             </div>
             <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap text-[10px] leading-snug text-base-content/60">{{ image.assistant_prompt }}</pre>
+          </div>
+          <div
+            v-if="builds[image.id]?.queued && !builds[image.id].building"
+            class="mt-1 rounded-lg bg-info/10 p-2"
+          >
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-info">
+              <i class="fa-solid fa-list-check"></i>
+              <span>Task "{{ builds[image.id].task_name }}" created: the build runs there.</span>
+              <button
+                v-if="builds[image.id].task_id"
+                class="btn btn-xs btn-ghost"
+                @click="openTask(builds[image.id])"
+              >
+                <i class="fa-solid fa-arrow-up-right-from-square mr-1"></i>Open task
+              </button>
+            </div>
+          </div>
+          <div
+            v-else-if="builds[image.id]?.failed && !builds[image.id].building"
+            class="mt-1 rounded-lg bg-error/10 p-2"
+          >
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-error">
+              <i class="fa-solid fa-circle-exclamation"></i>
+              <span class="font-mono">{{ dockerRef(image) }}</span>
+            </div>
+            <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[10px] leading-snug text-error/80">{{ builds[image.id].error }}</pre>
+          </div>
+          <div
+            v-else-if="typeof builds[image.id]?.ok === 'boolean' && !builds[image.id].building"
+            class="mt-1 rounded-lg p-2"
+            :class="builds[image.id].ok ? 'bg-success/10' : 'bg-error/10'"
+          >
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <i
+                class="fa-solid"
+                :class="builds[image.id].ok ? 'fa-circle-check text-success' : 'fa-circle-exclamation text-error'"
+              ></i>
+              <span class="font-mono">{{ builds[image.id].image_ref || dockerRef(image) }}</span>
+              <span v-if="builds[image.id].live_changes" class="badge badge-xs badge-info">live changes</span>
+              <a
+                v-if="builds[image.id].live_url"
+                :href="builds[image.id].live_url"
+                target="_blank"
+                rel="noopener"
+                class="link link-primary"
+              >open</a>
+              <span v-else-if="builds[image.id].session_id" class="text-base-content/50">session running</span>
+            </div>
+            <pre
+              v-if="builds[image.id].log"
+              class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[10px] leading-snug text-base-content/50"
+            >{{ builds[image.id].log }}</pre>
           </div>
         </div>
       </div>

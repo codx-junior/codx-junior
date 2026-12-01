@@ -18,6 +18,7 @@ import NewMeetingModal from './components/meet/NewMeetingModal.vue'
 import IncomingMeetInvitation from './components/meet/IncomingMeetInvitation.vue'
 import VoiceCallOverlay from './components/voice/VoiceCallOverlay.vue'
 import FileViewerModal from './components/filebrowser/FileViewerModal.vue'
+import BootScreen from './components/boot/BootScreen.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,6 +37,26 @@ const isLogin = computed(() => !$storex.users.user)
 // Install-time feature profile. 0.0.1 installs default to `core`: the company
 // shell (and this wizard) is hidden and the app starts in the project workspace.
 const companyEnabled = computed(() => $storex.features?.companyEnabled !== false)
+
+// ── Setup assistant surfaces ───────────────────────────────────────────────
+// The setup/settings assistant is a CONFIGURATION guide: it belongs to the
+// settings screens only (project settings, global settings, account/user
+// settings, knowledge settings). It used to float over every workspace screen,
+// where it looked like a global chat and answered things it cannot do. The app
+// key rendered by AppRouteView is in `route.meta.app` (kept in sync with
+// config/apps.js); the names cover the same screens on nested project routes.
+const SETTINGS_SURFACE_APPS = new Set([
+  'settings',
+  'global-settings',
+  'account',
+  'knowledge-settings',
+  'wiki-settings'
+])
+const isSettingsSurface = computed(() => {
+  const appKey = String(route.meta?.app || '').replace(/_/g, '-')
+  const routeName = String(route.name || '')
+  return SETTINGS_SURFACE_APPS.has(appKey) || SETTINGS_SURFACE_APPS.has(routeName)
+})
 
 // ── First-run gate ─────────────────────────────────────────────────────────
 // A fresh installation has no company basics yet. Until the owner finishes the
@@ -364,10 +385,12 @@ onMounted(() => {
         @close="$ui.closeFileViewer()"
       />
 
-      <!-- Workspace mode: setup help is always one click away. The launcher
-           owns both the button and the floating card, so it works on desktop
-           and mobile and can be opened/closed repeatedly. -->
-      <SetupAssistantLauncher v-if="!companyEnabled" />
+      <!-- Settings screens only: the launcher owns both the button and the
+           floating card, and it is mounted while a settings surface is on
+           screen (project settings, global settings, account, knowledge).
+           Elsewhere it would be a global chat the restricted assistant cannot
+           serve (see SETTINGS_SURFACE_APPS above). -->
+      <SetupAssistantLauncher v-if="!companyEnabled && isSettingsSurface" />
 
       <SandboxWizard
         v-if="$ui.sandboxProject"
@@ -379,10 +402,7 @@ onMounted(() => {
     </template>
   </div>
 
-  <div
-    v-else
-    class="flex h-full w-full flex-col items-center justify-center px-4 py-2 font-2xl"
-  >
-    <div class="animate-pulse font-mono text-green-600">Wake up, codx-junior...</div>
-  </div>
+  <!-- Boot: the app store is not ready yet. The screen is pure CSS (brand
+       gradient mark + status), so it paints immediately and costs no JS. -->
+  <BootScreen v-else />
 </template>

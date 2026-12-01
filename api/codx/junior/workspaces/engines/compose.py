@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import List
 
+from codx.junior.traefik.discovery import discovery_labels
 from codx.junior.workspaces.model import Workspace, WorkspaceApp, WorkspaceStatus
 from codx.junior.workspaces.engines.base import WorkspaceEngine
 
@@ -57,7 +58,10 @@ class DockerComposeEngine(WorkspaceEngine):
         rid = f"codx-ws-{workspace.slug}-{app.id or app.name.lower().replace(' ', '-')}"
         prefix = app.path.rstrip("/")
         labels = [
-            "traefik.enable=true",
+            # The bundled Traefik only reads labels from containers carrying
+            # codx.local=true; without it the app is invisible and its URL is
+            # answered by codx-junior's catch-all router.
+            *discovery_labels(),
             f"traefik.http.routers.{rid}.rule=PathPrefix(`{prefix}`)",
             f"traefik.http.routers.{rid}.service={rid}",
             f"traefik.http.services.{rid}.loadbalancer.server.port={app.port}",

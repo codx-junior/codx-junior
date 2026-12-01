@@ -187,6 +187,10 @@ class BrowserManager:
             project_root_path=getattr(settings, "abs_project_path", None),
             project_name=getattr(settings, "project_name", None),
         )
+        # Let the container driver record every lifecycle phase (image pull,
+        # docker run, boot, readiness) in the session record, so a card that
+        # polls the record explains the wait instead of showing a bare status.
+        self.docker_manager.progress_sink = self.save_session
         # Persistent runtimes (one Playwright connection per session).
         self._runtimes: Dict[str, Any] = {}
         self._runtimes_guard = threading.Lock()
@@ -364,6 +368,41 @@ class BrowserManager:
                 (keep_session_id or "-")[:8],
             )
 
+    def _apply_live_view_override(
+        self,
+        session: BrowserSession,
+        live_view: Optional[str] = None,
+        live_port: Optional[int] = None,
+        live_scheme: Optional[str] = None,
+        strip_prefix: Optional[bool] = None,
+    ) -> BrowserSession:
+        """
+        Apply an explicit live-view transport to a session.
+
+        The image catalog can only guess the live view from the image reference,
+        so an image built locally (a coworking image built from a project
+        folder, a private web app) states it here: ``web`` proxies the
+        application port through Traefik -- the site opens in a browser tab --
+        instead of falling back to the screenshot stream, which a web container
+        never answers.  Used at creation and when an existing session replaces
+        its image, so the transport travels with the image.
+        """
+        if not live_view:
+            return session
+        session.live_view = str(live_view).strip().lower()
+        if live_port is not None:
+            session.live_port = int(live_port)
+        if live_scheme:
+            session.live_scheme = str(live_scheme).strip().lower()
+        if strip_prefix is not None:
+            session.strip_prefix = bool(strip_prefix)
+        if session.live_view == "web":
+            # The live view is the application itself: no shared X11 screen for
+            # screenshot/mouse/keyboard tools.
+            session.control = "none"
+            session.capabilities = ["files", "shell"]
+        return session
+
     def create_session(
         self,
         name: str,
@@ -399,6 +438,10 @@ class BrowserManager:
         desktop_width: Optional[int] = None,
         desktop_height: Optional[int] = None,
         control_mode: Optional[str] = None,
+        live_view: Optional[str] = None,
+        live_port: Optional[int] = None,
+        live_scheme: Optional[str] = None,
+        strip_prefix: Optional[bool] = None,
         defer_start: bool = False,
     ) -> BrowserSession:
         """
@@ -565,6 +608,14 @@ class BrowserManager:
             if (library_item.provider or "").lower() == "kasmweb":
                 session.viewer_password = session.viewer_password or secrets.token_urlsafe(9)
                 session.viewer_view_password = session.viewer_view_password or secrets.token_urlsafe(9)
+        # Explicit live-view override.  The catalog can only guess the live view
+        # from the image reference, so an image built locally (a folder image, a
+        # private web app) states it here: `web` proxies the app port through
+        # Traefik -- the site opens in a browser tab -- instead of falling back
+        # to the screenshot stream (which a web container never answers).
+        self._apply_live_view_override(
+            session, live_view, live_port, live_scheme, strip_prefix
+        )
         if session.ssh_host and "shell" not in (session.capabilities or []):
             session.capabilities = [*(session.capabilities or []), "shell"]
         if not session.name:
@@ -628,6 +679,9 @@ class BrowserManager:
             # persisted as ``creating`` so every client can render the card and
             # follow the status events while the machine boots.
             session.status = "creating"
+            # The record is the first thing a polling card reads: it must
+            # explain the wait even before the background task runs.
+            session.status_message = "Creating the machine…"
             self._save_session_file(session)
             self.log_activity(
                 session,
@@ -703,6 +757,23 @@ class BrowserManager:
             return None
         try:
             started = self.docker_manager.start_container(session)
+            if not self.get_session(session_id):
+                # Deleted while the image was pulled / the container started:
+                # never resurrect the record, and don't leave the container
+                # behind (the profile folder is already in the trash).
+                logger.info(
+                    "Session %s was deleted while starting: removing its container",
+                    session_id[:8],
+                )
+                try:
+                    self.docker_manager.stop_container(started, remove=True)
+                except Exception as cleanup_error:  # pragma: no cover - defensive
+                    logger.debug(
+                        "Could not remove the container of the deleted session %s: %s",
+                        session_id[:8],
+                        cleanup_error,
+                    )
+                return None
             self._save_session_file(started)
             self.log_activity(
                 started,
@@ -716,7 +787,20 @@ class BrowserManager:
             return started
         except Exception as ex:
             logger.exception("Could not start session %s: %s", session_id[:8], ex)
-            session.status = "error"
+            if not self.get_session(session_id):
+                # The delete must win: writing the error record here would make
+                # the removed session appear again on the next list.
+                logger.info(
+                    "Session %s was deleted while starting: not persisting the failure",
+                    session_id[:8],
+                )
+                return None
+            # A machine whose container exists and is only still booting keeps
+            # its ``starting`` status (the driver reports it): overwriting it
+            # with ``error`` told the user the machine failed while it was
+            # actually coming up.
+            if session.status != "starting":
+                session.status = "error"
             try:
                 self._save_session_file(session)
             except Exception:  # pragma: no cover - best effort while failing
@@ -766,6 +850,10 @@ class BrowserManager:
         ssh_key_path: Optional[str] = None,
         ssh_password: Optional[str] = None,
         advanced: Optional[Dict[str, Any]] = None,
+        live_view: Optional[str] = None,
+        live_port: Optional[int] = None,
+        live_scheme: Optional[str] = None,
+        strip_prefix: Optional[bool] = None,
     ) -> Optional[BrowserSession]:
         """
         Update a session (name, connection and advanced settings) and persist it.
@@ -780,6 +868,11 @@ class BrowserManager:
         ``desktop_width``/``desktop_height``).  Docker cannot change those on a
         running container: they take effect when the session is restarted
         (the container is recreated and the VM disk/profile is preserved).
+
+        ``live_view``/``live_port``/``live_scheme``/``strip_prefix`` describe how
+        the (possibly replaced) image is viewed: replacing a desktop image with a
+        local web image must switch the session to a browser tab, so the
+        transport is applied immediately instead of being kept from the old one.
 
         Returns:
             The updated BrowserSession, or None when not found.
@@ -848,6 +941,30 @@ class BrowserManager:
                 else:
                     session.viewer_password = None
                     session.viewer_view_password = None
+            elif session.kind == "browser" and "image" in advanced and session.image:
+                # Same reasoning for browser sessions: a known catalog image
+                # carries its own transport (a web app image opens in a browser
+                # tab, a desktop image in the stream). An image the catalog does
+                # not know keeps what the session already declared, because
+                # resolving it would downgrade an explicit 'web' live view to
+                # the screenshot fallback.
+                from codx.junior.computer.images import resolve_image
+                spec = resolve_image(session.image, kind="browser")
+                if spec.provider != "custom":
+                    session.image = spec.image
+                    session.image_provider = spec.provider
+                    session.live_view = spec.live_view
+                    session.live_port = spec.live_port
+                    session.live_scheme = spec.live_scheme
+                    session.strip_prefix = spec.strip_prefix
+                    if spec.live_view == "web":
+                        session.control = "none"
+                        session.capabilities = ["files", "shell"]
+        # Replacing the image can also replace the transport: a local web image
+        # opens in a browser tab, not in the previous image's desktop stream.
+        self._apply_live_view_override(
+            session, live_view, live_port, live_scheme, strip_prefix
+        )
         session.mark_active()
         self._save_session_file(session)
         # Extra image env values can contain credentials: audit the names only.

@@ -16,7 +16,10 @@ const activeTab = computed(() => {
   if (explicit) return explicit
   const name = route.name
   if (name === 'home' || name === 'root') return 'home'
-  if (name === 'chats' || name === 'chat' || name === 'chat-workspace' || name === 'new-chat') return 'chats'
+  // Harness is the chat tab: its sessions and every task chat highlight it.
+  // The legacy chat list is no longer a tab, so it falls back to More.
+  if (name === 'harness-mode' || name === 'chat' || name === 'chat-workspace' || name === 'new-chat') return 'harness'
+  if (name === 'chats') return 'more'
   if (name === 'tasks' || name === 'kanban') return 'tasks'
   return 'more'
 })

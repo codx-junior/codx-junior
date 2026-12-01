@@ -8,7 +8,6 @@ import ProfileAvatar from './profile/ProfileAvatar.vue'
 import DocumentSummary from './document/DocumentSummary.vue'
 import MessagePRView from './chat/MessagePRView.vue'
 import MessageFileView from './chat/MessageFileView.vue'
-import ChatEntrySelectionMenu from './ChatEntrySelectionMenu.vue'
 import ChatAttachmentPreview from './chat/ChatAttachmentPreview.vue'
 import ChatMessageEvents from './chat/ChatMessageEvents.vue'
 import ChatTurnTimeline from './chat/ChatTurnTimeline.vue'
@@ -90,6 +89,16 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
           >
             <i class="fa-solid fa-microphone text-[9px]" aria-hidden="true"></i>
             voice
+          </span>
+          <!-- The user talked over this answer: the partial text is what was
+               being said when the turn stopped, and the next turn knows it. -->
+          <span
+            v-if="displayMessage.meta_data?.voice_interruption"
+            class="inline-flex items-center gap-1 rounded bg-warning/10 px-1 text-[10px] text-warning"
+            :title="`You interrupted this answer${displayMessage.meta_data.voice_interruption.at ? ` at ${formatDate(displayMessage.meta_data.voice_interruption.at)}` : ''}`"
+          >
+            <i class="fa-solid fa-hand text-[9px]" aria-hidden="true"></i>
+            interrupted
           </span>
           <!-- Generation time of the AI response (`00m 12s`).
                - streaming (`!isDone`): LIVE counter — elapsed since the run
@@ -385,17 +394,6 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
           </button>
         </div>
 
-        <!-- ── Selection context menu ── -->
-        <ChatEntrySelectionMenu
-          v-if="showSelectionMenu"
-          :selectedText="selectedText"
-          :chatProject="chatProject"
-          @copy="onSelectionCopy"
-          @create-subtask="onSelectionCreateSubtask"
-          @search-files="onSelectionSearchFiles"
-          @close="onCloseSelectionMenu"
-        />
-
         <!-- ── Skeleton loader ── -->
         <div v-if="!displayMessage.content && !displayMessage.think && !mediaImages.length" class="space-y-2 py-1">
           <div class="skeleton h-4 w-full rounded"></div>
@@ -463,7 +461,6 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
         <div
           ref="contentArea"
           @copy.stop="onMessageCopy"
-          @mouseup="onContentMouseUp"
           class="min-w-0 w-full notion-content"
           :class="[
             displayMessage.is_answer && 'pl-2 @lg/panel:pl-3 border-l-4 border-info/30',
@@ -519,9 +516,23 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
             @select="$emit('answer-option', { option: $event, message })"
           />
 
-          <!-- Error -->
-          <div class="alert alert-error text-xs mt-2" v-if="displayMessage.error">
+          <!-- Error / interruption.
+               A turn interrupted by an application restart is RESUMED by the
+               API: it is a WARNING with info colours, never an error. -->
+          <div
+            class="alert text-xs mt-2"
+            :class="displayMessage.meta_data?.interrupted ? 'alert-warning' : 'alert-error'"
+            v-if="displayMessage.error"
+          >
+            <i
+              v-if="displayMessage.meta_data?.interrupted"
+              class="fa-solid fa-rotate-right mr-1"
+            ></i>
             {{ displayMessage.error }}
+            <span
+              v-if="displayMessage.meta_data?.interrupted"
+              class="opacity-70 ml-1"
+            >(Restarting turn…)</span>
           </div>
 
           <!-- Diff view -->
@@ -793,8 +804,6 @@ export default {
       documentId: 'doc-' + Math.random().toString(36).slice(2, 8),
       activeBranch: null,
       branchLoading: false,
-      showSelectionMenu: false,
-      selectedText: '',
       selectionPosition: { top: 0, left: 0 },
       collapsed: false,
       hasSeen: false,
@@ -1289,39 +1298,6 @@ export default {
         top: Math.max(10, rect.top + window.scrollY - 60),
         left: rect.left
       }
-    },
-    onContentMouseUp() {
-      function getSelectedHTML() {
-        const selection = window.getSelection()
-        if (selection.rangeCount > 0) {
-          const range = selection.getRangeAt(0)
-          const clonedContent = range.cloneContents()
-          const div = document.createElement('div')
-          div.appendChild(clonedContent)
-          return div.innerHTML
-        }
-        return ""
-      }
-
-      const selectedText = getSelectedHTML()
-      if (selectedText.length > 0) {
-        this.selectedText = selectedText
-        this.showSelectionMenu = true
-      } else {
-        this.showSelectionMenu = false
-      }
-    },
-    onSelectionCopy(text) {
-      this.copyTextToClipboard(text)
-    },
-    onSelectionCreateSubtask(content) {
-      this.$emit('sub-task', { content })
-    },
-    onSelectionSearchFiles({ query }) {
-      this.$emit('search-files', { query, fromSelection: true })
-    },
-    onCloseSelectionMenu() {
-      this.showSelectionMenu = false
     },
     toggleSrcView() {
       this.srcView = !this.srcView

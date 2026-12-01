@@ -84,8 +84,9 @@ export default {
       search: '',
       items: [
         { label: 'Home', icon: 'fa-solid fa-home', action: 'home' },
-        // New chat opens the full-screen harness workspace.
-        { label: 'New chat', icon: 'fa-solid fa-plus', action: 'harness-mode' },
+        // New chat opens the full-screen harness workspace on a FRESH composer
+        // (`new-chat` clears the last visited session); Harness resumes it.
+        { label: 'New chat', icon: 'fa-solid fa-plus', action: 'new-chat' },
         { label: 'Desktop', icon: 'fa-solid fa-table-columns', action: 'desktop' },
         { label: 'Company', icon: 'fa-solid fa-building-columns', action: 'company', company: true },
         { label: 'Company settings', icon: 'fa-solid fa-building-user', action: 'company-settings', company: true },
@@ -95,10 +96,10 @@ export default {
         { label: 'Harness', icon: 'fa-solid fa-bolt', action: 'harness-mode' },
         { label: 'Messenger', icon: 'fa-regular fa-comment-dots', action: 'messenger', feature: 'teams' },
         { label: 'CISO', icon: 'fa-solid fa-shield-halved', action: 'ciso', feature: 'company-security' },
-        { label: 'Git', icon: 'fa-solid fa-code-branch', action: 'git-view', feature: 'git-review' },
-        { label: 'Tasks', icon: 'fa-solid fa-list-check', action: 'task-list', feature: 'kanban' },
+        // Displayed as "Repository": the app key/route stay `git-view`.
+        { label: 'Repository', icon: 'fa-solid fa-code-branch', action: 'git-view', feature: 'git-review' },
         { label: 'Board', icon: 'fa-brands fa-trello', action: 'tasks', feature: 'kanban' },
-        { label: 'Planning', icon: 'fa-solid fa-diagram-project', action: 'planning', feature: 'kanban' },
+        { label: 'Work overview', icon: 'fa-solid fa-chart-column', action: 'work-overview', feature: 'kanban' },
         { label: 'Team', icon: 'fa-solid fa-people-group', action: 'team', feature: 'profiles' },
         { label: 'Coworking', icon: 'fa-regular fa-window-maximize', action: 'coworking' },
         { label: 'Meet', icon: 'fa-solid fa-video', action: 'meet', feature: 'meetings' },
@@ -149,6 +150,12 @@ export default {
         home: () => this.$ui.openApp('home'),
         desktop: () => this.toggleDesktop(),
         'harness-mode': () => this.$ui.openApp('harness-mode'),
+        'new-chat': () => {
+          // "New chat" means a new task: forget the session the workspace was
+          // showing so the harness view renders the composer.
+          this.$storex.harness?.startNewSession()
+          this.$ui.openApp('harness-mode')
+        },
         company: () => this.$storex.$router.push(companyLocation()).catch(() => {}),
         'company-settings': () => this.$storex.$router.push(companyLocation('settings')).catch(() => {}),
         projects: () => this.$ui.openApp('projects'),
@@ -157,9 +164,9 @@ export default {
         messenger: () => this.$storex.$router.push({ name: 'messenger' }).catch(() => {}),
         ciso: () => this.$ui.openApp('ciso'),
         'git-view': () => this.$ui.openApp('git-view'),
-        'task-list': () => this.$ui.openApp('task-list'),
         tasks: () => this.$ui.setActiveTab('tasks'),
         planning: () => this.$ui.openPlanning(),
+        'work-overview': () => this.$ui.openWorkOverview(),
         team: () => this.$ui.setActiveTab('team'),
         coworking: () => this.$ui.openApp('browser-sessions'),
         meet: () => this.$ui.openMeet(),

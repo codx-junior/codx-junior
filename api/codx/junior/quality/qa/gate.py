@@ -18,7 +18,7 @@ Made with ❤️ by codx-junior
 
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from codx.junior.quality.qa import coverage as qa_coverage
 from codx.junior.quality.qa import discovery, flaky as qa_flaky, mapping, policy as qa_policy, runner
@@ -230,6 +230,59 @@ def _finding_for_run(run: TestRun, policy: QaPolicy) -> List[QaFinding]:
     return findings
 
 
+def _is_directory(project_path: str, path: str) -> bool:
+    """Return True when *path* is a folder of the project."""
+    absolute = path if os.path.isabs(path) else os.path.join(project_path, path)
+    return os.path.isdir(absolute)
+
+
+def _resolve_run_paths(project_path: str, paths: Optional[List[str]]) -> Tuple[List[str], List[str]]:
+    """Translate what the caller selected into paths the suite can execute.
+
+    A caller names the SOURCE it changed (``api/codx/app.py``) as often as it
+    names the test. A source file handed to pytest collects no test at all: the
+    run exits with code 5 ("no tests ran") and the verdict blames the change for
+    a reason that has nothing to do with it. Source files are mapped here to the
+    tests that mention them; folders, test files and anything a suite does not
+    own (a shell script, a missing file) are passed through untouched so the
+    runner can decide.
+
+    Args:
+        project_path: Absolute project path.
+        paths: Paths the caller selected.
+
+    Returns:
+        tuple: ``(run_paths, unmapped)`` — the paths to execute and the source
+            files no test maps to.
+    """
+    requested = [str(path).strip() for path in (paths or []) if str(path or "").strip()]
+    if not requested:
+        return [], []
+
+    passed_through = [
+        path
+        for path in requested
+        if _is_directory(project_path, path)
+        or mapping.is_test_file(path)
+        or not mapping.is_source_file(path)
+    ]
+    sources = [path for path in requested if path not in passed_through]
+    test_files = mapping.collect_test_files(project_path) if sources else []
+
+    selected: List[str] = list(passed_through)
+    unmapped: List[str] = []
+    for source in sources:
+        normalized = mapping.normalize(source)
+        mapped, _ = mapping.map_tests([normalized], test_files)
+        tests = mapped.get(normalized) or []
+        if not tests:
+            unmapped.append(source)
+        for test in tests:
+            if test not in selected:
+                selected.append(test)
+    return selected, unmapped
+
+
 # -----------------------------------------------------------------------------
 # Gates
 # -----------------------------------------------------------------------------
@@ -275,15 +328,90 @@ def guard_tests(
             _audit(settings, verdict, "suite:auto")
             return verdict
 
+        run_paths, unmapped = _resolve_run_paths(project_path, paths)
+        notes: List[QaFinding] = []
+        if unmapped:
+            notes.append(
+                QaFinding(
+                    rule_id="tests.no-mapped-test",
+                    title=f"No test maps to {len(unmapped)} of the selected path(s)",
+                    severity=QaSeverity.INFO,
+                    category=QaCategory.TESTS,
+                    path=unmapped[0],
+                    evidence=", ".join(unmapped[:10]),
+                    remediation=(
+                        "Call `qa_plan` to see the tests mapped to the change, or add a "
+                        "test: a source file with no test cannot be proven."
+                    ),
+                )
+            )
+        # A selection that resolves only to files this suite cannot collect (the
+        # JS test of a source mapped while the suite is pytest) would run the
+        # WHOLE suite, which is not what the caller asked for. Refuse with a
+        # message instead.
+        collectable = runner.collectable_paths(project_path, suite, run_paths)
+        if paths and run_paths and not collectable:
+            notes.append(
+                QaFinding(
+                    rule_id="tests.not-collectable",
+                    title=f"The {suite.name} suite cannot collect the selected path(s)",
+                    severity=QaSeverity.INFO,
+                    category=QaCategory.TESTS,
+                    path=run_paths[0],
+                    evidence=", ".join(run_paths[:10]),
+                    remediation=(
+                        "Run the selection on the suite that owns it (for example the "
+                        "npm suite for a JS test), or let the catalog choose the tests."
+                    ),
+                )
+            )
+            verdict = qa_policy.evaluate(
+                QaDomain.TEST_RUN,
+                notes,
+                policy,
+                metrics={
+                    "suite": suite.name,
+                    "paths": len(paths),
+                    "mapped_tests": len(run_paths),
+                    "unmapped": len(unmapped),
+                },
+            )
+            verdict.summary = (
+                f"nothing to run: the {suite.name} suite cannot collect the "
+                f"{len(run_paths)} selected test path(s) — it was not executed, so "
+                "nothing is proven either way"
+            )
+            _audit(settings, verdict, f"suite:{suite.name}")
+            return verdict
+
+        if paths and not run_paths:
+            verdict = qa_policy.evaluate(
+                QaDomain.TEST_RUN,
+                notes,
+                policy,
+                metrics={
+                    "suite": suite.name,
+                    "paths": len(paths),
+                    "mapped_tests": 0,
+                    "unmapped": len(unmapped),
+                },
+            )
+            verdict.summary = (
+                f"nothing to run: no test maps to the {len(paths)} selected path(s) "
+                "— the suite was not executed, so nothing is proven either way"
+            )
+            _audit(settings, verdict, f"suite:{suite.name}")
+            return verdict
+
         run = runner.run_suite(
             suite,
             project_path,
-            paths=paths,
+            paths=collectable or None,
             timeout=timeout or policy.max_test_seconds,
             extra_args=extra_args,
             settings=settings,
         )
-        findings = _finding_for_run(run, policy)
+        findings = notes + _finding_for_run(run, policy)
         verdict = qa_policy.evaluate(
             QaDomain.TEST_RUN,
             findings,

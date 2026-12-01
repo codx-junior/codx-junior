@@ -48,6 +48,17 @@ Why the check belongs here
     network, works with any remote (GitHub, GitLab, self-hosted) and scans
     source files, not only committed history.
 
+Where the decision goes
+    A blocked commit used to leave no trace outside the terminal: the hook
+    printed the report and exited, so the CISO view had nothing to show while
+    git kept refusing the commit. Every decision is now appended to the project
+    audit journal (``.codx/harness/audit.jsonl``) as the same ``ciso_verdict``
+    entry every other gate writes, so ``Security → Activity`` lists the blocked
+    commit with its rules and paths, and the overview counts it. Recording is
+    best effort and never changes the verdict: a repository that is not a
+    codx-junior project stays untouched and a broken journal never lets a
+    finding through.
+
 Made with ❤️ by codx-junior
 """
 
@@ -77,6 +88,13 @@ APPROVAL_FILE_NAME = "ciso-commit-approval.json"
 #: it; the deadline only stops a forgotten approval from lingering.
 DEFAULT_APPROVAL_TTL = 1800
 
+#: Audit event name of every gate decision (the CISO view reads this one).
+AUDIT_EVENT = "ciso_verdict"
+#: Maximum number of finding summaries recorded per journal entry.
+AUDIT_MAX_FINDINGS = 20
+#: Folder that marks a directory as a codx-junior project.
+CODEX_DIR_NAME = ".codx"
+
 #: Paths whose content is prose or data, not executable code. A credential
 #: blocks here too (see :func:`blocking_findings`); only the executable
 #: families are downgraded to a report.
@@ -102,7 +120,7 @@ PROSE_SUFFIXES = (
 )
 
 
-def staged_content(path: str) -> Optional[str]:
+def staged_content(path: str, repo_path: Optional[str] = None) -> Optional[str]:
     """Return the staged blob of *path*, or ``None`` when it is not readable.
 
     The pre-commit diff uses ``--unified=0``, so a changed line inside a
@@ -125,13 +143,14 @@ def staged_content(path: str) -> Optional[str]:
             capture_output=True,
             text=True,
             check=True,
+            cwd=repo_path,
         )
     except (OSError, subprocess.CalledProcessError):
         return None
     return completed.stdout
 
 
-def staged_diff() -> str:
+def staged_diff(repo_path: Optional[str] = None) -> str:
     """Return the staged patch (``git diff --cached``).
 
     Returns:
@@ -146,11 +165,12 @@ def staged_diff() -> str:
         capture_output=True,
         text=True,
         check=True,
+        cwd=repo_path,
     )
     return completed.stdout or ""
 
 
-def git_dir() -> str:
+def git_dir(repo_path: Optional[str] = None) -> str:
     """Return the repository's git directory, where approvals are stored.
 
     Returns:
@@ -165,11 +185,12 @@ def git_dir() -> str:
         capture_output=True,
         text=True,
         check=True,
+        cwd=repo_path,
     )
     return (completed.stdout or "").strip()
 
 
-def index_fingerprint(findings: List) -> str:
+def index_fingerprint(findings: List, repo_path: Optional[str] = None) -> str:
     """Fingerprint the flagged files exactly as they are staged right now.
 
     The digest covers mode, blob sha, stage and path of every flagged file, so
@@ -198,6 +219,7 @@ def index_fingerprint(findings: List) -> str:
         capture_output=True,
         text=True,
         check=True,
+        cwd=repo_path,
     )
     entries = sorted(
         line for line in (completed.stdout or "").splitlines() if line.strip()
@@ -205,12 +227,12 @@ def index_fingerprint(findings: List) -> str:
     return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
 
 
-def approval_path() -> str:
+def approval_path(repo_path: Optional[str] = None) -> str:
     """Return the absolute path of the one-time approval file."""
-    return os.path.join(git_dir(), APPROVAL_FILE_NAME)
+    return os.path.join(git_dir(repo_path), APPROVAL_FILE_NAME)
 
 
-def read_approval() -> Optional[dict]:
+def read_approval(repo_path: Optional[str] = None) -> Optional[dict]:
     """Read the pending approval, if any.
 
     Returns:
@@ -218,21 +240,21 @@ def read_approval() -> Optional[dict]:
         cannot be parsed (a corrupt store must never approve anything).
     """
     try:
-        with open(approval_path(), "r", encoding="utf-8") as handle:
+        with open(approval_path(repo_path), "r", encoding="utf-8") as handle:
             record = json.load(handle)
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None
 
 
-def clear_approval() -> bool:
+def clear_approval(repo_path: Optional[str] = None) -> bool:
     """Delete the pending approval.
 
     Returns:
         bool: ``True`` when a record was removed.
     """
     try:
-        os.remove(approval_path())
+        os.remove(approval_path(repo_path))
     except OSError:
         return False
     return True
@@ -242,6 +264,7 @@ def record_approval(
     findings: List,
     fingerprint: str,
     ttl: int = DEFAULT_APPROVAL_TTL,
+    repo_path: Optional[str] = None,
 ) -> dict:
     """Approve the CURRENT staged content for exactly one commit.
 
@@ -270,7 +293,7 @@ def record_approval(
         "created_at": int(now),
         "expires_at": int(now + max(int(ttl), 60)),
     }
-    target = approval_path()
+    target = approval_path(repo_path)
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
     tmp_path = f"{target}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as handle:
@@ -462,6 +485,423 @@ def blocking_findings(findings: List, categories: Any) -> List:
     ]
 
 
+# ---------------------------------------------------------------------------
+# Staged-content status (what the Git view shows)
+#
+# The pre-commit hook runs in the repository, so it can rely on the process
+# working directory. The API cannot: it serves many projects from one process,
+# so every helper below takes the repository path explicitly (``None`` keeps the
+# current-directory behaviour the hook uses).
+#
+# Same scan as the hook, no decision: the view needs to know whether the staged
+# content is clean, needs a review (blocking findings) or was already stamped
+# for one commit, so "Skip CISO checks" stops being a blind checkbox.
+# ---------------------------------------------------------------------------
+
+#: Nothing is staged: there is nothing to review.
+STATE_EMPTY = "empty"
+#: The staged content has no blocking finding.
+STATE_CLEAN = "clean"
+#: The exact staged content is approved for one commit (the stamp).
+STATE_APPROVED = "approved"
+#: There are blocking findings a human must fix, or review and stamp.
+STATE_FINDINGS = "findings"
+#: The gate could not run (no git, scanner missing): the hook decides.
+STATE_UNAVAILABLE = "unavailable"
+
+
+def _finding_summary(finding: Any) -> dict:
+    """
+    Return the non-sensitive facts of a finding, for the UI.
+
+    The credential itself is never part of the answer: only where the finding
+    is and which rule raised it, which is what the review needs.
+
+    Args:
+        finding: A scanner finding.
+
+    Returns:
+        dict: ``path``, ``rule_id``, ``severity``, ``category`` and ``line``.
+    """
+    return {
+        "path": getattr(finding, "path", "") or "",
+        "rule_id": getattr(finding, "rule_id", "") or "",
+        "severity": _severity_value(finding),
+        "category": str(getattr(finding, "category", "") or ""),
+        "line": int(getattr(finding, "line", 0) or 0),
+    }
+
+
+def project_root(repo_path: Optional[str] = None) -> Optional[str]:
+    """
+    Return the working-tree root of *repo_path*.
+
+    Args:
+        repo_path: Repository to inspect (``None`` = current directory).
+
+    Returns:
+        Optional[str]: Absolute root path, or ``None`` when git cannot tell.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=repo_path,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return (completed.stdout or "").strip() or None
+
+
+def project_codx_path(repo_path: Optional[str] = None) -> Optional[str]:
+    """
+    Return ``<root>/.codx`` when the repository is a codx-junior project.
+
+    The journal lives in the project data plane, so the hook can only record a
+    decision when the repository really is a codx-junior project: a plain git
+    repository is left untouched and no folder is created there.
+
+    Args:
+        repo_path: Repository to inspect (``None`` = current directory).
+
+    Returns:
+        Optional[str]: The project ``.codx`` folder, or ``None``.
+    """
+    root = project_root(repo_path)
+    if not root:
+        return None
+    codx_path = os.path.join(root, CODEX_DIR_NAME)
+    return codx_path if os.path.isdir(codx_path) else None
+
+
+def _highest_severity(findings: List) -> Optional[str]:
+    """Return the highest severity name among *findings* (``None`` if empty)."""
+    levels = [_SEVERITY_ORDER.get(_severity_value(finding), 0) for finding in findings]
+    if not levels:
+        return None
+    top = max(levels)
+    return next(
+        (name for name, rank in _SEVERITY_ORDER.items() if rank == top), None
+    )
+
+
+def record_decision(
+    findings: List,
+    action: str,
+    repo_path: Optional[str] = None,
+    extra: Optional[dict] = None,
+) -> Optional[dict]:
+    """
+    Append the pre-commit decision to the project audit journal.
+
+    This is what makes the block visible where the user looks for it: the hook
+    only writes to the terminal, while ``Security → Activity`` reads the
+    journal. The entry keeps the same shape as the one every other gate records
+    (:func:`codx.junior.security.ciso.gate._audit`), so the panel renders a
+    commit verdict exactly like a file-write or command verdict.
+
+    Only where a finding is and which rule raised it is stored: a security
+    report never reproduces the credential. Nothing is written when the
+    repository is not a codx-junior project or the audit layer is missing, so
+    the gate can never fail because of its own bookkeeping.
+
+    Args:
+        findings: Findings that decided the verdict.
+        action: ``allow``, ``warn``, ``require_approval`` or ``block``.
+        repo_path: Repository to inspect (``None`` = current directory).
+        extra: Extra non-sensitive fields to attach to the entry.
+
+    Returns:
+        Optional[dict]: The journal entry, or ``None`` when nothing was written.
+    """
+    codx_path = project_codx_path(repo_path)
+    if not codx_path:
+        return None
+    try:
+        from codx.junior.harness.audit import record_audit
+    except Exception:  # pragma: no cover - the hook must survive a broken audit
+        return None
+
+    kept = list(findings or [])[:AUDIT_MAX_FINDINGS]
+    details = [_finding_summary(finding) for finding in kept]
+    paths = sorted({detail["path"] for detail in details if detail["path"]})
+    subject = ", ".join(paths) or "staged diff"
+    try:
+        from codx.junior.security.ciso import secrets as ciso_secrets
+
+        subject = ciso_secrets.redact_text(subject)[0]
+    except Exception:  # pragma: no cover - redaction must never break the gate
+        subject = ""
+
+    try:
+        return record_audit(
+            codx_path,
+            AUDIT_EVENT,
+            domain="git_commit",
+            action=action,
+            blocked=action == "block",
+            highest_severity=_highest_severity(kept),
+            subject=subject,
+            source="precommit",
+            paths=paths,
+            findings=[
+                {
+                    "rule": detail["rule_id"],
+                    "severity": detail["severity"],
+                    "category": detail["category"],
+                    "path": detail["path"],
+                    "line": detail["line"],
+                }
+                for detail in details
+            ],
+            **(extra or {}),
+        )
+    except Exception:  # pragma: no cover - audit must never break the gate
+        return None
+
+
+def scan_staged(repo_path: Optional[str] = None) -> dict:
+    """
+    Run the pre-commit scan on the staged changes, without side effects.
+
+    Args:
+        repo_path: Repository to inspect (``None`` = current directory).
+
+    Returns:
+        dict: ``available`` (the scanner could run), ``error``, ``staged``,
+        ``findings`` (every relevant finding), ``blocking`` (the ones that would
+        stop a commit), ``fingerprint`` of the flagged files and
+        ``rules_evaluated``.
+    """
+    result = {
+        "available": False,
+        "error": None,
+        "staged": False,
+        "findings": [],
+        "blocking": [],
+        "fingerprint": "",
+        "rules_evaluated": 0,
+    }
+    try:
+        from codx.junior.security.ciso import gate
+        from codx.junior.security.ciso.models import SecurityCategory
+    except Exception as ex:  # pragma: no cover - depends on the environment
+        result["error"] = f"the secret scanner is not importable ({ex})"
+        return result
+
+    try:
+        patch = staged_diff(repo_path)
+    except (OSError, subprocess.CalledProcessError) as ex:
+        result["error"] = f"could not read the staged diff ({ex})"
+        return result
+
+    result["available"] = True
+    if not patch.strip():
+        return result
+    result["staged"] = True
+
+    context_cache: Dict[str, Optional[str]] = {}
+
+    def context_for(path: str) -> Optional[str]:
+        if path not in context_cache:
+            context_cache[path] = staged_content(path, repo_path)
+        return context_cache[path]
+
+    try:
+        scanned = gate.guard_diff(patch, context_provider=context_for)
+    except Exception as ex:  # pragma: no cover - scanner failure
+        result["available"] = False
+        result["error"] = f"the scanner failed ({ex})"
+        return result
+
+    findings = relevant_findings(scanned.findings)
+    blocking = blocking_findings(findings, SecurityCategory)
+    result["findings"] = findings
+    result["blocking"] = blocking
+    result["rules_evaluated"] = int(getattr(scanned, "rules_evaluated", 0) or 0)
+    if blocking:
+        try:
+            result["fingerprint"] = index_fingerprint(blocking, repo_path)
+        except (OSError, subprocess.CalledProcessError) as ex:
+            result["error"] = f"could not fingerprint the staged files ({ex})"
+    return result
+
+
+def _pending_approval(
+    repo_path: Optional[str] = None,
+    now: Optional[float] = None,
+) -> Optional[dict]:
+    """
+    Read the stamp (the one-commit approval) recorded in the repository.
+
+    Args:
+        repo_path: Repository to inspect (``None`` = current directory).
+        now: Current epoch seconds (injectable for tests).
+
+    Returns:
+        Optional[dict]: The record plus ``remaining`` seconds, or ``None``.
+    """
+    try:
+        record = read_approval(repo_path)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not record:
+        return None
+    current = now if now is not None else time.time()
+    expires = float(record.get("expires_at", 0) or 0)
+    return {
+        "paths": list(record.get("paths", []) or []),
+        "rules": list(record.get("rules", []) or []),
+        "findings": int(record.get("findings", 0) or 0),
+        "fingerprint": str(record.get("fingerprint", "") or ""),
+        "created_at": int(record.get("created_at", 0) or 0),
+        "expires_at": int(expires),
+        "remaining": max(int(expires - current), 0),
+    }
+
+
+def staged_status(
+    repo_path: Optional[str] = None,
+    now: Optional[float] = None,
+) -> dict:
+    """
+    Return the CISO verdict for the staged files, as the Git view shows it.
+
+    Args:
+        repo_path: Repository to inspect (``None`` = current directory).
+        now: Current epoch seconds (injectable for tests).
+
+    Returns:
+        dict: ``state`` (empty/clean/approved/findings/unavailable), the
+        blocking ``details``, ``paths``, ``rules``, ``approval`` (the stamp),
+        ``approval_applies`` and a ready-to-show ``message``.
+    """
+    scan = scan_staged(repo_path)
+    approval = _pending_approval(repo_path, now)
+    details = [_finding_summary(finding) for finding in scan["blocking"]]
+    paths = sorted({detail["path"] for detail in details if detail["path"]})
+    rules = sorted({detail["rule_id"] for detail in details if detail["rule_id"]})
+    applies = bool(
+        approval
+        and approval["fingerprint"]
+        and scan["fingerprint"]
+        and approval["fingerprint"] == scan["fingerprint"]
+        and approval["remaining"] > 0
+    )
+
+    if scan["error"]:
+        state = STATE_UNAVAILABLE
+        message = f"CISO: the gate could not run — {scan['error']}."
+    elif not scan["staged"]:
+        state = STATE_EMPTY
+        message = "CISO: nothing is staged yet, so there is nothing to review."
+    elif applies:
+        state = STATE_APPROVED
+        message = (
+            f"CISO: this exact staged content was approved for one commit "
+            f"({len(paths)} file(s)); the approval expires in "
+            f"{approval['remaining']}s and is spent by that commit."
+        )
+    elif details:
+        state = STATE_FINDINGS
+        message = (
+            f"CISO: {len(details)} blocking finding(s) in the staged files "
+            f"({', '.join(paths) or 'unknown path'}). Fix them, or review and "
+            "stamp this content as approved."
+        )
+    else:
+        state = STATE_CLEAN
+        message = "CISO: nothing blocking in the staged files; the commit is allowed."
+
+    return {
+        "success": not scan["error"],
+        "state": state,
+        "staged": bool(scan["staged"]),
+        "blocking": len(details),
+        "findings": len(scan["findings"]),
+        "paths": paths,
+        "rules": rules,
+        "details": details,
+        "fingerprint": scan["fingerprint"],
+        "approval": approval,
+        "approval_applies": applies,
+        "rules_evaluated": scan["rules_evaluated"],
+        "error": scan["error"],
+        "message": message,
+    }
+
+
+def approve_staged(
+    ttl: int = DEFAULT_APPROVAL_TTL,
+    repo_path: Optional[str] = None,
+    now: Optional[float] = None,
+) -> dict:
+    """
+    Stamp the CURRENT staged content: reviewed by a human, may pass ONE commit.
+
+    The stamp is the same record the ``--approve`` CLI flag writes, so the UI and
+    the hook share one decision: once the staged content is stamped the hook no
+    longer blocks, the stamp is spent by that commit and any later edit changes
+    the fingerprint and is reviewed again.
+
+    Args:
+        ttl: Seconds the stamp stays usable.
+        repo_path: Repository to inspect (``None`` = current directory).
+        now: Current epoch seconds (injectable for tests).
+
+    Returns:
+        dict: The status after stamping (see :func:`staged_status`).
+    """
+    scan = scan_staged(repo_path)
+    if scan["error"] or not scan["available"] or not scan["staged"]:
+        return staged_status(repo_path, now)
+    if not scan["blocking"]:
+        # Nothing to stamp: the staged content already commits without asking.
+        return staged_status(repo_path, now)
+    if not scan["fingerprint"]:
+        status = staged_status(repo_path, now)
+        status["state"] = STATE_UNAVAILABLE
+        status["success"] = False
+        status["error"] = "could not fingerprint the staged files"
+        status["message"] = f"CISO: {status['error']}."
+        return status
+    try:
+        record_approval(scan["blocking"], scan["fingerprint"], ttl, repo_path)
+    except (OSError, subprocess.CalledProcessError) as ex:
+        status = staged_status(repo_path, now)
+        status["state"] = STATE_UNAVAILABLE
+        status["success"] = False
+        status["error"] = f"could not record the approval ({ex})"
+        status["message"] = f"CISO: {status['error']}."
+        return status
+    return staged_status(repo_path, now)
+
+
+def revoke_staged(
+    repo_path: Optional[str] = None,
+    now: Optional[float] = None,
+) -> dict:
+    """
+    Drop the stamp of the staged content (the ``--revoke`` CLI flag).
+
+    Args:
+        repo_path: Repository to inspect (``None`` = current directory).
+        now: Current epoch seconds (injectable for tests).
+
+    Returns:
+        dict: The status after revoking, plus ``revoked``.
+    """
+    try:
+        removed = clear_approval(repo_path)
+    except (OSError, subprocess.CalledProcessError):
+        removed = False
+    status = staged_status(repo_path, now)
+    status["revoked"] = bool(removed)
+    return status
+
+
 def main(argv: Optional[list] = None) -> int:
     """Scan the staged changes and decide whether the commit may proceed.
 
@@ -539,6 +979,7 @@ def main(argv: Optional[list] = None) -> int:
     scanned = gate.guard_diff(patch, context_provider=context_for)
     findings = relevant_findings(scanned.findings)
     if not findings:
+        record_decision([], "allow")
         if "--approve" in args:
             print("CISO: no finding in the staged changes; no approval is needed.")
         return EXIT_OK
@@ -548,6 +989,7 @@ def main(argv: Optional[list] = None) -> int:
     blocking = blocking_findings(findings, SecurityCategory)
     others = len(findings) - len(blocking)
     if not blocking:
+        record_decision(findings, "warn")
         print(
             f"CISO: {len(findings)} finding(s) in the staged diff, none at "
             f"blocking severity in a protected family; nothing blocks."
@@ -562,6 +1004,7 @@ def main(argv: Optional[list] = None) -> int:
 
     if "--approve" in args:
         record = record_approval(blocking, fingerprint, _parse_ttl(args))
+        record_decision(blocking, "allow", extra={"approved": True})
         print(
             f"CISO: approved {record['findings']} blocking finding(s) for ONE commit."
             "\n  rules: " + ", ".join(record["rules"])
@@ -574,6 +1017,7 @@ def main(argv: Optional[list] = None) -> int:
         return EXIT_OK
 
     if consume_approval(fingerprint):
+        record_decision(blocking, "allow", extra={"approved": True})
         print(
             f"CISO: this exact staged content was approved for one commit "
             f"({len(blocking)} finding(s)); the approval is now spent."
@@ -588,6 +1032,8 @@ def main(argv: Optional[list] = None) -> int:
         rules_evaluated=scanned.rules_evaluated,
         truncated=scanned.truncated,
     )
+
+    record_decision(blocking, "block" if verdict.blocked else "warn")
 
     if others:
         print(
@@ -611,7 +1057,8 @@ def main(argv: Optional[list] = None) -> int:
             "exempt):\n"
             "  PYTHONPATH=api python3 -m codx.junior.security.ciso.precommit --approve\n"
             "Any later edit to the same file changes the fingerprint and is "
-            "reviewed again.",
+            "reviewed again.\n"
+            "The decision is recorded in the CISO view (Security → Activity).",
             file=sys.stderr,
         )
         return EXIT_BLOCKED

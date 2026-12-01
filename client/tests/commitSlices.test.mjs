@@ -213,7 +213,7 @@ test('formatPlan shows every commit and every leftover', () => {
     )
   )
 
-  assert.match(text, /^1\. test: expose the client node test suite as npm test$/)
+  assert.match(text, /^1\. test: expose the client node test suite as npm test$/m)
   assert.match(text, /\+ package\.json/)
   assert.match(text, /Left out of every commit \(1 file\(s\), unassigned\):/)
   assert.match(text, /\? src\/unknown\.js/)

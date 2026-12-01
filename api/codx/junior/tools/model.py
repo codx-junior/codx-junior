@@ -109,6 +109,14 @@ class ToolSettings(BaseModel):
         default=False,
         description="If True, inject current session as 'session' parameter"
     )
+    inject_user: bool = Field(
+        default=False,
+        description=(
+            "If True, inject the authenticated user of the turn as 'user' "
+            "parameter. The runtime value always wins over model arguments, so "
+            "a tool can never act as another account."
+        )
+    )
     scope: str = Field(
         default="chat",
         description="Tool scope: 'global' (always available) or 'chat' (optional)"

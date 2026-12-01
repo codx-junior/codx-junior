@@ -30,6 +30,7 @@ const setupApi = await read('../../api/codx/junior/api/setup.py')
 const settingsModel = await read('../../api/codx/junior/model/model.py')
 const mobileConfig = await read('../src/config/mobile.js')
 const appSource = await read('../src/App.vue')
+const homeView = await read('../src/views/HomeView.vue')
 
 test('gated release surfaces are hidden from desktop and mobile launchers', () => {
   assert.match(featureConfig, /infra: 'infra'/, 'Infrastructure is feature-gated')
@@ -40,20 +41,24 @@ test('gated release surfaces are hidden from desktop and mobile launchers', () =
   assert.match(appsSection, /v-if="\$users\.isAdmin && appEnabled\('infra'\)"/)
   assert.match(appsSection, /v-if="appEnabled\('channel'\)"/)
   assert.match(appsSection, /v-if="appEnabled\('calendar'\)"/)
-  // Harness is a first-class launcher item now: it opens exactly like Git and
-  // File Explorer (dockview panel on desktop, route otherwise).
-  assert.match(appsSection, /label="Harness"[\s\S]*?@click="handleNavigateToHarness"/)
-  assert.match(appsSection, /handleNavigateToHarness\(\) \{\s*this\.openApp\('harness'\)/)
+  // Harness is no longer an app launcher item: the harness has its own mode
+  // view, so the apps menu must not render a "Harness" entry anymore.
+  assert.doesNotMatch(appsSection, /label="Harness"/)
+  assert.doesNotMatch(appsSection, /handleNavigateToHarness/)
 
   assert.match(windowsMenu, /!item\.feature \|\| isFeatureEnabled\(this\.\$storex\.features, item\.feature\)/)
-  assert.match(windowsMenu, /\{ label: 'New chat'.*action: 'harness-mode' \}/)
+  // "New chat" is its own action now: it clears the last visited session and
+  // opens the same harness-mode workspace (see newChatLaunchers.test.mjs).
+  assert.match(windowsMenu, /\{ label: 'New chat'.*action: 'new-chat' \}/)
   assert.match(windowsMenu, /\{ label: 'Infrastructure'.*feature: 'infra' \}/)
   assert.doesNotMatch(windowsMenu, /Harness diagnostics/, 'the diagnostics link is removed')
   assert.doesNotMatch(windowsMenu, /WorkspacesMenu/, 'the deprecated workspaces menu is removed')
 
   assert.match(mobileMenu, /isAppEnabled\(\$storex\.features, app\.key\)/)
   assert.match(mobileMenu, /appKey: 'harness-mode'/, 'mobile New chat opens harness mode')
-  assert.doesNotMatch(mobileConfig, /key: 'harness'/)
+  // The harness is the MOBILE chat surface (tab + launcher tile, see
+  // mobileHarnessChat.test.mjs); the DESKTOP apps bar still has no Harness item.
+  assert.match(mobileConfig, /key: 'harness'/)
 })
 
 test('new chat switches to harness mode and settings menus drop deprecated entries', () => {
@@ -76,11 +81,18 @@ test('the left bar has no Apps header and New chat is not highlighted', () => {
 })
 
 test('the setup assistant is a hidden, fixed-height card with the codx-junior logo', () => {
-  assert.match(wizard, /const assistantVisible = ref\(false\)/, 'it starts hidden')
+  // The first-run page renders the assistant in its own column (right on
+  // desktop, bottom on mobile); the footer toggle collapses it.
+  assert.match(wizard, /const assistantVisible = ref\(true\)/, 'it starts visible in the wizard')
   assert.match(wizard, /function toggleAssistant\(\)/)
   assert.match(wizard, /v-if="assistantVisible"/)
-  assert.match(wizard, /h-\[320px\].*lg:h-\[520px\]/, 'the card has a fixed height')
-  assert.match(wizard, /lg:w-\[390px\].*lg:border-l/, 'right column on desktop, bottom on mobile')
+  // The floating assistant card keeps a bounded height so an answer can never
+  // grow over the form it is helping with.
+  assert.match(wizard, /h-\[min\(70vh,520px\)\]/, 'the card has a fixed height')
+  // The wizard stacks the assistant under the form (mobile) and lays it out as
+  // a bordered aside next to it on desktop.
+  assert.match(wizard, /<aside\s+v-if="assistantVisible"/, 'the assistant is an aside')
+  assert.match(wizard, /h-\[420px\]/, 'its card height is fixed')
   assert.match(wizard, /\/only_icon\.png/)
   assert.doesNotMatch(wizard, /fa-robot/)
   assert.match(assistant, /\/only_icon\.png/)
@@ -92,10 +104,28 @@ test('the setup assistant is a hidden, fixed-height card with the codx-junior lo
   assert.match(appSource, /SetupAssistantLauncher/)
 })
 
+test('the setup assistant launcher lives on the settings screens only', () => {
+  // It is a configuration guide: floating over the workspace/chat/board made it
+  // look like a global chat and put it into screens it cannot help with.
+  assert.match(appSource, /const SETTINGS_SURFACE_APPS = new Set\(\[/)
+  for (const surface of ['settings', 'global-settings', 'account', 'knowledge-settings']) {
+    assert.match(appSource, new RegExp(`'${surface}'`), `${surface} is a settings surface`)
+  }
+  assert.match(appSource, /const isSettingsSurface = computed\(\(\) => \{/)
+  assert.match(
+    appSource,
+    /<SetupAssistantLauncher v-if="!companyEnabled && isSettingsSurface" \/>/,
+    'the launcher is gated by the active surface, not rendered globally'
+  )
+})
+
 test('the first-run wizard lands on the project workspace, not the catalogue', () => {
   assert.match(wizard, /const target = slug && projectName\n?\s*\? `\/\$\{slug\}\/workspace\/\$\{encodeURIComponent\(projectName\)\}`/)
   assert.match(wizard, /window\.location\.assign\(target\)/)
-  assert.match(appsSection, /canShowProjectSelector\(\)[\s\S]*?activeProject/)
+  // The sidebar carries no project picker any more: the first screen that lets
+  // the user switch project is the Home view, so the workspace it lands on must
+  // still be able to reach it.
+  assert.match(homeView, /<ProjectDetailt[\s\S]{0,200}?@select="switchProject"/)
 })
 
 test('a real chat model is prefilled for every documented provider', () => {

@@ -302,6 +302,9 @@ def test_a_failed_run_retries_with_the_resolved_network(tmp_path, monkeypatch):
     monkeypatch.setattr(docker, "_wait_until_ready", lambda item, name: None)
     monkeypatch.setattr(docker, "_resolve_session_endpoints", lambda item, name: None)
     monkeypatch.setattr(docker, "_prepare_cdp_proxy", lambda session_id: "/tmp/x.py")
+    # This test counts the ``docker run`` calls: keep the bind-path detection
+    # (an extra ``docker inspect``) out of the fake daemon conversation.
+    docker._path_map_cache = []
 
     calls = []
 

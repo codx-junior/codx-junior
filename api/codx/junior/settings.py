@@ -95,6 +95,89 @@ GITHUB_TOKEN_ENV_VARS = [
     "GH_TOKEN",
 ]
         
+# Credential settings may store a *handle* instead of the value, so the secret
+# lives in the project vault (Settings > Secrets) and never in project.json:
+#     git_access_token = "{{secret:REPOSITORY_TOKEN}}"
+#     git_username     = "{{secret:REPOSITORY_USER}}"
+SECRET_REFERENCE_PREFIX = "{{"
+
+
+def resolve_secret_references(value: Optional[str], project_path: Optional[str] = None) -> str:
+    """Resolve the secret references of a credential setting.
+
+    A credential setting may keep a *handle* instead of the value, so the secret
+    stays in the project vault (or the machine-wide one) and never in
+    ``.codx/project.json``. Resolved formats:
+
+    * ``{{secret:NAME}}`` -- a project (or inherited global) vault secret,
+    * ``{{env:NAME}}`` -- a variable already present in the runtime,
+    * ``${NAME}`` -- the legacy environment reference, kept for compatibility.
+
+    The value is resolved at USE time, so rotating a secret needs no settings
+    edit. A handle whose secret is not available yields an empty string for the
+    WHOLE setting: a literal ``{{secret:...}}`` must never reach a remote as a
+    credential, and a partially resolved credential is a broken one.
+
+    Args:
+        value: Stored setting value (literal, handle or ``${ENV_VAR}``).
+        project_path: Project root owning the vault; ``None`` uses the cwd.
+
+    Returns:
+        The resolved value, empty when nothing usable is configured.
+
+    Example:
+        >>> resolve_secret_references("{{secret:REPOSITORY_TOKEN}}", "/proj")
+        'ghp_1234567890abcdef'
+        >>> resolve_secret_references("{{secret:NOT_DECLARED}}", "/proj")
+        ''
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+
+    resolved = raw
+    if SECRET_REFERENCE_PREFIX in raw:
+        ciso_vault = None
+        try:
+            from codx.junior.security.ciso import vault as ciso_vault
+        except Exception as ex:  # pragma: no cover - the vault is part of the package
+            logger.warning("Secrets vault is unavailable: %s", ex)
+        pattern = getattr(ciso_vault, "HANDLE_PATTERN", None)
+        if pattern is None:
+            logger.warning(
+                "Setting %r references a secret but the vault is unavailable; "
+                "ignoring it", raw
+            )
+            return ""
+
+        vault = ciso_vault.SecretVault(project_path or os.getcwd())
+        unresolved: List[str] = []
+
+        def _replace(match) -> str:
+            stored, error = vault.get_value(match.group("source"), match.group("name"))
+            if error is not None or not stored:
+                unresolved.append(match.group(0))
+                return ""
+            return stored
+
+        resolved = pattern.sub(_replace, raw).strip()
+        if unresolved:
+            logger.warning(
+                "Setting references unusable secrets %s; ignoring the whole value",
+                ", ".join(sorted(set(unresolved)))
+            )
+            return ""
+
+    expanded = os.path.expandvars(resolved).strip()
+    if not expanded or (expanded.startswith("${") and expanded.endswith("}")):
+        logger.warning(
+            "Setting references an unset environment variable (%s); ignoring it", raw
+        )
+        return ""
+
+    return expanded
+
+
 class CODXJuniorSettings(BaseModel):
     project_id: Optional[str] = Field(default=None)
 
@@ -329,8 +412,23 @@ class CODXJuniorSettings(BaseModel):
         default="",
         description=(
             "Personal access token (PAT) used to authenticate fetch, pull and push "
-            "against the project remote. Supports ${ENV_VAR} references so the "
-            "secret can stay out of project.json"
+            "against the project remote. Supports secret handles "
+            "({{secret:REPOSITORY_TOKEN}}) and ${ENV_VAR} references so the secret "
+            "can stay out of project.json"
+        )
+    )
+
+    # Repository user sent with the token in the HTTP Basic header. It is a
+    # setting of its own because a remote may need the real account name (GitLab
+    # and Bitbucket accept any non empty user, some proxies do not). It supports
+    # the same secret handles as the token, so `{{secret:REPOSITORY_USER}}` keeps
+    # the account name out of project.json too.
+    git_username: Optional[str] = Field(
+        default="",
+        description=(
+            "Repository user sent with the access token (HTTP Basic auth). "
+            "Supports secret handles ({{secret:REPOSITORY_USER}}) and ${ENV_VAR} "
+            "references; empty uses the default token user"
         )
     )
 
@@ -460,9 +558,10 @@ class CODXJuniorSettings(BaseModel):
             3. the environment (`CODX_JUNIOR_GIT_TOKEN`, `GITHUB_TOKEN`,
                `GH_TOKEN`, `GITLAB_TOKEN`, `BITBUCKET_TOKEN`)
 
-        The stored value may reference an environment variable
+        The stored value may reference a project secret
+        (`{{secret:REPOSITORY_TOKEN}}`) or an environment variable
         (`${GITHUB_TOKEN}`), so the secret never has to be written into
-        `project.json`. A reference to an unset variable is treated as "no
+        `project.json`. A reference that cannot be resolved is treated as "no
         token" instead of being sent to the remote as a literal.
 
         Returns:
@@ -479,11 +578,15 @@ class CODXJuniorSettings(BaseModel):
                 >>> settings.get_git_access_token()
                 'ghp_1234567890abcdef'
         """
-        token = str(self.git_access_token or "").strip()
+        project_path = getattr(self, "abs_project_path", None) or None
+
+        token = resolve_secret_references(self.git_access_token, project_path)
 
         if not token:
             global_git = getattr(get_global_settings(), "git", None)
-            token = str(getattr(global_git, "git_access_token", "") or "").strip()
+            token = resolve_secret_references(
+                getattr(global_git, "git_access_token", "") or "", project_path
+            )
 
         if not token:
             for env_name in GIT_ACCESS_TOKEN_ENV_VARS:
@@ -491,17 +594,28 @@ class CODXJuniorSettings(BaseModel):
                 if token:
                     break
 
-        if not token:
-            return ""
+        return token
 
-        expanded = os.path.expandvars(token).strip()
-        if not expanded or (expanded.startswith("${") and expanded.endswith("}")):
-            logger.warning(
-                "Git access token references an unset environment variable, ignoring it"
-            )
-            return ""
+    def get_git_username(self) -> str:
+        """
+        Return the repository user sent with the token (HTTP Basic auth).
 
-        return expanded
+        The value comes from the project setting (`git_username`) and may be a
+        secret handle (`{{secret:REPOSITORY_USER}}`) or a `${ENV_VAR}`
+        reference. An empty result means "use the default token user", which is
+        what GitHub, GitLab, Bitbucket and Azure DevOps accept.
+
+        Returns:
+            The repository user, empty when none is configured.
+
+        Example:
+            >>> settings.git_username = "{{secret:REPOSITORY_USER}}"
+            >>> settings.get_git_username()
+            'codx-repo-user'
+        """
+        return resolve_secret_references(
+            self.git_username, getattr(self, "abs_project_path", None) or None
+        )
 
     def has_git_access_token(self) -> bool:
         """
@@ -595,15 +709,12 @@ class CODXJuniorSettings(BaseModel):
             A literal value is accepted too, but then it lives in
             `project.json`: prefer the reference.
         """
-        token = str(self.github_token or "").strip()
+        token = resolve_secret_references(
+            self.github_token, getattr(self, "abs_project_path", None) or None
+        )
 
         if token:
-            expanded = os.path.expandvars(token).strip()
-            if expanded and not (expanded.startswith("${") and expanded.endswith("}")):
-                return expanded
-            logger.warning(
-                "GitHub token references an unset environment variable, ignoring it"
-            )
+            return token
 
         for env_name in GITHUB_TOKEN_ENV_VARS:
             token = str(os.environ.get(env_name, "") or "").strip()

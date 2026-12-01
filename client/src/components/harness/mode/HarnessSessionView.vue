@@ -57,6 +57,7 @@ const props = defineProps({
 
 const emit = defineEmits([
   'back',
+  'open-sessions',
   'open-chat',
   'open-git',
   'merge',
@@ -70,6 +71,50 @@ const emit = defineEmits([
 
 const messageList = ref(null)
 const composer = ref(null)
+
+// ── Waiting messages ───────────────────────────────────────────────────────
+// A message written while the session is working is QUEUED: the backend runner
+// processes it after the running turn, one after another. Until then it has no
+// assistant response (the engine stamps `reply_to` on the response message it
+// opens before the AI call), so it is rendered with a "Waiting…" badge and a
+// "Run now" action that starts a parallel turn instead of waiting.
+const isRunning = computed(() => String(props.session?.phase || '').toLowerCase() === 'running')
+
+const answeredIds = computed(() => {
+  const ids = new Set()
+  for (const message of props.chat?.messages || []) {
+    if (message?.role !== 'assistant') continue
+    if (message.reply_to) ids.add(String(message.reply_to))
+  }
+  return ids
+})
+
+const waitingMessages = computed(() => {
+  if (!isRunning.value) return []
+  return (props.chat?.messages || [])
+    .filter(message => message?.role === 'user')
+    .filter(message => !message.unsent && !message.hide)
+    .filter(message => !answeredIds.value.has(String(message.doc_id || '')))
+    .filter(message => String(message.content || '').trim())
+})
+
+/** One-line preview of a waiting message (the badge/action stay on the row). */
+function waitingPreview(message) {
+  const text = String(message?.content || '').trim().replace(/\s+/g, ' ')
+  return text.length > 120 ? `${text.slice(0, 117)}…` : text
+}
+
+/** "Run now": process this waiting message in PARALLEL with the running turn. */
+async function runWaitingNow(message) {
+  const id = props.session?.session_id || props.chat?.id
+  if (!id || !message?.doc_id) return
+  try {
+    await $storex.harness.runNow({ id, message_id: message.doc_id })
+    emit('refresh')
+  } catch (error) {
+    notifyError(`Could not run the message now: ${error?.message || error}`)
+  }
+}
 const followModel = ref('')
 
 /**
@@ -95,13 +140,17 @@ const workspaceMode = computed(() =>
     ? 'current'
     : 'worktree'
 )
-const workspaceLabelText = computed(() => workspaceLabel(workspaceMode.value))
 // The branch with the delivered work: the task branch of the worktree, or the
 // ticket branch when the session runs in the checkout.
 const sessionBranch = computed(() =>
   props.detail?.workspace?.branch ||
   summary.value?.branch ||
   ''
+)
+// Header label: the REAL branch name for a `current` session (the composer has
+// no branch selector, so the header must name the branch), `Worktree` otherwise.
+const workspaceLabelText = computed(() =>
+  workspaceLabel(workspaceMode.value, workspaceMode.value === 'current' ? sessionBranch.value : '')
 )
 const reviewBranch = computed(() => props.detail?.workspace?.branch || '')
 
@@ -160,6 +209,17 @@ const pendingAttachments = ref([])
 
 function notifyError(text) {
   $storex.ui?.addNotification?.({ text, type: 'error' })
+}
+
+// ── Phone header (one row) ────────────────────────────────────────────────
+// A phone cannot afford the desktop action row: wrapped over two or three
+// lines it occupied a third of the screen. The secondary actions live in a
+// `<details>` dropdown that has to be closed after the action runs.
+const overflowMenu = ref(null)
+
+function runFromOverflow(action) {
+  if (overflowMenu.value) overflowMenu.value.open = false
+  if (typeof action === 'function') action()
 }
 
 async function onUploadFiles(files) {
@@ -268,54 +328,61 @@ watch(
 
 <template>
   <div class="h-full min-h-0 flex flex-col">
-    <!-- Header -->
-    <header class="shrink-0 flex flex-wrap items-center gap-2 px-3 sm:px-5 py-2.5 border-b border-base-content/10 bg-base-200/30">
+    <!-- Header. On a phone the session OWNS the top bar: the harness view hides
+         its own bar while a session is open, so the drawer button, the title and
+         the actions live here and the whole bar stays ONE ~44px row. The
+         metadata block and the full action row are `sm:` and up. -->
+    <header class="shrink-0 flex flex-nowrap items-center gap-1.5 px-2 py-1 border-b border-base-content/10 bg-base-200/30 sm:flex-wrap sm:gap-2 sm:px-5 sm:py-2.5">
       <button
         v-if="$storex.ui.isMobile"
         type="button"
         class="btn btn-ghost btn-xs btn-square"
-        title="Back to sessions"
-        @click="emit('back')"
+        title="Sessions"
+        aria-label="Open the sessions"
+        @click="emit('open-sessions')"
       >
-        <i class="fa-solid fa-arrow-left"></i>
+        <i class="fa-solid fa-bars"></i>
       </button>
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-2 min-w-0">
-          <h2 class="text-sm font-semibold truncate">{{ summary?.name || 'Harness session' }}</h2>
+        <div class="flex items-center gap-1.5 min-w-0 sm:gap-2">
+          <h2 class="text-[13px] font-semibold truncate sm:text-sm">{{ summary?.name || 'Harness session' }}</h2>
           <span class="badge badge-sm gap-1 shrink-0" :class="status.badge">
             <i :class="status.icon" class="text-[9px]"></i>
             {{ status.label }}
           </span>
         </div>
-        <div class="flex items-center gap-2 text-[11px] text-base-content/40 mt-0.5 flex-wrap">
+        <!-- Phone: project · duration · tokens on ONE clipped line. Desktop:
+             the complete metadata set, wrapping freely. -->
+        <div class="flex items-center gap-2 text-[11px] text-base-content/40 mt-0.5 flex-nowrap overflow-hidden whitespace-nowrap sm:flex-wrap sm:overflow-visible sm:whitespace-normal">
           <button
             v-if="projectName"
             type="button"
-            class="inline-flex items-center gap-1 hover:text-base-content/70"
+            class="inline-flex min-w-0 items-center gap-1 hover:text-base-content/70"
             @click="emit('open-project')"
           >
-            <i class="fa-regular fa-folder"></i>{{ projectName }}
+            <i class="fa-regular fa-folder shrink-0"></i><span class="truncate">{{ projectName }}</span>
           </button>
-          <span v-if="durationLabel">{{ durationLabel }}</span>
-          <span v-if="tokenLabel">· {{ tokenLabel }}</span>
-          <span v-if="toolCount">· {{ toolCount }} tools</span>
-          <span v-if="summary?.profiles?.length" class="font-mono">· {{ summary.profiles.join(', ') }}</span>
-          <span class="font-mono">· effort {{ tierHint(mode) }}</span>
-          <span class="inline-flex items-center gap-1">
+          <span v-if="durationLabel" class="shrink-0">{{ durationLabel }}</span>
+          <span v-if="tokenLabel" class="shrink-0">· {{ tokenLabel }}</span>
+          <span v-if="toolCount" class="hidden shrink-0 sm:inline">· {{ toolCount }} tools</span>
+          <span v-if="summary?.profiles?.length" class="hidden shrink-0 font-mono sm:inline">· {{ summary.profiles.join(', ') }}</span>
+          <span class="hidden shrink-0 font-mono sm:inline">· effort {{ tierHint(mode) }}</span>
+          <span class="hidden shrink-0 items-center gap-1 sm:inline-flex">
             · <i
               :class="workspaceMode === 'worktree' ? 'fa-solid fa-code-fork' : 'fa-solid fa-code-branch'"
               class="text-[9px]"
             ></i>
             {{ workspaceLabelText }}
           </span>
-          <span v-if="summary?.model" class="font-mono truncate max-w-40" :title="summary.model">· {{ summary.model }}</span>
-          <span v-if="sessionBranch" class="font-mono truncate max-w-56" :title="sessionBranch">
+          <span v-if="summary?.model" class="hidden shrink-0 truncate font-mono max-w-40 sm:inline" :title="summary.model">· {{ summary.model }}</span>
+          <span v-if="sessionBranch" class="hidden shrink-0 truncate font-mono max-w-56 sm:inline" :title="sessionBranch">
             · {{ sessionBranch }}
           </span>
         </div>
       </div>
 
-      <div class="flex items-center gap-1 shrink-0">
+      <!-- Desktop: every action inline. -->
+      <div class="hidden items-center gap-1 shrink-0 sm:flex">
         <!-- Effort: always reachable, also while continuing a session. -->
         <div class="join" role="group" aria-label="Effort">
           <button
@@ -383,6 +450,75 @@ watch(
         >
           <i class="fa-solid fa-heart-pulse text-[10px]"></i>
         </button>
+      </div>
+
+      <!-- Phone: only Stop stays inline (it must be one tap away); everything
+           else is in the overflow menu, so the bar never wraps. -->
+      <div class="flex items-center gap-1 shrink-0 sm:hidden">
+        <button
+          v-if="live"
+          type="button"
+          class="btn btn-error btn-outline btn-xs btn-square"
+          :disabled="busy"
+          title="Stop the running turn"
+          aria-label="Stop the running turn"
+          @click="emit('stop')"
+        >
+          <span v-if="busy" class="loading loading-spinner loading-xs"></span>
+          <i v-else class="fa-solid fa-stop text-[9px]"></i>
+        </button>
+        <details ref="overflowMenu" class="dropdown dropdown-end">
+          <summary
+            class="btn btn-ghost btn-xs btn-square"
+            title="Session actions"
+            aria-label="Session actions"
+          >
+            <i class="fa-solid fa-ellipsis-vertical"></i>
+          </summary>
+          <ul class="menu dropdown-content z-40 mt-1 w-56 rounded-box bg-base-100 p-1 shadow">
+            <li>
+              <button type="button" @click="runFromOverflow(() => emit('back'))">
+                <i class="fa-solid fa-plus w-4"></i>New task
+              </button>
+            </li>
+            <li v-if="chat">
+              <button type="button" @click="runFromOverflow(() => emit('open-chat'))">
+                <i class="fa-solid fa-up-right-from-square w-4"></i>Task card
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                :disabled="!reviewBranch"
+                @click="runFromOverflow(() => emit('open-git'))"
+              >
+                <i class="fa-solid fa-code-branch w-4"></i>Git
+              </button>
+            </li>
+            <li>
+              <button type="button" @click="runFromOverflow(() => emit('refresh'))">
+                <i class="fa-solid fa-rotate w-4"></i>Refresh
+              </button>
+            </li>
+            <li>
+              <button type="button" @click="runFromOverflow(() => emit('open-diagnostics'))">
+                <i class="fa-solid fa-heart-pulse w-4"></i>Diagnostics
+              </button>
+            </li>
+            <li class="menu-title">Effort</li>
+            <li v-for="tier in HARNESS_TIERS" :key="tier.id">
+              <button
+                type="button"
+                :class="mode === tier.id ? 'active' : ''"
+                :aria-pressed="mode === tier.id"
+                :title="tier.hint"
+                @click="runFromOverflow(() => emit('update:mode', tier.id))"
+              >
+                <i :class="tier.icon" class="w-4"></i>{{ tier.shortLabel }}
+              </button>
+            </li>
+          </ul>
+        </details>
       </div>
     </header>
 
@@ -491,6 +627,40 @@ watch(
           @upload-files="onUploadFiles"
           @model-changed="followModel = $event"
         />
+
+        <!-- Waiting messages: written while a previous one is being processed.
+             They run one after another unless the user runs one now, in which
+             case the turn starts immediately in parallel. -->
+        <div
+          v-if="waitingMessages.length"
+          class="mt-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 space-y-1.5"
+          role="status"
+          aria-live="polite"
+        >
+          <div class="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-warning/80">
+            <i class="fa-solid fa-hourglass-half"></i>
+            Waiting for the current turn
+          </div>
+          <div
+            v-for="message in waitingMessages"
+            :key="message.doc_id"
+            class="flex items-center gap-2 text-[11px]"
+          >
+            <span class="badge badge-xs bg-warning/20 border-0 text-warning font-semibold shrink-0">
+              Waiting…
+            </span>
+            <span class="flex-1 min-w-0 truncate text-base-content/60">{{ waitingPreview(message) }}</span>
+            <button
+              type="button"
+              class="btn btn-xs btn-ghost text-[10px] gap-1 shrink-0"
+              title="Process this message now, in parallel with the running turn"
+              @click="runWaitingNow(message)"
+            >
+              <i class="fa-solid fa-bolt"></i>
+              Run now
+            </button>
+          </div>
+        </div>
         <!-- Pending attachments use the chat preview: image thumbnails, the
              full-size modal and the remove action are the standard ones. -->
         <ChatAttachmentPreview

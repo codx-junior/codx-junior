@@ -167,7 +167,9 @@ export function sessionStatus(status) {
   if (value === 'running') {
     return { key: 'running', label: SESSION_LABELS.running, className: 'badge-success' }
   }
-  if (value === 'creating') {
+  // `start` and `restart` accept the order and answer with the machine coming
+  // up: for the user both are the same state, and both explain the wait.
+  if (value === 'creating' || value === 'starting') {
     return { key: 'creating', label: SESSION_LABELS.statusCreating, className: 'badge-info' }
   }
   if (value === 'stopped') {

@@ -40,7 +40,13 @@ export const HARNESS_TIER_PROFILES = Object.freeze({
  * @typedef {{id: string, label: string, hint: string, icon: string}} HarnessWorkspace
  */
 
-/** Built-in workspace modes, in display order (the default comes first). */
+/**
+ * Built-in workspace modes, in display order (the default comes first).
+ *
+ * `label` of a built-in is only the FALLBACK: the composer has no branch
+ * selector, so the `current` workspace is painted with the real name of the
+ * branch the ticket runs on (see `workspaceLabel`).
+ */
 export const HARNESS_WORKSPACES = Object.freeze([
   {
     id: 'current',
@@ -63,6 +69,21 @@ export const HARNESS_WORKSPACES = Object.freeze([
  * expects by default; the isolated `worktree` stays one click away.
  */
 export const DEFAULT_HARNESS_WORKSPACE = HARNESS_WORKSPACES[0].id
+
+/**
+ * Normalise a workspace mode coming from the UI, a stored preference or the
+ * API, so an unknown/legacy value can never reach the backend (which rejects
+ * an unknown mode) nor leave the toggle without a pressed button.
+ *
+ * @param {*} value Raw value (`'current'`, `' Worktree '`, `undefined`…).
+ * @param {string} [fallback] Mode used when the value is not known; an empty
+ *   fallback makes the unknown value detectable (`''`).
+ * @returns {string} `current`, `worktree` or *fallback*.
+ */
+export function normalizeWorkspace(value, fallback = DEFAULT_HARNESS_WORKSPACE) {
+  const name = String(value ?? '').trim().toLowerCase()
+  return name === 'current' || name === 'worktree' ? name : fallback
+}
 
 const HARNESS_PROFILES = new Set(Object.values(HARNESS_TIER_PROFILES))
 
@@ -130,21 +151,40 @@ export function tierIcon(mode) {
 /**
  * Human hint of a workspace mode (shown next to the control).
  *
+ * With the branch selector removed the hint is where the branch of the ticket
+ * is named, so `branch` is appended to the built-in text.
+ *
  * @param {string} workspace Workspace id (`worktree`/`current`).
+ * @param {string} [branch] Branch the ticket runs on (the worktree base).
  * @returns {string} One-line hint.
  */
-export function workspaceHint(workspace) {
+export function workspaceHint(workspace, branch = '') {
   const found = HARNESS_WORKSPACES.find(item => item.id === workspace)
+  const name = String(branch || '').trim()
+  if (found?.id === 'current' && name) {
+    return `Runs in the project checkout on ${name} · changes stay uncommitted`
+  }
+  if (found?.id === 'worktree' && name) {
+    return `Isolated task worktree cut from ${name} · the current checkout is untouched`
+  }
   return found?.hint || HARNESS_WORKSPACES[0].hint
 }
 
 /**
- * Label of a workspace mode, for the session header.
+ * Label of a workspace mode, for the composer toggle and the session header.
+ *
+ * The `current` workspace shows the REAL name of the branch the ticket runs on
+ * (`branch`), never the generic "Current branch": the composer has no branch
+ * selector, so the control itself must say which branch is used. Without a
+ * known branch name the built-in label is the fallback.
  *
  * @param {string} workspace Workspace id (`worktree`/`current`).
- * @returns {string} `Worktree` or `Current branch`.
+ * @param {string} [branch] Branch the ticket runs on.
+ * @returns {string} `Worktree` or the branch name (`main`, `feature/x`…).
  */
-export function workspaceLabel(workspace) {
+export function workspaceLabel(workspace, branch = '') {
   const found = HARNESS_WORKSPACES.find(item => item.id === workspace)
+  const name = String(branch || '').trim()
+  if (found?.id === 'current' && name) return name
   return found?.label || HARNESS_WORKSPACES[0].label
 }

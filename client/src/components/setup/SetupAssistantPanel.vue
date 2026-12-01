@@ -45,9 +45,37 @@ const quickPrompts = [
 const projectCount = computed(() => Number(props.context?.projects || 0))
 const hasAi = computed(() => Boolean(props.context?.hasAi))
 
+/**
+ * The setup assistant runs with the restricted `codx-junior-settings` profile:
+ * it explains setup and configuration and never writes code or runs commands.
+ * The backend enforces the rule (see `codx/junior/chat/assistant_guard.py`);
+ * this local mirror keeps the offline guide honest when the API is unreachable.
+ */
+const RESTRICTED_ANSWER =
+  'Not from here. The setup assistant runs with the restricted ' +
+  '`codx-junior-settings` profile: it explains setup and configuration and never ' +
+  'writes code, runs commands, uses git or deploys.\n\n' +
+  'What I can do: add a project, connect an OpenAI-compatible model ' +
+  '(provider + API key) or troubleshoot a fresh install.\n\n' +
+  'For code, open a chat in the project workspace: the coding agent there has ' +
+  'the tools for it.'
+
+const RESTRICTED_REQUEST_PATTERNS = [
+  /\b(?:write|create|generate|make|build|give|show)\b[^.\n]{0,40}\b(?:program|script|snippet|function|class|module|algorithm|code)\b/i,
+  /\b(?:python|javascript|typescript|bash|shell|go|rust|java)\s+(?:program|script|code|snippet|function|class)\b/i,
+  /\b(?:run|execute)\b[^.\n]{0,30}\b(?:tests?|pytest|npm|pnpm|yarn|command|shell|bash|script)\b/i,
+  /\bgit\s+(?:commit|push|pull|merge|rebase|clone)\b/i
+]
+
+function isRestrictedRequest(message) {
+  const value = String(message || '')
+  return RESTRICTED_REQUEST_PATTERNS.some((pattern) => pattern.test(value))
+}
+
 function localQa(message) {
   const value = String(message || '').toLowerCase()
   const has = (...words) => words.some((word) => value.includes(word))
+  if (isRestrictedRequest(message)) return RESTRICTED_ANSWER
   if (has('ai', 'model', 'provider', 'api key', 'key', 'llm')) {
     return (
       'To connect a model:\n' +
@@ -159,7 +187,8 @@ defineExpose({ send })
       >
         <div class="flex items-center gap-2 text-[10px] uppercase tracking-wide text-base-content/50">
           <span>{{ message.role === 'user' ? 'You' : 'Setup assistant' }}</span>
-          <span v-if="message.source === 'ai'" class="badge badge-xs badge-success">AI</span>
+          <span v-if="message.source === 'guard'" class="badge badge-xs badge-warning">Restricted</span>
+          <span v-else-if="message.source === 'ai'" class="badge badge-xs badge-success">AI</span>
           <span v-else-if="message.role === 'assistant'" class="badge badge-xs badge-ghost">Guide</span>
         </div>
         <div

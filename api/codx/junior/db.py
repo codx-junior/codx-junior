@@ -6,7 +6,7 @@ from slugify import slugify
 from codx.junior.settings import CODXJuniorSettings
 from codx.junior.ticketing.model import ChatTicket
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, validator, model_validator
 from typing import Optional, List, Any, Dict
 
 from datetime import datetime
@@ -344,6 +344,16 @@ class Message(BaseModel):
     created_at: str = Field(default_factory=lambda: str(datetime.now()))
     updated_at: str = Field(default_factory=lambda: str(datetime.now()))
     attachments: List[ChatAttachment] = Field(default=[], description="Attachments for this message")
+    images: List[str] = Field(
+        default=[],
+        description=(
+            "Pictures of this message as serialized ``{\"src\": ..., \"alt\": ...}`` "
+            "JSON entries. Kept as a real model field: the chat editor rewrites one "
+            "entry when the user edits a picture, and a field that is not declared "
+            "here is dropped by the model, so the edit never reached the stored "
+            "message and the original picture came back on the next reload."
+        )
+    )
     files: List[str] = Field(default=[])
     project_id: Optional[str] = Field(
         default=None,
@@ -493,6 +503,23 @@ class Chat(BaseModel):
         )
     )
     messages: List[Message] = Field(default=[])
+
+    @model_validator(mode="after")
+    def _apply_chat_context_validator(self):
+        """Bind the chat to the profile its UI context requires.
+
+        A chat opened from a restricted screen (the settings assistant) declares
+        it in ``meta_data['context']``; see codx.junior.chat.chat_context. The
+        tools are gated server-side on every turn, this only keeps the profile
+        consistent so a client cannot save the full-access profile there.
+        """
+        try:
+            from codx.junior.chat.chat_context import normalize_chat_context
+
+            return normalize_chat_context(self)
+        except Exception:
+            return self
+
     # ── Transient task-table annotations ──────────────────────────────────
     # Computed while a chat file is read (see ChatManager.load_chat_from_path)
     # and NEVER persisted: the value is user-scoped (unread) or derived. They

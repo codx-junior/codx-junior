@@ -639,6 +639,18 @@ class UserSecurityManager():
             return None
         try:
             decoded = jwt.decode(token, self._signing_secret(), algorithms=["HS256"])
+            # SECURITY: delegated MCP credentials are signed with the same
+            # installation secret as the session JWT. They identify a user but
+            # are scoped to one project/chat and expire in minutes; accepting
+            # them here would turn them into a full API session. Only the MCP
+            # server (``codx.junior.mcp_server.auth``) may consume them.
+            from codx.junior.security.delegation import DELEGATION_TYPE
+
+            if str(decoded.get("typ") or "").lower() == DELEGATION_TYPE:
+                logger.warning(
+                    "Rejected a delegated MCP token on the session login path"
+                )
+                return None
             return CodxUserLogin(**decoded)
         except:
             return None

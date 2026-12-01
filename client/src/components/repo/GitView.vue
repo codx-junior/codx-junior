@@ -9,10 +9,12 @@ import QualityPanel from '@/components/quality/QualityPanel.vue'
 import GitConflictResolver from '@/components/repo/GitConflictResolver.vue'
 import GitContextMenu from '@/components/repo/GitContextMenu.vue'
 import GitCredentialsDialog from '@/components/repo/GitCredentialsDialog.vue'
+import CommitLogPanel from '@/components/repo/CommitLogPanel.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import VerticalSplitter from '@/components/layout/VerticalSplitter.vue'
 import { contextMenuMixin } from '@/mixins/contextMenu'
 import { onFileEvent } from '@/utils/fileEvents'
+import { $storex } from '../../store'
 
 // 50/72 rule: maximum subject length and maximum body line width
 const COMMIT_SUBJECT_LIMIT = 50
@@ -30,7 +32,7 @@ const REMOTE_SUCCESS_MESSAGES = {
 
 export default {
   name: 'GitView',
-  components: { ChangesPanel, RepoFileDiff, RepoBranchList, GitGraph, CommitDetail, GitValidator, QualityPanel, GitConflictResolver, GitContextMenu, GitCredentialsDialog, ConfirmDialog, VerticalSplitter },
+  components: { ChangesPanel, RepoFileDiff, RepoBranchList, GitGraph, CommitDetail, GitValidator, QualityPanel, GitConflictResolver, GitContextMenu, GitCredentialsDialog, CommitLogPanel, ConfirmDialog, VerticalSplitter },
   mixins: [contextMenuMixin],
   props: {
     params: { type: Object, default: () => ({}) }
@@ -100,6 +102,16 @@ export default {
       // Human waiver of the CISO pre-commit gate for the NEXT commit only; reset
       // after it succeeds so the waiver never becomes a permanent setting.
       skipCiso: false,
+      // CISO status of the staged files (GET /api/git/repo/ciso/staged): whether
+      // the gate is needed, whether there are blocking findings, or whether this
+      // exact staged content was already stamped for one commit.
+      cisoStatus: null,
+      cisoBusy: false,
+      // Per-file CISO severity of the changed files (GET
+      // /api/git/repo/ciso/severity), keyed by repository-relative path. Only
+      // medium/high/critical entries are returned and the tree paints a badge
+      // for them, so a reviewer sees WHICH file the gate will stop on.
+      cisoSeverities: {},
       // merge
       showMerge: false,
       mergeFrom: '',
@@ -154,9 +166,38 @@ export default {
     }
   },
   computed: {
+    /**
+     * The plain arguments this view was opened with.
+     *
+     * Two hosts mount it and they do NOT agree on the shape:
+     *   • a route (`AppRouteView`) passes `{ ...params, ...query }` → top level;
+     *   • desktop mode mounts it as a dockview panel and `dockview-vue` passes
+     *     `{ params, api, containerApi }` → the arguments are one level down and
+     *     `api` / `containerApi` are LIVE dockview instances.
+     *
+     * Nothing of this may ever be deep-watched: dockview's object graph is huge
+     * and rebuilt on every property access, so `deep: true` over it dies with
+     * "RangeError: Maximum call stack size exceeded at traverse" inside the
+     * panel update and the tab stays blank. Read the plain arguments only.
+     */
+    panelParams() {
+      const bag = this.params || {}
+      const nested = bag.params
+      return nested && typeof nested === 'object' ? nested : bag
+    },
     /** Project the git view works with: explicit panel param, else active project */
     project() {
-      return this.params?.project || this.$storex.projects.activeProject || null
+      return this.panelParams.project || this.$storex.projects.activeProject || null
+    },
+    /**
+     * Navigation requested by an external opener, as a comparable scalar key.
+     *
+     * Watching this instead of the params object keeps the panel reactive to a
+     * new request without touching the dockview instances that travel with it.
+     */
+    requestedNav() {
+      const bag = this.panelParams
+      return [bag.tab || '', bag.compareBranch || '', bag.compareTo || ''].join('\u0000')
     },
     projectName() {
       return this.project?.project_name || 'No project'
@@ -484,24 +525,49 @@ export default {
     // An already-open Git panel receives the new params when another surface
     // requests a review (openApp reuses the panel). Apply the tab now and the
     // comparison as soon as the repository info is known.
-    params: {
-      deep: true,
-      handler() {
-        this.applyRequestedTab()
-        this.applyRequestedReview()
-      }
+    //
+    // SHALLOW on purpose: `dockview-vue` rebuilds the whole props bag on every
+    // parameter update, so replacing it is enough. `deep: true` used to walk the
+    // live `api`/`containerApi` instances and blew the stack
+    // ("RangeError: Maximum call stack size exceeded at traverse"), which dockview
+    // swallows into a blank tab.
+    params() {
+      this.applyRequestedTab()
+      this.applyRequestedReview()
+    },
+    // Route mode mutates the same params object instead of replacing it, so the
+    // request is also watched by value.
+    requestedNav() {
+      this.applyRequestedTab()
+      this.applyRequestedReview()
+    },
+    // Staging, unstaging or editing a file changes what the next commit
+    // carries, so the CISO verdict of the index is recomputed.
+    stagedFiles() {
+      this.loadCisoStatus()
+      this.loadCisoSeverity()
     }
   },
   created() {
-    this.applyRequestedTab()
+    // A panel created BY a review request (the harness Git button) must honour it
+    // immediately: the params watcher never fires for the initial value.
+    this.applyRequestedReview()
     this.loadRepo()
+    this.loadCisoStatus()
+    this.loadCisoSeverity()
   },
   mounted() {
     // Backend file activity (a chat, the terminal or an editor touching a file)
     // changes the working tree behind our back: keep the view in sync.
     this.fileEventsOff = onFileEvent(this.onProjectFileEvent)
+    // While this view is on screen the commit composer already shows the state
+    // of a commit, so the commit log store keeps its toasts quiet.
+    $storex.commitLog.setRepoVisible(true)
   },
   beforeUnmount() {
+    // Leaving the view must not silence the commit: from now on the result is
+    // announced with a toast wherever the user is.
+    $storex.commitLog.setRepoVisible(false)
     if (this.fileEventsOff) this.fileEventsOff()
     this.fileEventsOff = null
     clearTimeout(this.fileEventRefreshTimer)
@@ -604,6 +670,8 @@ export default {
       // An in-flight git operation reloads the view when it finishes
       if (!this.api || this.busy || this.committing || this.merging) return
       this.loadRepo()
+      // A file changed on disk: the per-file CISO badges must follow it.
+      this.loadCisoSeverity()
       // Branches, hashes and lanes changed: reload the graph too
       this.graphRefreshToken += 1
       // The validator may be showing the files that just changed on disk
@@ -621,7 +689,7 @@ export default {
      * the Review tab). Unknown/missing tabs leave the current one untouched.
      */
     applyRequestedTab() {
-      const tab = String(this.params?.tab || '').trim()
+      const tab = String(this.panelParams.tab || '').trim()
       if (tab && GIT_TABS.includes(tab)) this.activeTab = tab
     },
 
@@ -634,10 +702,11 @@ export default {
      * applied once, and a branch equal to the active one needs no comparison.
      */
     applyRequestedReview() {
-      const branch = String(this.params?.compareBranch || '').trim()
+      const bag = this.panelParams
+      const branch = String(bag.compareBranch || '').trim()
       this.applyRequestedTab()
       if (!branch) return
-      const target = String(this.params?.compareTo || '').trim() || this.currentBranch
+      const target = String(bag.compareTo || '').trim() || this.currentBranch
       if (!target || this.sameBranch(branch, target)) return
       const key = `${branch}\u0000${target}`
       if (this.requestedReviewKey === key) return
@@ -648,6 +717,194 @@ export default {
         token: (this.reviewComparison?.token || 0) + 1
       }
       this.activeTab = 'review'
+    },
+
+    // ── CISO gate (staged files) ──────────────────────────────────────────
+    /**
+     * Load the CISO status of the staged files (badge and stamp state).
+     *
+     * Informative only: a failure must never break the panel, so the badge
+     * simply disappears when the status cannot be read.
+     */
+    async loadCisoStatus() {
+      try {
+        this.cisoStatus = await this.api.repo.cisoStatus()
+      } catch (ex) {
+        this.cisoStatus = null
+      }
+    },
+
+    /**
+     * Load the CISO severity of every changed file (the tree badges).
+     *
+     * Informative only: a failure empties the map, so the panel never breaks
+     * and no stale badge survives a scanner problem.
+     */
+    async loadCisoSeverity() {
+      if (!this.api) return
+      try {
+        const payload = await this.api.repo.cisoSeverity()
+        this.cisoSeverities = payload?.files || {}
+      } catch (ex) {
+        this.cisoSeverities = {}
+      }
+    },
+
+    /**
+     * Severity entry of a row, or null when the file is not flagged.
+     *
+     * The backend reports repository-root relative paths while `/info` can
+     * report them relative to the project folder inside the repository, so a
+     * unique suffix match is accepted as the same file.
+     *
+     * @param {string} path - Path shown in the changes tree.
+     * @returns {Object|null} `{ path, severity, rules, groups, findings, blocking }`.
+     */
+    cisoSeverityFor(path) {
+      const map = this.cisoSeverities || {}
+      if (!path) return null
+      if (map[path]) return map[path]
+      const key = Object.keys(map).find(
+        candidate => candidate.endsWith(`/${path}`) || path.endsWith(`/${candidate}`)
+      )
+      return key ? map[key] : null
+    },
+
+    /**
+     * Badge class for a severity: only medium and above reach the tree.
+     *
+     * @param {Object|null} entry - Entry returned by `cisoSeverityFor`.
+     * @returns {string} DaisyUI badge class.
+     */
+    cisoBadgeClass(entry) {
+      return {
+        medium: 'badge-warning',
+        high: 'badge-error',
+        critical: 'badge-error'
+      }[entry?.severity] || 'badge-ghost'
+    },
+
+    /**
+     * Tooltip of a severity badge: the rules and where they apply.
+     *
+     * @param {Object|null} entry - Entry returned by `cisoSeverityFor`.
+     * @returns {string} Human readable explanation (never the matched content).
+     */
+    cisoBadgeTitle(entry) {
+      if (!entry) return ''
+      const parts = [
+        `CISO ${entry.severity}: ${entry.findings} finding(s)`,
+        entry.rules?.length ? `Rules: ${entry.rules.join(', ')}` : '',
+        entry.groups?.length
+          ? `In: ${entry.groups.map(group => (group === 'staged' ? 'staged' : 'changes')).join(', ')}`
+          : '',
+        entry.blocking
+          ? 'The commit gate blocks this file until it is fixed or stamped'
+          : 'Reported, does not block the commit'
+      ]
+      return parts.filter(Boolean).join('\n')
+    },
+
+    /**
+     * How many files of a group carry a badge (shown in the group header).
+     *
+     * @param {string} groupKey - `staged` or `changes`.
+     * @returns {number} Flagged file count.
+     */
+    cisoGroupIssues(groupKey) {
+      const files = groupKey === 'staged' ? this.stagedFiles : this.unstagedFiles
+      return files.filter(file => !!this.cisoSeverityFor(file.path)).length
+    },
+
+    /**
+     * Stamp the exact staged content as CISO-approved for ONE commit.
+     *
+     * This is the decision the hook reads: once stamped, the commit passes and
+     * the stamp is spent, so the "Skip CISO checks" waiver is no longer needed.
+     */
+    async stampCiso() {
+      if (this.cisoBusy) return
+      this.cisoBusy = true
+      try {
+        this.cisoStatus = await this.api.repo.cisoApprove()
+        this.notice = this.cisoStatus?.message || 'CISO approved this staged content for one commit'
+        this.skipCiso = false
+      } catch (ex) {
+        this.error = ex?.response?.data?.detail || ex?.message || String(ex)
+      } finally {
+        this.cisoBusy = false
+      }
+    },
+
+    /** Revoke the stamp so the CISO gate blocks the commit again. */
+    async revokeCiso() {
+      if (this.cisoBusy) return
+      this.cisoBusy = true
+      try {
+        this.cisoStatus = await this.api.repo.cisoRevoke()
+        this.notice = 'CISO approval revoked: the staged content is reviewed again'
+      } catch (ex) {
+        this.error = ex?.response?.data?.detail || ex?.message || String(ex)
+      } finally {
+        this.cisoBusy = false
+      }
+    },
+
+    /** CISO state of the staged files (empty/clean/findings/approved/unavailable) */
+    cisoState() {
+      return this.cisoStatus?.state || 'unknown'
+    },
+
+    /** True when the exact staged content is stamped for one commit */
+    cisoApproved() {
+      return this.cisoState() === 'approved'
+    },
+
+    /** True when the staged content has blocking findings that can be stamped */
+    cisoNeedsStamp() {
+      return this.cisoState() === 'findings'
+    },
+
+    cisoLabel() {
+      return {
+        empty: 'CISO: nothing staged',
+        clean: 'CISO: OK',
+        approved: 'CISO: stamped',
+        findings: 'CISO: issues',
+        unavailable: 'CISO: unavailable'
+      }[this.cisoState()] || 'CISO: unknown'
+    },
+
+    cisoIcon() {
+      return {
+        empty: 'fa-regular fa-circle',
+        clean: 'fa-solid fa-shield-halved',
+        approved: 'fa-solid fa-stamp',
+        findings: 'fa-solid fa-triangle-exclamation',
+        unavailable: 'fa-solid fa-circle-question'
+      }[this.cisoState()] || 'fa-regular fa-circle'
+    },
+
+    cisoClass() {
+      return {
+        clean: 'badge-success',
+        approved: 'badge-info',
+        findings: 'badge-error',
+        unavailable: 'badge-warning'
+      }[this.cisoState()] || 'badge-ghost'
+    },
+
+    /** Tooltip with the CISO verdict, the flagged files and the stamp lifetime */
+    cisoTitle() {
+      const status = this.cisoStatus
+      if (!status) return 'CISO status of the staged files is not available'
+      const parts = [status.message || '']
+      if (status.paths?.length) parts.push(`Files: ${status.paths.join(', ')}`)
+      if (status.rules?.length) parts.push(`Rules: ${status.rules.join(', ')}`)
+      if (status.approval?.remaining) {
+        parts.push(`Approval expires in ${status.approval.remaining}s`)
+      }
+      return parts.filter(Boolean).join('\n')
     },
 
     // ── Local changes review ────────────────────────────────────────────
@@ -2243,10 +2500,18 @@ export default {
       this.error = null
       this.notice = null
       try {
-        await this.api.repo.commit({
-          message,
-          stage_all: stageAll,
-          skip_ciso: this.skipCiso
+        // The commit goes through the commit log store: the attempt is recorded
+        // by the backend and, if the user leaves this view while it runs, the
+        // result is announced with a toast instead of an inline notice nobody
+        // would see. The commit itself travels over the socket event transport,
+        // so the request returns immediately and the UI stays responsive.
+        await $storex.commitLog.commit({
+          api: this.api,
+          params: {
+            message,
+            stage_all: stageAll,
+            skip_ciso: this.skipCiso
+          }
         })
         const waived = this.skipCiso ? ' — CISO checks skipped for this commit' : ''
         this.notice = finishingOperation
@@ -2256,6 +2521,7 @@ export default {
         this.commitMessage = ''
         this.clearSelection()
         await this.loadRepo()
+        await this.loadCisoStatus()
         this.graphRefreshToken += 1
       } catch (ex) {
         this.error = ex?.response?.data?.detail || ex?.message || String(ex)
@@ -2376,7 +2642,7 @@ export default {
 </script>
 
 <template>
-  <div class="git-view h-full w-full flex flex-col bg-base-100 overflow-hidden">
+  <div class="git-view h-full w-full flex flex-col bg-base-100 overflow-hidden" data-ui="git-view">
     <!-- ── Toolbar ──────────────────────────────────────────────────────── -->
     <header class="flex items-center gap-2 px-3 py-1.5 bg-base-200 border-b border-base-content/10 shrink-0 flex-wrap">
       <i class="fa-solid fa-folder-tree text-warning"></i>
@@ -2799,6 +3065,7 @@ export default {
 
           <!-- Commit composer -->
           <div class="p-2 border-b border-base-content/10 flex flex-col gap-1.5 shrink-0">
+            <CommitLogPanel :api="api" />
             <textarea
               ref="commitBox"
               v-model="commitMessage"
@@ -2823,6 +3090,38 @@ export default {
               >
                 <i class="fa-solid fa-spinner animate-spin text-[10px]" v-if="generatingMessage"></i>
                 <i class="fa-solid fa-wand-magic-sparkles text-[10px]" v-else></i>
+              </button>
+            </div>
+            <!-- CISO status of the staged files: is the gate needed, are there
+                 issues, or was this exact content already stamped? -->
+            <div
+              class="flex items-center gap-1 text-[10px] min-w-0 flex-wrap"
+              :title="cisoTitle()"
+              data-ui="git-ciso-status"
+            >
+              <span class="badge badge-xs gap-1 whitespace-nowrap" :class="cisoClass()">
+                <i :class="cisoIcon()" aria-hidden="true"></i>
+                {{ cisoLabel() }}
+              </span>
+              <button
+                v-if="cisoNeedsStamp()"
+                class="btn btn-xs btn-ghost h-5 min-h-0 px-1 gap-1"
+                :disabled="cisoBusy"
+                title="Review these findings, then stamp this exact staged content as approved for ONE commit"
+                @click="stampCiso"
+              >
+                <i class="fa-solid fa-spinner animate-spin" v-if="cisoBusy"></i>
+                <i class="fa-solid fa-stamp" v-else></i>
+                Stamp OK
+              </button>
+              <button
+                v-if="cisoApproved()"
+                class="btn btn-xs btn-ghost h-5 min-h-0 px-1"
+                :disabled="cisoBusy"
+                title="Revoke the approval: the staged content is reviewed again"
+                @click="revokeCiso"
+              >
+                <i class="fa-solid fa-xmark"></i>
               </button>
             </div>
             <label
@@ -2923,6 +3222,14 @@ export default {
                     :class="group.files.length ? 'badge-primary badge-outline' : 'badge-ghost'"
                   >{{ hasFileFilter ? `${group.files.length}/${group.total}` : group.files.length }}</span>
                 </button>
+                <span
+                  v-if="cisoGroupIssues(group.key)"
+                  class="badge badge-xs gap-1 shrink-0"
+                  :class="group.key === 'staged' ? 'badge-error' : 'badge-warning'"
+                  :title="`${cisoGroupIssues(group.key)} file(s) of ${group.label} carry a CISO finding`"
+                >
+                  <i class="fa-solid fa-shield-halved text-[8px]"></i>{{ cisoGroupIssues(group.key) }}
+                </span>
                 <button
                   v-if="group.files.length"
                   class="btn btn-xs btn-ghost btn-square shrink-0"
@@ -3011,6 +3318,14 @@ export default {
                     ></span>
                     <i class="fa-solid text-[11px] shrink-0" :class="[row.file.icon, row.file.color]"></i>
                     <span class="font-mono text-[11px] truncate shrink-0 max-w-[55%]">{{ fileName(row.file.path) }}</span>
+                    <span
+                      v-if="cisoSeverityFor(row.file.path)"
+                      class="badge badge-xs gap-1 shrink-0 font-semibold uppercase"
+                      :class="cisoBadgeClass(cisoSeverityFor(row.file.path))"
+                      :title="cisoBadgeTitle(cisoSeverityFor(row.file.path))"
+                    >
+                      <i class="fa-solid fa-shield-halved text-[8px]"></i>{{ cisoSeverityFor(row.file.path).severity }}
+                    </span>
                     <span
                       v-if="!treeView"
                       class="font-mono text-[10px] opacity-40 truncate grow text-right"

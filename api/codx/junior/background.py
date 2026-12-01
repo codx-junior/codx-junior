@@ -1,12 +1,16 @@
 import asyncio
 import logging
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from datetime import datetime, timedelta
 from threading import Event, Lock, Thread
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from codx.junior.changes.change_manager import ChangeManager
+from codx.junior.changes.project_check_scheduler import (
+    ProjectCheckScheduler,
+    mark_project_check_request,
+    project_key,
+)
 from codx.junior.globals import (
     CODX_JUNIOR_API_BACKGROUND,
 )
@@ -25,11 +29,23 @@ QUARANTINE_DELAYS: List[int] = [0, 1, 10, 30, 120]  # Minutes
 # Background process control flag
 RUN_BACKGROUND_PROCESSES: bool = True
 
-# Interval between project check cycles (seconds)
-PROJECT_CHECK_INTERVAL_SECONDS: int = 3
+# Base interval between checks of a *single* project. The old loop used 3
+# seconds for every project: that is what kept the disk busy even when nothing
+# had changed. The scheduler backs idle projects off up to the max interval.
+try:
+    PROJECT_CHECK_INTERVAL_SECONDS: int = int(
+        float(os.environ.get("CODX_JUNIOR_PROJECT_CHECK_INTERVAL_SECONDS", "300"))
+    )
+except (TypeError, ValueError):
+    PROJECT_CHECK_INTERVAL_SECONDS = 300
 
 # Maximum number of concurrent project-check threads in the pool
-MAX_PROJECT_WORKERS: int = 10
+try:
+    MAX_PROJECT_WORKERS: int = int(
+        os.environ.get("CODX_JUNIOR_PROJECT_CHECK_WORKERS", "10")
+    )
+except (TypeError, ValueError):
+    MAX_PROJECT_WORKERS = 10
 
 #: How often the supervisor checks that the critical worker threads are alive.
 WORKER_SUPERVISOR_SECONDS: int = 30
@@ -43,6 +59,127 @@ _BACKGROUND_STOP: Event = Event()
 def _worker_stop_event() -> Event:
     """Return the process-wide event that stops the synchronous workers."""
     return _BACKGROUND_STOP
+
+
+#: One scheduler per process. It owns the ProjectCheckScheduler thread and the
+#: bounded pool that runs the per-project checks.
+_PROJECT_CHECK_SCHEDULER: Optional[ProjectCheckScheduler] = None
+_PROJECT_CHECK_SCHEDULER_LOCK = Lock()
+
+#: Reuse one ChangeManager per project. Building it opens the knowledge DB and
+#: the embeddings stack; doing that on every check was pure overhead.
+_CHANGE_MANAGERS: Dict[str, ChangeManager] = {}
+_CHANGE_MANAGERS_LOCK = Lock()
+
+
+def _change_manager_for(project) -> ChangeManager:
+    """Return the cached ChangeManager of a project (one per project)."""
+    key = project_key(project)
+    with _CHANGE_MANAGERS_LOCK:
+        manager = _CHANGE_MANAGERS.get(key)
+        if manager is None or manager.settings is not project:
+            manager = ChangeManager(settings=project)
+            _CHANGE_MANAGERS[key] = manager
+        return manager
+
+
+def _run_project_check(project, warm: bool = True) -> int:
+    """
+    Scheduler runner: check one project and return how many files it processed.
+
+    ``warm`` is False for most checks: warming the atlas opens SQLite and may
+    run git; doing it every cycle was a large part of the old load. The
+    scheduler asks for a warm-up at most once per project per warm interval.
+    """
+    logger.debug("Project check started: %s", project.project_name)
+    if warm:
+        ensure_project_wiki(project)
+        ensure_project_atlas(project)
+    processed = asyncio.run(process_project_changes(project=project))
+    logger.debug(
+        "Project check finished: %s (%s file(s))",
+        project.project_name,
+        processed,
+    )
+    return int(processed or 0)
+
+
+def get_project_check_scheduler() -> Optional[ProjectCheckScheduler]:
+    """Return the running scheduler, if this process started one."""
+    with _PROJECT_CHECK_SCHEDULER_LOCK:
+        return _PROJECT_CHECK_SCHEDULER
+
+
+def start_project_check_scheduler() -> ProjectCheckScheduler:
+    """Start (or return) the process-wide project check scheduler."""
+    global _PROJECT_CHECK_SCHEDULER
+
+    with _PROJECT_CHECK_SCHEDULER_LOCK:
+        scheduler = _PROJECT_CHECK_SCHEDULER
+        if scheduler is None:
+            scheduler = ProjectCheckScheduler(
+                runner=_run_project_check,
+                project_provider=find_all_projects,
+                stop_event=_BACKGROUND_STOP,
+                max_workers=MAX_PROJECT_WORKERS,
+            )
+            _PROJECT_CHECK_SCHEDULER = scheduler
+        scheduler.start()
+        return scheduler
+
+
+def stop_project_check_scheduler() -> None:
+    """Stop the process-wide project check scheduler, if any."""
+    global _PROJECT_CHECK_SCHEDULER
+    with _PROJECT_CHECK_SCHEDULER_LOCK:
+        scheduler = _PROJECT_CHECK_SCHEDULER
+        _PROJECT_CHECK_SCHEDULER = None
+    if scheduler is not None:
+        scheduler.stop()
+
+
+def request_project_check(project, delay_seconds: Optional[float] = None) -> None:
+    """
+    Wake a project check because this instance touched the project.
+
+    Called from the request/file-write hot paths. In the background process it
+    only moves an in-memory timestamp; in the API process it writes a debounced
+    marker in the shared runtime folder for the background worker to consume.
+    Both paths coalesce requests, so calling this on every write is safe.
+    """
+    scheduler = get_project_check_scheduler()
+    if scheduler is not None and scheduler.is_running():
+        try:
+            scheduler.request_check(project, delay_seconds=delay_seconds)
+        except Exception as ex:  # pragma: no cover - wake-up must never break a write
+            logger.debug("Cannot wake project check for %s: %s", project, ex)
+        return
+
+    # This is the API process (or the background scheduler is restarting):
+    # leave a marker the background process consumes on its next tick.
+    try:
+        mark_project_check_request(project)
+    except Exception as ex:  # pragma: no cover - wake-up must never break a write
+        logger.debug("Cannot write a project check marker for %s: %s", project, ex)
+
+
+def _ensure_project_check_worker(stop_event: Event) -> None:
+    """Restart the project check scheduler if its thread died."""
+    if not CODX_JUNIOR_API_BACKGROUND:
+        return
+    try:
+        scheduler = get_project_check_scheduler()
+        if scheduler is not None and scheduler.is_running():
+            return
+        logger.warning(
+            "Background supervisor: project check scheduler is not running; restarting it"
+        )
+        start_project_check_scheduler()
+    except Exception as ex:  # pragma: no cover - supervision must never die
+        logger.exception(
+            "Background supervisor: could not restart the project check scheduler: %s",
+            ex,
+        )
 
 
 def _ensure_orchestration_worker(stop_event: Event) -> None:
@@ -125,6 +262,7 @@ def _supervise_workers(stop_event: Event) -> None:
     container. The supervisor notices the dead thread and starts it again.
     """
     while not stop_event.wait(WORKER_SUPERVISOR_SECONDS):
+        _ensure_project_check_worker(stop_event)
         _ensure_orchestration_worker(stop_event)
         _ensure_actor_worker(stop_event)
         _ensure_ticket_worker(stop_event)
@@ -146,8 +284,12 @@ def start_background_services(stop_event) -> None:
     RUN_BACKGROUND_PROCESSES = True
     _BACKGROUND_STOP.clear()
     logger.info("*** Starting background processes ***")
-    # Start the project checking loop in a dedicated background thread
-    Thread(target=check_projects, name="ProjectCheckLoop", daemon=True).start()
+    # Project checks are due-based: each project has its own deadline and idle
+    # projects back off. Nothing walks the whole catalogue every few seconds.
+    try:
+        start_project_check_scheduler()
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Failed to start the project check scheduler: %s", ex)
 
     # Wiki updates are debounced per project: changes are collected by the
     # change manager and applied only after the project is quiet. This replaces
@@ -247,6 +389,11 @@ async def stop_background_services() -> None:
     RUN_BACKGROUND_PROCESSES = False
     _BACKGROUND_STOP.set()
     try:
+        stop_project_check_scheduler()
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Failed to stop the project check scheduler: %s", ex)
+
+    try:
         from codx.junior.orchestration.worker import stop_orchestration_worker
 
         stop_orchestration_worker()
@@ -343,22 +490,29 @@ def update_quarantine_status(project_name: str, success: bool) -> None:
         quarantine_info["last_checked"] = datetime.now()
 
 
-async def process_project_changes(project) -> None:
+async def process_project_changes(project) -> int:
     """
-    Asynchronously process and handle changes for a single project.
+    Check a single project for changes and index them.
 
     Args:
         project: The project settings object containing project metadata.
+
+    Returns:
+        Number of files indexed by this check (0 when nothing changed).
     """
     try:
-        session = ChangeManager(settings=project)
-        logger.info(">>>>> Checking project: %s", project.project_name)
-        await session.process_project_changes()
+        manager = _change_manager_for(project)
+        logger.debug("Checking project: %s", project.project_name)
+        processed = await manager.process_project_changes()
         update_quarantine_status(project.project_name, success=True)
-    except (OSError, RuntimeError, ValueError) as ex:
+        return int(processed or 0)
+    except Exception as ex:
         update_quarantine_status(project.project_name, success=False)
         project.last_error = str(ex)
         logger.exception("Error processing project changes for %s: %s", project.project_name, ex)
+        # Let the scheduler apply its retry backoff instead of reporting "no
+        # changes" for a failed check.
+        raise
 
 
 def ensure_project_atlas(project) -> None:
@@ -387,91 +541,36 @@ def ensure_project_wiki(project) -> None:
         logger.warning("Cannot auto-create wiki for %s: %s", project.project_name, ex)
 
 
-def run_project_check_thread(project) -> None:
+def run_project_check_thread(project, warm: bool = True) -> int:
     """
-    Entry point for a per-project worker in the thread pool.
+    Entry point for a per-project worker.
+
     Runs the async project change processing in its own isolated event loop,
     since each thread needs its own loop (asyncio loops are not thread-safe).
 
     Args:
         project: The project settings object to process.
+        warm: Also warm the wiki/atlas (done rarely; see the scheduler).
+
+    Returns:
+        Number of files indexed by this check.
     """
-    logger.debug("Thread started for project: %s", project.project_name)
-    try:
-        # Each thread gets its own event loop to safely run async code
-        ensure_project_wiki(project)
-        ensure_project_atlas(project)
-        asyncio.run(process_project_changes(project=project))
-    except RuntimeError as ex:
-        logger.error(
-            "Unhandled runtime error in thread for project %s: %s",
-            project.project_name,
-            ex
-        )
-    logger.debug("Thread finished for project: %s", project.project_name)
+    return _run_project_check(project=project, warm=warm)
 
 
 def check_projects() -> None:
     """
-    Continuously checks all projects for updates in parallel using a ThreadPoolExecutor.
+    Compatibility entry point: run the due-based project check scheduler.
 
-    Each non-quarantined project is submitted as a task to the pool, which runs
-    `run_project_check_thread` concurrently up to MAX_PROJECT_WORKERS at a time.
-    The cycle waits for all submitted tasks to complete before sleeping and repeating.
-
+    The old implementation submitted every watched project every 3 seconds.
+    The scheduler now owns that loop; this function only starts it and blocks
+    until the process stops, so external callers keep working.
     """
-    while RUN_BACKGROUND_PROCESSES:
-        try:
-            projects = find_all_projects()
-            eligible_projects = [
-                project for project in projects.values()
-                if not is_project_in_quarantine(project.project_name) \
-                    and getattr(project, "watching", True)
-            ]
-
-            skipped = len(projects) - len(eligible_projects)
-            if skipped:
-                logger.debug("Skipping %d quarantined project(s) this cycle.", skipped)
-
-            if not eligible_projects:
-                logger.debug("No eligible projects to check this cycle.")
-            else:
-                logger.info(
-                    "Submitting %d project(s) to thread pool (max_workers=%d).",
-                    len(eligible_projects),
-                    MAX_PROJECT_WORKERS
-                )
-
-                # Use a pool so we don't spin up unlimited threads when there are many projects
-                with ThreadPoolExecutor(
-                    max_workers=MAX_PROJECT_WORKERS,
-                    thread_name_prefix="ProjectCheck"
-                ) as pool:
-                    # Submit one task per eligible project
-                    future_to_project = {
-                        pool.submit(run_project_check_thread, project): project
-                        for project in eligible_projects
-                    }
-
-                    # Iterate over futures as they complete to log results promptly
-                    for future in as_completed(future_to_project):
-                        project = future_to_project[future]
-                        try:
-                            future.result()  # Re-raise any unhandled exception from the worker
-                            logger.debug(
-                                "Project check completed successfully: %s",
-                                project.project_name
-                            )
-                        except (OSError, RuntimeError, ValueError) as ex:
-                            logger.error(
-                                "Project check raised an exception for %s: %s",
-                                project.project_name,
-                                ex
-                            )
-
-        except (OSError, RuntimeError, ValueError) as ex:
-            logger.exception("Error during project check cycle: %s", ex)
-
-        time.sleep(PROJECT_CHECK_INTERVAL_SECONDS)
+    start_project_check_scheduler()
+    try:
+        while RUN_BACKGROUND_PROCESSES and not _BACKGROUND_STOP.is_set():
+            _BACKGROUND_STOP.wait(1)
+    finally:
+        stop_project_check_scheduler()
 
 # Made with ❤️ by codx-junior

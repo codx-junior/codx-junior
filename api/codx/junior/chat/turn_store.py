@@ -102,7 +102,13 @@ DEFAULT_MAX_SECONDS = 0.0
 # helps forensic inspection of the chat file.
 INTERRUPTED_NOTE = (
     "\n\n*(This response was interrupted by an application restart. "
-    "The turn is being resumed automatically.)*"
+    "Restarting the turn automatically…)*"
+)
+# Recorded on the repaired message (and used by the engine when it repairs an
+# orphaned placeholder). It is NOT an error: the API restarts the turn, so the
+# client renders it with info/warning colours.
+INTERRUPTED_ERROR = (
+    "The turn was interrupted by an application restart and is restarted automatically"
 )
 FAILED_NOTE = (
     "\n\n*(This response was interrupted and could not be resumed. "
@@ -399,6 +405,90 @@ class ChatTurnStore:
             os.close(fd)
         except OSError:  # pragma: no cover - defensive
             pass
+
+    def requeue(self, record: ChatTurnRecord, error: Any = None) -> None:
+        """
+        Put an interrupted turn back in the queue for the next sweep.
+
+        A resume that fails is NOT necessarily the end of the turn: while the
+        attempt bound allows it the record must stay recoverable, otherwise a
+        single transient failure (a provider hiccup, a lock still held by the
+        dying process, a timeout) kills a turn the API promised to restart and
+        the user is left with the "Restarting turn…" notice and no answer.
+
+        Args:
+            record: The record to re-queue (still locked by the caller).
+            error: Diagnostic of the failed attempt.
+        """
+        record.status = STATUS_QUEUED
+        record.error = None if error is None else str(error)[:500]
+        record.finished_at = None
+        record.heartbeat_at = _now()
+        self.save(record)
+        try:
+            self.release(record.turn_id)
+        except Exception as ex:  # pragma: no cover - defensive
+            logger.warning(
+                "ChatTurnStore: cannot release the lock of re-queued turn '%s': %s",
+                record.turn_id,
+                ex,
+            )
+        logger.info(
+            "ChatTurnStore: turn '%s' of chat '%s' re-queued for a restart "
+            "(attempt %d/%d)",
+            record.turn_id,
+            record.chat_id,
+            record.attempts,
+            record.max_attempts,
+        )
+
+    def prune_orphan_locks(self, min_age_seconds: float = 600.0) -> int:
+        """
+        Delete the lock files of turns that no longer exist.
+
+        Finalization removes the turn record and releases the ``flock``, but the
+        zero-byte ``<turn_id>.lock`` file stays on disk. Nothing ever removes
+        them, so the directory grows with every turn of the installation (the
+        real instance had ~900 of them) and every scan of the folder pays for
+        them.
+
+        A lock is kept when its turn record exists, when this process owns it or
+        when the file is recent (a turn may be finalizing right now in another
+        process: deleting its lock would break the mutual exclusion).
+
+        Args:
+            min_age_seconds: Minimum age of a lock file to be considered orphan.
+
+        Returns:
+            How many lock files were removed.
+        """
+        if not os.path.isdir(self.directory):
+            return 0
+        with self._locks_lock:
+            held = set(self._locks)
+        cutoff = time.time() - max(0.0, float(min_age_seconds))
+        removed = 0
+        for name in os.listdir(self.directory):
+            if not name.endswith(".lock"):
+                continue
+            turn_id = name[: -len(".lock")]
+            if turn_id in held or os.path.exists(self.turn_path(turn_id)):
+                continue
+            path = os.path.join(self.directory, name)
+            try:
+                if os.path.getmtime(path) > cutoff:
+                    continue
+                os.unlink(path)
+                removed += 1
+            except OSError:
+                continue
+        if removed:
+            logger.info(
+                "ChatTurnStore: removed %d orphan lock file(s) from '%s'",
+                removed,
+                self.directory,
+            )
+        return removed
 
     def is_owned(self, turn_id: str) -> bool:
         """Return True when this store instance owns the turn lock."""

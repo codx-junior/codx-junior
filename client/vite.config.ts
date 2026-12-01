@@ -8,10 +8,6 @@ import prefixer from 'postcss-prefix-selector'
 
 import tailwindcss from '@tailwindcss/vite'
 
-const {
-  DEBUG,
-} = process.env
-
 const options = { pretty: true } // FIXME: pug pretty is deprecated!
 const locals = { }
 
@@ -20,7 +16,13 @@ export default defineConfig({
   server: {
     allowedHosts: true,
     host: '0.0.0.0',
-    watch: DEBUG ? { ignored: ["**/.codx/**"] } : null,
+    // Always watch. Vite's watcher is what invalidates the transform cache and
+    // pushes HMR updates; `watch: null` disables it, so a running dev server
+    // keeps serving the modules it transformed at start-up. Editing a file then
+    // surfaces as a bogus browser error (an import that "does not provide an
+    // export named ..." although the export exists on disk) until the server is
+    // restarted. The harness bookkeeping dir changes constantly, keep it out.
+    watch: { ignored: ['**/.codx/**'] },
     // Dev is served by Vite directly (no nginx). Keep the API and Socket.IO
     // same-origin and proxy them to the uvicorn process in this container.
     proxy: {

@@ -12,7 +12,25 @@ import ViewProperties from '../components/main-menu/ViewProperties.vue'
 import EmptyStateWelcome from '../components/desktop/EmptyStateWelcome.vue'
 import Tab from '../components/desktop/Tab.vue'
 
-const lazy = (loader) => defineAsyncComponent(loader)
+// A lazily loaded app is a hashed chunk. Right after a redeploy the browser can
+// still ask for the FINAL chunk name of the previous build, which no longer
+// exists on the server (the tab then failed forever, because
+// `defineAsyncComponent` caches the rejected import for the whole session).
+// Retrying the dynamic import heals that transient failure without a reload.
+const lazy = (loader) => defineAsyncComponent({
+  loader,
+  delay: 200,
+  timeout: 60000,
+  onError(error, retry, fail, attempts) {
+    // `attempts` is the number of load attempts so far. Retry twice, then let
+    // the error bubble to the desktop panel error handler.
+    if (attempts <= 2) {
+      retry()
+    } else {
+      fail()
+    }
+  }
+})
 
 // Component registration map
 export const APP_COMPONENTS_MAP = {
@@ -21,6 +39,9 @@ export const APP_COMPONENTS_MAP = {
   'workspace': lazy(() => import('../components/windowManager/AppWindow.vue')),
   'browser-sessions': lazy(() => import('../components/browsers/BrowsersSessionManager.vue')),
   'browser-viewer': lazy(() => import('../components/browsers/BrowserViewer.vue')),
+  // ONE coworking session as its own view/tab (internal view only, no manager
+  // wrapper, no chat pane). Opened by the Coworking menu dropdown.
+  'coworking-session': lazy(() => import('../components/browsers/CoworkingSessionView.vue')),
   // Application-log explorer (Loki/Graylog style): server-side query, paging,
   // histogram and facets plus a virtualized list. The legacy raw viewer
   // (`components/LogViewer.vue`) stays on disk — the `metrics` app still renders
@@ -36,6 +57,12 @@ export const APP_COMPONENTS_MAP = {
   'docs': lazy(() => import('../views/DocsView.vue')),
   'global-settings': lazy(() => import('../views/GlobalSettings.vue')),
   'tasks': lazy(() => import('../components/kanban/board/KanbanBoardView.vue')),
+  // Planning cockpit: roadmap + pace prediction + early alarms of the active
+  // project (see config/apps.js → planning).
+  'planning': lazy(() => import('../components/kanban/board/PlanningView.vue')),
+  // Work overview: the recap of the last X days + the hand-over to Planning
+  // (see config/apps.js → work-overview).
+  'work-overview': lazy(() => import('../components/kanban/board/WorkOverviewView.vue')),
   // Cross-project task table (see views/GlobalTasksView.vue).
   'global-tasks': lazy(() => import('../views/GlobalTasksView.vue')),
   'board-management': lazy(() => import('../views/BoardManagementView.vue')),
@@ -43,6 +70,7 @@ export const APP_COMPONENTS_MAP = {
   'harness': lazy(() => import('../views/HarnessView.vue')),
   'harness-mode': lazy(() => import('../views/HarnessModeView.vue')),
   'ciso': lazy(() => import('../views/CisoView.vue')),
+  'qa': lazy(() => import('../views/QaView.vue')),
   'metrics': lazy(() => import('../components/metrics/MetricsViewer.vue')),
   'account': lazy(() => import('../components/security/AccountSettings.vue')),
   'file-explorer': lazy(() => import('../components/filebrowser/FileExplorerPanel.vue')),

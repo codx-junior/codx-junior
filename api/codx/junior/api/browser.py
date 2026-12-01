@@ -224,10 +224,14 @@ def _emit_session_status(browser_session, action, status=None, message=None, set
                 "name": getattr(browser_session, "name", None),
                 "kind": getattr(browser_session, "kind", None),
                 "status": status or getattr(browser_session, "status", None),
+                # The phase travels with the event: a card that listens to the
+                # collection reads the same line the record carries.
+                "status_message": getattr(browser_session, "status_message", None),
+                "error": getattr(browser_session, "error", None),
             },
             settings=settings,
             source="computer_session",
-            message=message,
+            message=message or getattr(browser_session, "status_message", None),
         )
     except Exception as ex:  # never break a lifecycle for a status message
         logger.debug("Could not emit the session status event: %s", ex)
@@ -244,22 +248,32 @@ async def _start_session_in_background(browser_manager, browser_session, setting
     from codx.junior.events.collection_events import ACTION_UPDATED
 
     session_id = browser_session.id
+    browser_session.status_message = "Starting the machine (image pull and boot)…"
     _emit_session_status(
         browser_session,
         ACTION_UPDATED,
         status="starting",
-        message="Starting the machine (image pull and boot)…",
+        message=browser_session.status_message,
         settings=settings,
     )
     try:
         started = await asyncio.to_thread(browser_manager.start_session, session_id)
     except Exception as ex:
         logger.exception("create_session: background start of %s failed: %s", session_id[:8], ex)
+        # The driver only leaves ``starting`` when the container is up and
+        # still booting; the record is the truth and is read back so the card
+        # reports the phase instead of a failure that did not happen.
+        current = _reload_session(browser_manager, session_id) or browser_session
+        still_booting = current.status == "starting"
         _emit_session_status(
-            browser_session,
+            current,
             ACTION_UPDATED,
-            status="error",
-            message=f"Could not start the machine: {ex}",
+            status=current.status,
+            message=(
+                current.status_message or "The machine is still starting…"
+                if still_booting
+                else f"Could not start the machine: {ex}"
+            ),
             settings=settings,
         )
         return None
@@ -275,10 +289,85 @@ async def _start_session_in_background(browser_manager, browser_session, setting
         started,
         ACTION_UPDATED,
         status=started.status,
-        message="Machine ready",
+        message=started.status_message or "Machine ready",
         settings=settings,
     )
     return started
+
+async def _restart_session_in_background(browser_manager, browser_session, settings=None):
+    """
+    Start the container of a stopped co-desktop behind the accepted order.
+
+    ``restart`` on a slow host blocks for longer than a browser is willing to
+    wait for a POST, so the endpoint answers with the record in ``starting`` and
+    the phases (``docker start``, readiness polling) are reported here.
+
+    Args:
+        browser_manager: Manager owning the session.
+        browser_session: Session to restart.
+        settings: Project settings used to scope the events.
+    """
+    from codx.junior.events.collection_events import ACTION_UPDATED
+
+    session_id = browser_session.id
+    try:
+        # ``BrowserManager.restart_session`` is a coroutine: awaiting it here
+        # (it already offloads the blocking Docker work to a thread) is what
+        # makes the restart actually run. Passing it to ``to_thread`` returned
+        # the coroutine object unawaited, so the card stayed on
+        # "Restarting the machine…" forever.
+        restarted = await browser_manager.restart_session(session_id)
+    except Exception as ex:
+        logger.exception("restart_session: background start of %s failed: %s", session_id[:8], ex)
+        # The manager recorded the failure in its own copy of the record: read it
+        # back so the card shows the docker detail and not only the exception.
+        current = _reload_session(browser_manager, session_id) or browser_session
+        # A ``starting`` record means the container is up and only the
+        # readiness budget of this call expired: the machine did not fail, do
+        # not tell the user it did.
+        still_booting = current.status == "starting"
+        if not still_booting:
+            current.status = "error"
+            current.status_message = "Start failed"
+        try:
+            await asyncio.to_thread(browser_manager.save_session, current)
+        except Exception as save_error:
+            logger.debug("Could not persist the restart failure: %s", save_error)
+        _emit_session_status(
+            current,
+            ACTION_UPDATED,
+            status=current.status,
+            message=(
+                current.status_message or "The machine is still starting…"
+                if still_booting
+                else f"Could not start the machine: {current.error or ex}"
+            ),
+            settings=settings,
+        )
+        return None
+    if not restarted:
+        return None
+    try:
+        await browser_manager.warm_runtime(restarted)
+    except Exception as ex:
+        logger.debug("warm_runtime after a restart failed: %s", ex)
+    _emit_session_status(
+        restarted,
+        ACTION_UPDATED,
+        status=restarted.status,
+        message=restarted.status_message or "Machine ready",
+        settings=settings,
+    )
+    return restarted
+
+
+def _reload_session(browser_manager, session_id):
+    """Read a session back from the store, ``None`` when it is gone."""
+    try:
+        return browser_manager.get_session(session_id)
+    except Exception as ex:  # never break a lifecycle for a refresh
+        logger.debug("Could not reload session %s: %s", str(session_id)[:8], ex)
+        return None
 
 
 async def _redeploy_session_in_background(browser_manager, browser_session, settings=None):
@@ -414,6 +503,13 @@ async def create_session(request: Request, req: BrowserSessionCreateRequest):
             os_version=req.os_version,
             image=req.image,
             image_provider=req.image_provider,
+            # An image the catalog does not know (a folder image, a private web
+            # app) states its live view: `web` gives the app a Traefik route so
+            # it opens in a browser tab instead of the screenshot fallback.
+            live_view=req.live_view,
+            live_port=req.live_port,
+            live_scheme=req.live_scheme,
+            strip_prefix=req.strip_prefix,
             library_item_id=req.library_item_id,
             control=req.control,
             vnc_host=req.vnc_host,
@@ -452,11 +548,12 @@ async def create_session(request: Request, req: BrowserSessionCreateRequest):
             # keeps the card as "creating" and follows those messages.
             from codx.junior.events.collection_events import ACTION_CREATED
 
+            browser_session.status_message = "Creating the machine…"
             _emit_session_status(
                 browser_session,
                 ACTION_CREATED,
                 status=browser_session.status,
-                message="Creating the machine…",
+                message=browser_session.status_message,
                 settings=session.settings,
             )
             asyncio.create_task(
@@ -513,6 +610,15 @@ async def get_session(request: Request, session_id: str):
             logger.error("get_session: session not found: %s", session_id)
             raise HTTPException(status_code=404, detail="Session not found")
 
+        # A web IDE (code-server, VSCodium Web) chowns its bundled application
+        # on the first boot; the readiness wait gives up before that finishes and
+        # keeps the container.  Reading the session is where the machine is
+        # promoted to running, so the UI leaves the "preparing" state on its own
+        # instead of asking the human to retry.
+        refresh = getattr(browser_manager, "refresh_web_app_readiness", None)
+        if refresh is not None and browser_session.live_view == "web":
+            await asyncio.to_thread(refresh, browser_session)
+
         logger.info("get_session: retrieved session %s", session_id[:8])
         return BrowserSessionResponse(**browser_session.to_public_dict())
 
@@ -564,6 +670,12 @@ async def update_session(request: Request, session_id: str, req: BrowserSessionU
             ssh_key_path=req.ssh_key_path,
             ssh_password=req.ssh_password,
             advanced=req.model_dump(include=advanced_keys, exclude_unset=True),
+            # Replacing the image also replaces the transport: the browser-tab
+            # live view travels with the new image instead of staying behind.
+            live_view=req.live_view,
+            live_port=req.live_port,
+            live_scheme=req.live_scheme,
+            strip_prefix=req.strip_prefix,
         )
         if not browser_session:
             raise HTTPException(status_code=404, detail="Session not found")
@@ -806,18 +918,55 @@ async def control_session(request: Request, session_id: str, req: BrowserControl
         500: {"description": "Server error"},
     },
 )
-async def restart_session(request: Request, session_id: str):
-    """Restart a stopped browser session (preserves the Chromium profile)."""
+async def restart_session(request: Request, session_id: str, background: bool = True):
+    """
+    Restart a stopped browser session (preserves the Chromium profile).
+
+    With ``background=true`` (default) the order is accepted at once: the record
+    leaves ``stopped`` for ``starting`` carrying a progress line, the container
+    is started behind the response and every phase is reported as a
+    ``computer_sessions`` collection event. The card therefore explains the wait
+    instead of freezing on a request whose progress the user cannot see.
+
+    ``background=false`` keeps the original synchronous behaviour (server side
+    callers and tests), returning the record in its final state.
+    """
     try:
         session = await get_session_context(request)
         browser_manager = _browser_manager(session)
 
-        browser_session = await browser_manager.restart_session(session_id)
+        if not background:
+            browser_session = await browser_manager.restart_session(session_id)
+            if not browser_session:
+                logger.error("restart_session: session not found: %s", session_id)
+                raise HTTPException(status_code=404, detail="Session not found")
+            logger.info("restart_session: restarted session %s", session_id[:8])
+            return BrowserSessionResponse(**browser_session.to_public_dict())
+
+        browser_session = browser_manager.get_session(session_id)
         if not browser_session:
             logger.error("restart_session: session not found: %s", session_id)
             raise HTTPException(status_code=404, detail="Session not found")
 
-        logger.info("restart_session: restarted session %s", session_id[:8])
+        from codx.junior.events.collection_events import ACTION_UPDATED
+
+        browser_session.status = "starting"
+        browser_session.status_message = "Restarting the machine…"
+        browser_session.error = None
+        await asyncio.to_thread(browser_manager.save_session, browser_session)
+        _emit_session_status(
+            browser_session,
+            ACTION_UPDATED,
+            status="starting",
+            message=browser_session.status_message,
+            settings=session.settings,
+        )
+        asyncio.create_task(
+            _restart_session_in_background(
+                browser_manager, browser_session, session.settings
+            )
+        )
+        logger.info("restart_session: restart of %s accepted", session_id[:8])
         return BrowserSessionResponse(**browser_session.to_public_dict())
 
     except HTTPException:

@@ -21,7 +21,7 @@ asks for:
 | Field | Meaning |
 | --- | --- |
 | **Name** | A label for your own reference (`Support widget`, `Website chat`). |
-| **Permissions** | `chat:write` (call the chat endpoint), `models:read`, `profiles:read`, `projects:read`. A chat token is always bound to a project. |
+| **Permissions** | `chat:write` (call the chat endpoint), `models:read`, `profiles:read`, `projects:read`, `api:read` (inspect boards/tasks through MCP), `api:write` (change boards/tasks through MCP). A chat token is always bound to a project. |
 | **Teammates** | Optional. Empty means any profile that is shared through the API *and* protected. Select specific profiles for a narrower token. |
 | **Require Public Exposure Protection** | The default. A profile whose protection is disabled is never reachable through this token. |
 | **Expiry** | 7 days, 30 days, 90 days, one year, or never. |
@@ -87,6 +87,26 @@ A refused turn is still a `200` with the refusal text as the assistant answer,
 so the embedding application can render it like any other answer. A request the
 profile is not allowed to serve at all answers `403`/`413`/`404` with an
 OpenAI-shaped `error` body.
+
+## MCP server
+
+The same token can drive the codx-junior MCP server, which lets an external
+model inspect projects and boards and create/update tasks as the token's
+identity:
+
+```bash
+curl -s https://your-instance/api/mcp \
+  -H "Authorization: Bearer $CODX_PAT" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+Give the token `api:read` to inspect and `api:write` to change. A token used
+with MCP must be bound to a project: the server refuses an unbound/global token
+with `project_binding_required` rather than guessing. See
+[codx-junior as an MCP server](/features/api-mcp-server) for the tool catalogue,
+client configuration and the impersonation flow used by the `codx-junior`
+profile.
 
 ## Public Exposure Protection
 

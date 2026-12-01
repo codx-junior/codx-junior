@@ -90,12 +90,18 @@ deduplicates against the precise provider/URL rule for the same span.
 ### From findings to a fix
 
 Findings are selectable (individually or the whole page). **Create task** opens
-a small dialog and creates a real project task through `POST /api/chats/tasks`:
+a small dialog and creates a real project task through `POST /api/ciso/tasks`:
 name, board, column and priority, with the selected findings grouped by
 severity, their redacted evidence, remediation and a done checklist in the task
 description. The task also receives the affected file paths and the `ciso` tag,
 so the person (or agent) fixing it starts with the evidence instead of a
 screenshot. Nothing is auto-fixed and the selection is cleared after creation.
+
+The task is created with the **`codx-junior` profile** and its first turn
+**starts immediately**: a remediation card that nobody works is only
+documentation on a board, so the backend stamps the profile and the turn (it is
+not left to the client). Pass `auto_start: false` to file the card without
+starting it.
 
 ## Rules and policy
 
@@ -243,6 +249,8 @@ convention) and mounted by the dynamic router loader:
 | `POST` | `/api/ciso/policy/reset` | Drop the project overrides. |
 | `GET` | `/api/ciso/activity` | Gate journal and aggregate statistics. |
 | `POST` | `/api/ciso/chat` | Create a `ciso`-profile chat seeded with findings (optionally starts the assessment). |
+| `GET` | `/api/ciso/tasks` | Tasks and reviews generated from findings. |
+| `POST` | `/api/ciso/tasks` | Create a remediation task with the `codx-junior` profile and start the first turn immediately (`auto_start`). |
 
 ## Design notes
 

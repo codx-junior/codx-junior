@@ -5,6 +5,7 @@ import ChatEntryToolCard from '@/components/ChatEntryToolCard.vue'
 import ChatEntryMetadata from '@/components/ChatEntryMetadata.vue'
 import ChatAttachmentCard from '@/components/ChatAttachmentCard.vue'
 import ChatMiniMap from '@/components/chat/ChatMiniMap.vue'
+import ProgressSignal from '@/components/common/ProgressSignal.vue'
 import ChatFindBar from '@/components/chat/ChatFindBar.vue'
 import { formatGenerationTime } from '@/utils/duration.js'
 </script>
@@ -236,9 +237,15 @@ import { formatGenerationTime } from '@/utils/duration.js'
                     <span class="font-semibold text-sm text-base-content/80">Assistant</span>
                     <span class="text-[11px] text-base-content/40">Working…</span>
                   </div>
+                  <!-- The signal switches to a pulsating error dot when the API
+                       connection is lost, and back to the spinner as soon as it
+                       returns (see ProgressSignal). -->
                   <div class="inline-flex items-center gap-2 rounded-lg px-4 py-3 bg-base-200/70 border border-base-100 text-base-content/60">
-                    <span class="loading loading-dots loading-sm text-primary"></span>
-                    <span class="text-xs">Waiting for the server to respond…</span>
+                    <ProgressSignal
+                      variant="dots"
+                      size="sm"
+                      label="Waiting for the server to respond…"
+                    />
                   </div>
                 </div>
               </div>

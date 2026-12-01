@@ -2,9 +2,10 @@
 /**
  * CISO view — the security control room of a project.
  *
- * One screen, five questions:
+ * One screen, six questions:
  *   Overview  how exposed are we, what did the gates do, is the repo clean?
  *   Findings  what exactly was detected, where and how do I fix it?
+ *   Tasks     which tasks and reviews were created from those findings?
  *   Scans     run an analysis and follow it.
  *   Rules     what is detected and what does the platform do with it?
  *   Activity  every CISO gate decision, with redacted evidence.
@@ -19,6 +20,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { $storex } from '@/store'
 import CisoOverview from '@/components/ciso/CisoOverview.vue'
 import CisoFindings from '@/components/ciso/CisoFindings.vue'
+import CisoTasks from '@/components/ciso/CisoTasks.vue'
 import CisoScans from '@/components/ciso/CisoScans.vue'
 import CisoRules from '@/components/ciso/CisoRules.vue'
 import CisoActivity from '@/components/ciso/CisoActivity.vue'
@@ -32,6 +34,7 @@ const api = computed(() => $storex.projects.activeProject?.$api || $storex.api)
 const TABS = [
   { id: 'overview', label: 'Overview', icon: 'fa-solid fa-gauge-high' },
   { id: 'findings', label: 'Findings', icon: 'fa-solid fa-list-check' },
+  { id: 'tasks', label: 'Tasks', icon: 'fa-solid fa-clipboard-list' },
   { id: 'scans', label: 'Scans', icon: 'fa-solid fa-magnifying-glass-chart' },
   { id: 'rules', label: 'Rules & policy', icon: 'fa-solid fa-scale-balanced' },
   { id: 'activity', label: 'Activity', icon: 'fa-solid fa-clock-rotate-left' }
@@ -39,6 +42,9 @@ const TABS = [
 
 const activeTab = ref('overview')
 const findingsScanId = ref('')
+// Bumped when the findings panel creates a task, so the tasks tab reloads even
+// when it is already mounted.
+const tasksRefreshKey = ref(0)
 const overview = ref(null)
 const loading = ref(false)
 const busy = ref(false)
@@ -178,6 +184,12 @@ async function openCisoChat(chat) {
 
 function closeChat() {
   openedChatId.value = ''
+}
+
+/** A task was just created from a selection of findings: refresh the tab. */
+function onTaskCreated(task) {
+  tasksRefreshKey.value += 1
+  if (task?.name) notice.value = `Task "${task.name}" created — it is listed in the Tasks tab.`
 }
 
 /** Open the panel conversation in the full chat screen (mobile / deep work). */
@@ -329,6 +341,13 @@ onUnmounted(stopRefresh)
         :api="api"
         :scan-id="findingsScanId"
         @open-scan="openScan"
+        @open-chat="openCisoChat"
+        @task-created="onTaskCreated"
+      />
+      <CisoTasks
+        v-else-if="activeTab === 'tasks'"
+        :api="api"
+        :refresh-key="tasksRefreshKey"
         @open-chat="openCisoChat"
       />
       <CisoScans

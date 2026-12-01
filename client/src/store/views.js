@@ -206,7 +206,24 @@ export const actions = actionTree(
           const layout = JSON.parse(savedData)
           // Mark as loaded BEFORE fromJSON so layout change events are saved
           state.loadedView = key
-          desktopApi.fromJSON(layout)
+          try {
+            desktopApi.fromJSON(layout)
+          } catch (restoreError) {
+            // A layout saved by another build can name panels or dockview nodes
+            // that no longer exist: `fromJSON` then throws half way, the desktop
+            // is left without a working panel (the Repository/Git panel was the
+            // visible casualty) and the same broken JSON is retried on EVERY
+            // reload, so the tab never loads again. Drop it and start clean.
+            console.error('Failed to restore the saved layout:', restoreError)
+            state.loadedView = false
+            try {
+              localStorage.removeItem(key)
+            } catch (storageError) {
+              // Private mode / quota: the in-memory layout is still reset
+            }
+            await $storex.views.createEmptyLayout()
+            return
+          }
           await $storex.views.syncAppsFromLayout(layout)
         } else {
           await $storex.views.createEmptyLayout()

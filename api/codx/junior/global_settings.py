@@ -34,6 +34,7 @@ from codx.junior.security.secret_key import (
     generate_secret,
     secret_fingerprint,
 )
+from codx.junior import provider_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,56 @@ def read_global_settings(refresh: bool = False) -> GlobalSettings:
         return settings
 
 
+def _hide_provider_api_keys(providers: Optional[List[AIProvider]]) -> List[AIProvider]:
+    """Replace the raw API key of every provider by its Secrets handle.
+
+    Provider keys live in Settings > Secrets, so the settings file must only
+    ever hold ``{{secret:<ProviderName>Key}}``.
+
+    Args:
+        providers: The ``ai_providers`` list of the settings being written.
+
+    Returns:
+        The same list, with the migrated keys in place.
+    """
+    for provider in providers or []:
+        handle = provider_secrets.hide_api_key(
+            provider.name,
+            provider.api_key,
+            is_placeholder=is_placeholder_api_key,
+        )
+        if handle:
+            provider.api_key = handle
+    return providers or []
+
+
+def _hide_section_provider_keys(data: Any) -> Any:
+    """Move the raw API keys of an ``ai_providers`` section payload to Secrets.
+
+    The section endpoint receives plain dicts (the UI, an import or any API
+    client), so the migration cannot rely on :class:`AIProvider`.
+
+    Args:
+        data: The section payload as sent by the client.
+
+    Returns:
+        The same payload, each migrated ``api_key`` replaced by its handle.
+    """
+    if not isinstance(data, list):
+        return data
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        handle = provider_secrets.hide_api_key(
+            entry.get("name"),
+            entry.get("api_key"),
+            is_placeholder=is_placeholder_api_key,
+        )
+        if handle:
+            entry["api_key"] = handle
+    return data
+
+
 def write_global_settings(global_settings: GlobalSettings) -> None:
     """
     Persist GlobalSettings by writing each field as its own section file.
@@ -189,6 +240,9 @@ def write_global_settings(global_settings: GlobalSettings) -> None:
         global_settings.secret = ensure_signing_secret(
             settings=global_settings, persist=False
         )
+        # Provider API keys belong to Settings > Secrets: a raw key is moved to
+        # the vault here, so the section file only ever holds the handle.
+        _hide_provider_api_keys(global_settings.ai_providers)
         settings_dict = global_settings.dict()
         for section, value in settings_dict.items():
             manager.write_section(section, value)
@@ -218,6 +272,10 @@ def write_settings_section(section: str, data: any) -> None:
     global GLOBAL_SETTINGS
     manager = get_manager()
     logger.info("Writing section '%s'", section)
+    if section == "ai_providers":
+        # The API key of a provider is a secret: keep it in the vault and store
+        # only the handle, whatever client wrote the section (form, import, API).
+        data = _hide_section_provider_keys(data)
     manager.write_section(section, data)
 
     # Refresh in-memory global settings after partial update
@@ -441,6 +499,26 @@ def resolve_api_key_from_env(provider: AIProvider) -> str:
     return ""
 
 
+def _current_settings(global_settings: Optional[GlobalSettings] = None) -> GlobalSettings:
+    """Return the settings to resolve providers/models from.
+
+    ``GLOBAL_SETTINGS`` is a module level *snapshot*: a long running process
+    (the background/agents worker, a task workspace) only refreshes it when
+    ``read_global_settings()`` happens to run, so resolving straight from the
+    global kept using the provider API key that was stored when the process
+    started. That is how a key already replaced in Settings > AI Providers kept
+    being sent to the provider (401 ``Your api key: ****xxxx is invalid``) until
+    a restart.
+
+    Resolution therefore always goes through ``read_global_settings()`` (short
+    TTL cache, invalidated by the writers), so the section files remain the
+    single source of truth for every process.
+    """
+    if global_settings is not None:
+        return global_settings
+    return read_global_settings() or GLOBAL_SETTINGS
+
+
 def get_provider_settings(ai_provider: str, global_settings: Optional[GlobalSettings] = None) -> AIProvider:
     """
     Retrieve AIProvider settings by provider name.
@@ -462,14 +540,21 @@ def get_provider_settings(ai_provider: str, global_settings: Optional[GlobalSett
     Raises:
         ValueError: If the provider is not found.
     """
-    resolved_settings = global_settings or GLOBAL_SETTINGS
+    resolved_settings = _current_settings(global_settings)
     matching = [p for p in resolved_settings.ai_providers if p.name == ai_provider]
     if not matching:
         raise ValueError(f"LLM AI provider not found: {ai_provider}")
 
-    provider = matching[0]
+    # Work on a copy: ``matching[0]`` belongs to the (cached) GlobalSettings.
+    # Writing the resolved key back into it would freeze a placeholder/env
+    # value into the settings object and every later resolution in this
+    # process would reuse it.
+    provider = matching[0].model_copy(deep=True)
     provider.api_url = os.path.expandvars(provider.api_url or "")
-    api_key = os.path.expandvars(provider.api_key or "").strip()
+    # The settings keep a handle (``{{secret:<ProviderName>Key}}``) because
+    # provider keys live in Settings > Secrets: the value is resolved HERE, when
+    # the connection is built, so rotating the secret needs no settings edit.
+    api_key = provider_secrets.resolve_provider_api_key(provider.api_key)
     if is_placeholder_api_key(api_key):
         logger.warning(
             "Provider '%s' has a placeholder API key (%r). Configure a real key "
@@ -496,7 +581,7 @@ def get_model(llm_model: str, global_settings: Optional[GlobalSettings] = None) 
     Returns:
         Matching AIModel or None.
     """
-    resolved_settings = global_settings or GLOBAL_SETTINGS
+    resolved_settings = _current_settings(global_settings)
     return next(
         (m for m in resolved_settings.ai_models if m.name == llm_model or m.ai_model == llm_model),
         None,
@@ -583,7 +668,7 @@ def get_model_settings(llm_model: str, global_settings: Optional[GlobalSettings]
     Raises:
         ValueError: If the model or its provider is not found.
     """
-    resolved_settings = global_settings or GLOBAL_SETTINGS
+    resolved_settings = _current_settings(global_settings)
     model = get_model(llm_model, resolved_settings)
     if not model:
         raise ValueError(f"LLM model not found: {llm_model}")

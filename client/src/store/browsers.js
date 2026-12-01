@@ -564,9 +564,12 @@ export const actions = actionTree(
         // empty size/"" image clears the override; extra_env must be an object.
         // `desktop_auto_resize` is the only one applied immediately (the
         // live-view URL carries it); the rest need a restart.
+        // Replacing the image also replaces the transport: the live view of the
+        // new image travels with it, so a session can switch to a browser tab.
         const advancedKeys = [
           'image', 'cpu_cores', 'ram_size', 'disk_size', 'shm_size',
-          'extra_env', 'desktop_width', 'desktop_height', 'desktop_auto_resize'
+          'extra_env', 'desktop_width', 'desktop_height', 'desktop_auto_resize',
+          'live_view', 'live_port', 'live_scheme', 'strip_prefix'
         ]
         advancedKeys.forEach((key) => {
           if (Object.prototype.hasOwnProperty.call(sessionData, key)) {
@@ -612,10 +615,18 @@ export const actions = actionTree(
       return session
     },
 
-    async restartSession({ commit }, sessionId) {
+    async restartSession({ commit, dispatch }, sessionId) {
+      commit('clearError')
       const session = await API.computers.restart(sessionId)
       commit('updateSession', session)
-      notify('success', SESSION_LABELS.noticeRestarted)
+      // The POST only accepted the order: the card leaves "stopped" for
+      // "creating" at once and the phases (docker start, boot, readiness)
+      // arrive in `status_message`. Follow it until the machine reports a final
+      // status; a failure is recorded in `session.error` and shown on the card.
+      notify('info', session.status_message || SESSION_LABELS.noticeRestarted)
+      if (session.status === 'creating' || session.status === 'starting') {
+        dispatch('followSessionCreation', sessionId)
+      }
       return session
     },
 

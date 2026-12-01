@@ -100,18 +100,30 @@
         <div class="form-control">
           <label class="label py-1">
             <span class="label-text text-xs"><i class="fa-solid fa-key mr-1 text-warning"></i>API Key</span>
+            <span v-if="keyStoredInSecrets" class="label-text-alt text-success text-xs">
+              <i class="fa-solid fa-lock mr-1"></i>Secrets: {{ secretName }}
+            </span>
           </label>
           <div class="relative">
             <input
               :type="showKey ? 'text' : 'password'"
               class="input input-bordered input-sm font-mono text-xs w-full pr-10"
               v-model="provider.api_key"
-              placeholder="sk-..."
+              placeholder="sk-... (kept in Settings > Secrets)"
             />
             <button class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-base-content hover:text-base-content" @click="showKey = !showKey">
               <i :class="showKey ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye'"></i>
             </button>
           </div>
+          <p class="text-[11px] text-base-content/60 mt-1">
+            <i class="fa-solid fa-shield-halved mr-1 text-success"></i>
+            A typed key is stored in the Secrets vault as
+            <code class="font-mono">{{ secretName }}</code>; this field keeps only the handle
+            <code class="font-mono">{{ provider.api_key || secretHandle }}</code>.
+          </p>
+          <p v-if="keyError" class="text-[11px] text-error mt-1">
+            <i class="fa-solid fa-triangle-exclamation mr-1"></i>{{ keyError }}
+          </p>
         </div>
         <!-- Billing: input / output -->
         <div class="grid grid-cols-2 gap-3">
@@ -284,12 +296,33 @@ export default {
       activeTab: 'settings',
       priceListJson: '',
       jsonError: null,
-      parsedPriceList: []
+      parsedPriceList: [],
+      keyError: '',
+      savingKey: false
     }
   },
   computed: {
     isValid() {
       return !!(this.provider.name && this.provider.provider && this.provider.api_url)
+    },
+    // Secret that holds this provider's key: <ProviderName>Key (same rule as
+    // codx.junior.provider_secrets.provider_secret_name).
+    secretName() {
+      const cleaned = String(this.provider.name || '')
+        .trim()
+        .replace(/[^A-Za-z0-9_.:@\-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+      const safe = !cleaned
+        ? 'provider'
+        : (/^[A-Za-z_]/.test(cleaned) ? cleaned : `provider_${cleaned}`)
+      return `${safe}Key`
+    },
+    secretHandle() {
+      return `{{secret:${this.secretName}}}`
+    },
+    // The settings hold the handle, never the key itself.
+    keyStoredInSecrets() {
+      return /\{\{\s*secret\s*:/.test(String(this.provider.api_key || ''))
     },
     // Count entries with any null price field
     nullWarningCount() {
@@ -311,6 +344,7 @@ export default {
   watch: {
     modelValue(val) {
       this.provider = { ...val }
+      this.keyError = ''
       this.syncPriceListFromProvider()
     },
     activeTab(tab) {
@@ -342,12 +376,43 @@ export default {
       }))
     },
 
-    onSave() {
-      const toSave = {
+    async onSave() {
+      const toSave = await this.storeApiKeyInSecrets({
         ...this.provider,
         price_list: this.sanitizePriceList(this.provider.price_list)
-      }
+      })
       this.$emit('save', toSave)
+    },
+
+    // The API key belongs to Settings > Secrets: the value typed here goes
+    // straight to the vault and the provider keeps the handle
+    // `{{secret:<ProviderName>Key}}`. The backend resolves it when it builds the
+    // provider connection, so the settings file never holds the credential.
+    async storeApiKeyInSecrets(provider) {
+      const value = String(provider.api_key || '').trim()
+      this.keyError = ''
+      if (!value || this.keyStoredInSecrets) {
+        return provider
+      }
+      this.savingKey = true
+      try {
+        const saved = await this.$storex.api.put('/api/secrets/provider-key', {
+          provider: provider.name,
+          api_key: value,
+          description: `API key of the AI provider '${provider.name}'`
+        })
+        return {
+          ...provider,
+          api_key: saved?.handle || `{{secret:${saved?.name || this.secretName}}}`
+        }
+      } catch (ex) {
+        // The typed value is kept: the backend still moves it to the vault when
+        // the section is written, so the configuration never becomes unusable.
+        this.keyError = (ex && (ex.message || ex.detail)) || 'The key could not be stored in Secrets.'
+        return provider
+      } finally {
+        this.savingKey = false
+      }
     },
 
     syncPriceListFromProvider() {

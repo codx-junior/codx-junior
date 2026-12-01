@@ -39,9 +39,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Set
 
+from .turn_errors import explain_terminal_error, is_terminal_error
 from .turn_store import (
     ACTIVE_STATUSES,
     FAILED_NOTE,
+    INTERRUPTED_ERROR,
     ChatTurnRecord,
     ChatTurnStore,
     get_turn_store,
@@ -58,6 +60,11 @@ ENV_INTERVAL = "CODX_JUNIOR_CHAT_TURN_RECOVERY_INTERVAL"
 DEFAULT_INTERVAL_SECONDS = 20.0
 MAX_INTERVAL_SECONDS = 300.0
 DEFAULT_WORKERS = 2
+# How often a process that lost the election retries to take the sweep over.
+# An app restart must always end up with a sweeper (see RecoveryElection).
+ENV_ELECTION_RETRY = "CODX_JUNIOR_CHAT_TURN_ELECTION_RETRY"
+DEFAULT_ELECTION_RETRY = 5.0
+INSTANCE_NAME = "chat-turn-recovery"
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -122,6 +129,9 @@ class ChatTurnRecovery:
         self._cycles = 0
         self._recovered = 0
         self._failed = 0
+        # Projects whose orphan lock files were already pruned by this process
+        # (the cleanup is needed once per process, not on every sweep).
+        self._pruned: Set[str] = set()
         # Cross-process single-instance lock (uvicorn starts one recovery
         # worker per process otherwise).
         self._instance_lock: Optional[Any] = None
@@ -229,6 +239,17 @@ class ChatTurnRecovery:
                 continue
             try:
                 store = get_turn_store(codx_path)
+                if codx_path not in self._pruned:
+                    self._pruned.add(codx_path)
+                    try:
+                        store.prune_orphan_locks()
+                    except Exception as ex:  # pragma: no cover - cosmetic cleanup
+                        logger.warning(
+                            "Chat turn recovery: could not prune orphan locks "
+                            "in '%s': %s",
+                            codx_path,
+                            ex,
+                        )
                 for record in store.list_active():
                     outcome = self._recover_record(settings, store, record)
                     if outcome == "recovered":
@@ -313,6 +334,31 @@ class ChatTurnRecovery:
             # A live turn of THIS process owns it and is still working.
             return None
 
+        # A record that carries a NON-RETRYABLE failure (a 401, a model that does
+        # not exist) must not be resumed again: the provider would answer exactly
+        # the same. Fail it on the spot with a message the user can act on,
+        # instead of burning the remaining attempts.
+        if record.error and is_terminal_error(record.error):
+            if not store.claim(record):
+                return None
+            self._repair_chat(settings, record, note=FAILED_NOTE)
+            store.fail(record, record.error)
+            self._audit(
+                record,
+                "turn_failed",
+                attempts=record.attempts,
+                max_attempts=record.max_attempts,
+                error=str(record.error)[:500],
+                retryable=False,
+            )
+            self._notify(
+                record,
+                f"codx-junior could not finish the task in chat "
+                f"'{record.chat_id}': {explain_terminal_error(record.error)}",
+                level="error",
+            )
+            return "failed"
+
         if record.attempts >= record.max_attempts:
             if not store.claim(record):
                 # A live process still owns it; it will finish on its own.
@@ -334,6 +380,7 @@ class ChatTurnRecovery:
                 f"codx-junior could not finish the task in chat '{record.chat_id}': "
                 f"the turn was interrupted {record.attempts} time(s). "
                 "Send the message again to retry.",
+                level="warning",
             )
             return "failed"
 
@@ -344,6 +391,16 @@ class ChatTurnRecovery:
         record.attempts += 1
         store.mark_running(record)
         self._repair_chat(settings, record, note=None)
+        # Tell the user the turn is being restarted. It is the API doing what the
+        # user asked for (finish the turn), so it is informational/warning —
+        # never an error.
+        self._notify(
+            record,
+            f"Restarting turn… the previous response in chat '{record.chat_id}' "
+            f"was interrupted by an application restart "
+            f"(attempt {record.attempts}/{record.max_attempts}).",
+            level="warning",
+        )
         # Register the restart of the interrupted turn in the harness audit
         # journal: an interruption must never be silent work.
         self._audit(
@@ -424,6 +481,7 @@ class ChatTurnRecovery:
                 f"({reason}) and could not restart it any more "
                 f"({record.attempts}/{record.max_attempts} attempts). "
                 "Re-run the message to try again.",
+                level="warning",
             )
             return "failed"
 
@@ -449,9 +507,10 @@ class ChatTurnRecovery:
                 self._run_in_thread(settings, store, record)
         self._notify(
             record,
-            f"codx-junior detected a stalled turn in chat '{record.chat_id}' "
-            f"({reason}) and restarted it "
+            f"Restarting turn… codx-junior detected a stalled turn in "
+            f"chat '{record.chat_id}' ({reason}) and restarted it "
             f"(attempt {record.attempts}/{record.max_attempts}).",
+            level="warning",
         )
         return "recovered"
 
@@ -475,8 +534,22 @@ class ChatTurnRecovery:
         except Exception as ex:  # pragma: no cover - audit must never break recovery
             logger.warning("Chat turn recovery: could not audit '%s': %s", event_type, ex)
 
-    def _notify(self, record: ChatTurnRecord, text: str) -> None:
-        """Notify the user about a recovery outcome (best effort)."""
+    def _notify(
+        self,
+        record: ChatTurnRecord,
+        text: str,
+        *,
+        level: str = "info",
+    ) -> None:
+        """
+        Notify the user about a recovery outcome (best effort).
+
+        Args:
+            record: Turn the notice is about.
+            text: Message shown to the user.
+            level: Toast severity (``info`` | ``warning`` | ``error``). A turn
+                that is RESUMED is informational — never an error.
+        """
         try:
             from codx.junior.events.event_manager import EventManager
 
@@ -484,6 +557,9 @@ class ChatTurnRecovery:
                 type="notification",
                 title="codx-junior",
                 text=text,
+                # `type` routes the event as a notification, `level` is the
+                # severity the client paints (info = blue, warning = amber).
+                level=level,
                 chat={"id": record.chat_id},
             )
         except Exception as ex:  # pragma: no cover - notifications are best effort
@@ -508,7 +584,7 @@ class ChatTurnRecovery:
                 chat,
                 manager,
                 note=note if note is not None else "",
-                error="The turn was interrupted by an application restart",
+                error=INTERRUPTED_ERROR,
                 skip_turn_ids=set(get_turn_store(record.codx_path).live_turn_ids())
                 - {record.turn_id},
             )
@@ -543,7 +619,12 @@ class ChatTurnRecovery:
         finally:
             if error is not None:
                 self._failed += 1
-                self._audit(record, "turn_failed", error=str(error)[:500])
+                self._audit(
+                    record,
+                    "turn_failed",
+                    error=str(error)[:500],
+                    retryable=not is_terminal_error(error),
+                )
             else:
                 self._recovered += 1
                 self._audit(record, "turn_recovered")
@@ -557,17 +638,52 @@ class ChatTurnRecovery:
                     latest = store.load(record.turn_id)
                     if latest is not None and latest.status in ACTIVE_STATUSES:
                         if error is not None:
-                            store.fail(latest, error)
+                            # A failed resume is not necessarily terminal: the
+                            # attempt bound decides — UNLESS the provider will
+                            # answer the same way forever (401, model not found,
+                            # quota): retrying that only burns the budget and
+                            # hides the real problem behind "Restarting turn…".
+                            if is_terminal_error(error):
+                                self._repair_chat(settings, latest, note=FAILED_NOTE)
+                                store.fail(latest, error)
+                                self._notify(
+                                    latest,
+                                    f"codx-junior could not restart the turn in "
+                                    f"chat '{latest.chat_id}': "
+                                    f"{explain_terminal_error(error)}",
+                                    level="error",
+                                )
+                            elif latest.attempts < latest.max_attempts:
+                                self._audit(
+                                    record,
+                                    "turn_retry_scheduled",
+                                    attempt=latest.attempts,
+                                    max_attempts=latest.max_attempts,
+                                    error=str(error)[:500],
+                                )
+                                self._notify(
+                                    latest,
+                                    f"Restarting turn… attempt {latest.attempts} "
+                                    f"of {latest.max_attempts} in chat "
+                                    f"'{latest.chat_id}' failed; codx-junior "
+                                    "retries it automatically.",
+                                    level="warning",
+                                )
+                                self._repair_chat(settings, latest, note=None)
+                                store.requeue(latest, error)
+                            else:
+                                self._repair_chat(settings, latest, note=FAILED_NOTE)
+                                store.fail(latest, error)
                         else:
                             store.fail(
                                 latest,
                                 "Recovery runner ended without finalizing the turn",
                             )
-                        self._repair_chat(
-                            settings,
-                            latest,
-                            note=FAILED_NOTE,
-                        )
+                            self._repair_chat(
+                                settings,
+                                latest,
+                                note=FAILED_NOTE,
+                            )
                     else:
                         store.release(record.turn_id)
                 except Exception:  # pragma: no cover - defensive
@@ -705,6 +821,120 @@ _WORKER: Optional[ChatTurnRecovery] = None
 _WORKER_LOCK = threading.Lock()
 
 
+class RecoveryElection:
+    """
+    Keep exactly ONE chat-turn sweeper alive across processes.
+
+    ``single_instance`` elects the owner with a ``flock``, but an application
+    restart can start this process while the previous one still holds the lock
+    (uvicorn still dying, the background worker already elected, ...). A
+    one-shot election then leaves the new process WITHOUT a sweeper forever and
+    the turns interrupted by that very restart are never restarted — the user
+    only sees the "Restarting turn…" notice. The election therefore stands by
+    and takes the sweep over as soon as the current owner is gone.
+    """
+
+    def __init__(
+        self,
+        stop_event: Any = None,
+        retry_seconds: Optional[float] = None,
+    ) -> None:
+        self.stop_event = stop_event
+        self.retry_seconds = max(
+            0.1,
+            min(
+                float(
+                    retry_seconds
+                    if retry_seconds is not None
+                    else _env_float(ENV_ELECTION_RETRY, DEFAULT_ELECTION_RETRY)
+                ),
+                120.0,
+            ),
+        )
+        self.worker: Optional[ChatTurnRecovery] = None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    @property
+    def running(self) -> bool:
+        """Return True while the standby thread is alive."""
+        return bool(self._thread is not None and self._thread.is_alive())
+
+    def acquire(self) -> Optional[ChatTurnRecovery]:
+        """Become the sweeper when no other process owns it."""
+        global _WORKER
+        with self._lock:
+            worker = self.worker
+            if worker is not None and worker.running:
+                return worker
+            from codx.junior.utils.single_instance import acquire_single_instance
+
+            handle = acquire_single_instance(INSTANCE_NAME)
+            if handle is None:
+                return None
+            worker = ChatTurnRecovery(stop_event=self.stop_event)
+            worker._instance_lock = handle
+            worker.start()
+            self.worker = worker
+            _WORKER = worker
+            return worker
+
+    def start(self) -> "RecoveryElection":
+        """Take the sweep now, or stand by until the current owner is gone."""
+        if self.acquire() is not None:
+            return self
+        if self.running:
+            return self
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._loop,
+            name="ChatTurnRecoveryElection",
+            daemon=True,
+        )
+        self._thread.start()
+        logger.warning(
+            "Chat turn recovery is owned by another process; standing by and "
+            "taking the sweep over when it stops (every %.1fs)",
+            self.retry_seconds,
+        )
+        return self
+
+    def _loop(self) -> None:
+        """Retry the election until this process owns the sweep."""
+        while not self._stop.is_set():
+            try:
+                if self.acquire() is not None:
+                    logger.info(
+                        "Chat turn recovery took over the sweep after the "
+                        "previous owner stopped"
+                    )
+                    return
+            except Exception as ex:  # pragma: no cover - never kill the standby
+                logger.exception("Chat turn recovery standby failed: %s", ex)
+            deadline = time.time() + self.retry_seconds
+            while time.time() < deadline:
+                if self._stop.is_set():
+                    return
+                time.sleep(min(0.2, max(0.02, deadline - time.time())))
+
+    def stop(self) -> None:
+        """Stop the standby and the worker it may own (idempotent)."""
+        self._stop.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        with self._lock:
+            worker = self.worker
+            self.worker = None
+        if worker is not None:
+            worker.stop()
+
+
+_ELECTION: Optional[RecoveryElection] = None
+
+
 def get_turn_recovery() -> Optional[ChatTurnRecovery]:
     """Return the running recovery worker (or None)."""
     return _WORKER
@@ -714,45 +944,46 @@ def start_turn_recovery(stop_event: Any = None) -> Optional[ChatTurnRecovery]:
     """
     Start the singleton recovery worker when enabled.
 
+    The election never gives up: when another process still owns the sweep (a
+    restart that overlaps the previous process, see ``single_instance``), this
+    process stands by and takes over as soon as that process is gone —
+    otherwise the turns interrupted by the restart would never be restarted.
+
     Args:
         stop_event: Optional shared stop event of the host process.
 
     Returns:
-        The worker, or None when disabled.
+        The worker when this process owns the sweep, otherwise ``None`` (the
+        standby keeps trying and installs it as soon as it can).
     """
-    global _WORKER
+    global _WORKER, _ELECTION
     if not recovery_enabled():
         logger.info("Chat turn recovery disabled by environment")
         return None
     with _WORKER_LOCK:
-        if _WORKER is not None and _WORKER.running:
-            return _WORKER
-        from codx.junior.utils.single_instance import acquire_single_instance
-
+        election = _ELECTION
+        if election is None:
+            election = RecoveryElection(stop_event=stop_event)
+            _ELECTION = election
+        else:
+            election.stop_event = stop_event
         # uvicorn runs this startup hook once per worker process: elect exactly
         # one recovery sweeper across them (per-turn flocks still protect the
-        # work itself).
-        instance_lock = acquire_single_instance("chat-turn-recovery")
-        if instance_lock is None:
-            logger.info(
-                "Chat turn recovery already owned by another API worker; "
-                "this process will not sweep"
-            )
-            return None
-        _WORKER = ChatTurnRecovery(stop_event=stop_event)
-        _WORKER._instance_lock = instance_lock
-        _WORKER.start()
+        # work itself) and keep standing by until the election is won.
+        election.start()
+        _WORKER = election.worker
         return _WORKER
 
 
 def stop_turn_recovery() -> None:
     """Stop the singleton recovery worker (idempotent)."""
-    global _WORKER
+    global _WORKER, _ELECTION
     with _WORKER_LOCK:
-        worker = _WORKER
+        election = _ELECTION
+        _ELECTION = None
         _WORKER = None
-    if worker is not None:
-        worker.stop()
+    if election is not None:
+        election.stop()
 
 
 def recover_chat_turns_once() -> Dict[str, Any]:

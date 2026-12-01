@@ -115,6 +115,17 @@ export default {
     isWebApp() {
       return this.activeSession?.live_view === 'web'
     },
+    /**
+     * A web IDE answers on its own container port, and the public
+     * /computer/<id>/ route exists before the application does: embedding it
+     * while the image is still preparing its files shows the proxy error page
+     * (a 502 from Traefik/Cloudflare) instead of a state the human understands.
+     * Only embed once the backend confirmed the port answers.
+     */
+    isWebAppReady() {
+      if (!this.isWebApp) return true
+      return this.activeSession?.live_ready === true
+    },
     vncEmbedUrl() {
       const session = this.activeSession
       if (!session) return ''
@@ -176,7 +187,14 @@ export default {
       return this.isVnc && this.isRunning
     },
     needsPolling() {
+      if (this.isWebApp && !this.isWebAppReady) return true
       return this.isRunning && (this.pollFallback || (!this.isVnc && !this.vncEmbedUrl))
+    },
+    preparingText() {
+      return (
+        this.activeSession?.status_message ||
+        'The IDE is still preparing its files; it opens on its own when it is ready.'
+      )
     },
     statusText() {
       if (!this.activeSession) return 'No session'
@@ -662,6 +680,17 @@ export default {
         :key="vncPath"
         class="w-full h-full"
       />
+      <div
+        v-else-if="isWebApp && !isWebAppReady"
+        class="w-full h-full flex flex-col items-center justify-center gap-2 px-6 text-center text-base-content/70 text-sm"
+      >
+        <span class="loading loading-spinner loading-md"></span>
+        <span>{{ preparingText }}</span>
+        <span class="text-xs opacity-60">
+          The web IDE unpacks its own files on the first start; the window opens as
+          soon as it answers, no reload needed.
+        </span>
+      </div>
       <iframe
         v-else-if="isLinux && vncEmbedUrl && isRunning"
         :key="viewerKey"

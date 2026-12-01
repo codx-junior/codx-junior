@@ -78,6 +78,15 @@ from .voice_tools import (
     voice_switch_chat,
     VOICE_SWITCH_CHAT_TOOL_JSON,
 )
+from .ui_tools import (
+    ui_action,
+    ui_map,
+    ui_state,
+    resolve_destination,
+    UI_ACTION_TOOL_JSON,
+    UI_STATE_TOOL_JSON,
+    UI_ACTION_EVENT,
+)
 from .process_task_tool import process_task, PROCESS_TASK_TOOL_JSON
 from .ticket_tools import (
     ticket_create,
@@ -248,6 +257,10 @@ from .computer_tools import (
     computer_activity,
     finish_computer,
     save_computer,
+    create_coworking_image,
+    get_coworking_image,
+    CREATE_COWORKING_IMAGE_TOOL_JSON,
+    GET_COWORKING_IMAGE_TOOL_JSON,
     START_COMPUTER_TOOL_JSON,
     COMPUTER_ACTION_TOOL_JSON,
     COMPUTER_SCREENSHOT_TOOL_JSON,
@@ -257,6 +270,7 @@ from .computer_tools import (
     FINISH_COMPUTER_TOOL_JSON,
     SAVE_COMPUTER_TOOL_JSON,
     COMPUTER_TOOL_SETTINGS,
+    COWORKING_IMAGE_TOOL_SETTINGS,
 )
 from .ciso_tools import (
     security_audit,
@@ -279,6 +293,20 @@ from .ciso_tools import (
 from .command_tools import (
     run_command,
     RUN_COMMAND_TOOL_JSON,
+)
+from .settings_tools import (
+    settings_read,
+    settings_schema,
+    settings_propose,
+    settings_apply,
+    SETTINGS_READ_TOOL_JSON,
+    SETTINGS_SCHEMA_TOOL_JSON,
+    SETTINGS_PROPOSE_TOOL_JSON,
+    SETTINGS_APPLY_TOOL_JSON,
+)
+from .assistant_workspace import (
+    assistant_workspace,
+    ASSISTANT_WORKSPACE_TOOL_JSON,
 )
 from .qa_tools import (
     qa_plan,
@@ -307,6 +335,7 @@ from .quality_tools import (
     QUALITY_POLICY_TOOL_JSON,
 )
 from .model import ToolResponse, ToolSettings
+from .codx_api_tool import codx_api, CODEX_API_TOOL_JSON
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -464,6 +493,10 @@ __all__ = [
     "security_scan_content",
     "security_review_changes",
     "security_check_command",
+    "ui_action",
+    "ui_map",
+    "ui_state",
+    "resolve_destination",
     "run_command",
     "security_redact",
     "security_policy",
@@ -485,6 +518,8 @@ __all__ = [
     "computer_control",
     "computer_activity",
     "finish_computer",
+    "create_coworking_image",
+    "codx_api",
     "BROWSER_SCRIPT_TOOLS",
     "BROWSER_SCRIPT_TOOL_NAMES",
     "test_tool",
@@ -900,6 +935,37 @@ TOOLS = [
         ).dict(),
         "tags": ["voice", "conversation", "switch", "chat"],
         "tool_call": voice_switch_chat
+    },
+    {
+        "tool_json": UI_ACTION_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="global",
+            # Every call must reach the client: a cached result would report
+            # an action that was never dispatched to the screen.
+            cache=False,
+            # Navigating/clicking is a shared, ordered UI mutation: never run
+            # two element actions of the same round concurrently.
+            parallel=False,
+        ).dict(),
+        "tags": ["ui", "frontend", "automation", "navigate", "highlight"],
+        "tool_call": ui_action
+    },
+    {
+        "tool_json": UI_STATE_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="global",
+            # The report is remote state that changes on every action: a cached
+            # answer would describe a previous screen.
+            cache=False,
+        ).dict(),
+        "tags": ["ui", "frontend", "automation", "feedback", "anchors", "verify"],
+        "tool_call": ui_state
     },
     {
         "tool_json": PROCESS_TASK_TOOL_JSON,
@@ -1961,6 +2027,18 @@ TOOLS = [
     },
     # -- Computer sessions: whole desktops/VMs/remote machines ---------------
     {
+        "tool_json": GET_COWORKING_IMAGE_TOOL_JSON,
+        "settings": COMPUTER_TOOL_SETTINGS,
+        "tags": ["computer", "coworking", "image", "gallery", "definition"],
+        "tool_call": get_coworking_image,
+    },
+    {
+        "tool_json": CREATE_COWORKING_IMAGE_TOOL_JSON,
+        "settings": COWORKING_IMAGE_TOOL_SETTINGS,
+        "tags": ["computer", "coworking", "image", "docker", "build", "live-changes"],
+        "tool_call": create_coworking_image,
+    },
+    {
         "tool_json": START_COMPUTER_TOOL_JSON,
         "settings": COMPUTER_TOOL_SETTINGS,
         "tags": ["computer", "desktop", "linux", "windows", "macos", "vm", "session"],
@@ -2048,6 +2126,24 @@ TOOLS = [
         "settings": ToolSettings(project_settings=True, dual_response=True, scope="chat", cache=False).dict(),
         "tags": ["command", "shell", "exec", "git", "tests"],
         "tool_call": run_command
+    },
+    {
+        "tool_json": SETTINGS_READ_TOOL_JSON,
+        "settings": ToolSettings(project_settings=True, dual_response=True, scope="chat", cache=False).dict(),
+        "tags": ["settings", "configuration", "assistant", "read"],
+        "tool_call": settings_read
+    },
+    {
+        "tool_json": SETTINGS_SCHEMA_TOOL_JSON,
+        "settings": ToolSettings(project_settings=True, dual_response=True, scope="chat", cache=False).dict(),
+        "tags": ["settings", "configuration", "assistant", "documentation", "schema", "read"],
+        "tool_call": settings_schema
+    },
+    {
+        "tool_json": SETTINGS_PROPOSE_TOOL_JSON,
+        "settings": ToolSettings(project_settings=True, dual_response=True, scope="chat", cache=False).dict(),
+        "tags": ["settings", "configuration", "assistant", "approval"],
+        "tool_call": settings_propose
     },
     {
         "tool_json": SECURITY_REDACT_TOOL_JSON,
@@ -2214,6 +2310,64 @@ TOOLS = [
         "settings": ToolSettings(project_settings=True, dual_response=True, scope="chat", cache=False).dict(),
         "tags": ["dockerhub", "docker", "registry", "delete", "devops"],
         "tool_call": dockerhub_delete_tag
+    },
+    # -- codx-junior platform automation through the MCP server ---------------
+    # The tool impersonates the signed-in user with a short-lived delegation and
+    # enforces their project permissions. It is async because the MCP call is
+    # HTTP + file IO; ``inject_user`` is the turn's authenticated account, never
+    # a model-supplied value.
+    {
+        "tool_json": CODEX_API_TOOL_JSON,
+        "settings": {
+            "async": True,
+            "is_async": True,
+            "session": True,
+            "inject_user": True,
+            "dual_response": True,
+            "scope": "chat",
+            "cache": False,
+            "parallel": False,
+            "timeout_seconds": 120,
+        },
+        "tags": [
+            "codx", "api", "mcp", "automation", "permissions",
+            "boards", "kanban", "tasks", "projects", "profiles",
+        ],
+        "tool_call": codx_api
+    },
+    # -- voice / workspace assistant -----------------------------------------
+    # Projects, tasks, screens and support in one schema. The voice assistant
+    # only receives this tool (plus settings and UI automation), so the prompt
+    # stays small and the model spends the turn answering, not choosing a tool.
+    {
+        "tool_json": ASSISTANT_WORKSPACE_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="chat",
+            cache=False,
+            parallel=False,
+            timeout_seconds=120,
+        ).dict(),
+        "tags": [
+            "assistant", "voice", "workspace", "projects", "tasks",
+            "support", "navigation",
+        ],
+        "tool_call": assistant_workspace,
+    },
+    {
+        "tool_json": SETTINGS_APPLY_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="chat",
+            cache=False,
+            parallel=False,
+        ).dict(),
+        "tags": ["settings", "configuration", "assistant", "apply", "confirmation"],
+        "tool_call": settings_apply,
     },
 ]
 

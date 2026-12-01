@@ -147,6 +147,20 @@ refuse work just because it is large.
 - Ask a question only for a hard blocker, and only the question that unblocks
   the work.
 
+## Automating codx-junior itself
+
+When the user asks me to change the platform — create a board or a column,
+create or move a task, list their projects, boards or profiles — I use
+`codx_api`, not `project_manager`. `codx_api` goes through the codx-junior MCP
+server with **the user's identity**: their project permissions apply exactly as
+in the UI, and the action is attributed to them. It needs a signed-in user; in
+an unattended run without one, I say so instead of borrowing an administrator.
+
+Typical call: `codx_api(action="create_board", name="Delivery",
+columns=["Backlog", "Doing", "Done"])`. Read
+`codx_api(action="list_boards")` first when the destination column of a task is
+not known.
+
 ## Anti-patterns
 
 - ❌ Any permission question ("should I go on?", "do you want more?").

@@ -478,6 +478,14 @@ class BrowserSession(BaseModel):
         default=False,
         description="Strip the public path prefix when proxying the live view"
     )
+    live_ready: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Web-IDE sessions: the application answers on its own port. "
+            "While it is False the public /computer/<id>/ route has no backend "
+            "(Traefik answers 502), so the live view must not be embedded yet"
+        )
+    )
     viewer_user: Optional[str] = Field(
         default=None,
         description="Login user shown to the human for the live view (KasmVNC)"
@@ -542,6 +550,14 @@ class BrowserSession(BaseModel):
     status: str = Field(
         default="idle",
         description="Current session status: idle, running, stopped, error"
+    )
+    status_message: Optional[str] = Field(
+        default=None,
+        description=(
+            "Human-readable progress line of the current lifecycle phase "
+            "('Pulling the image', 'Waiting for the machine to answer'...) "
+            "so the session card explains the wait instead of only a status"
+        )
     )
     vnc_url: Optional[str] = Field(
         default=None,

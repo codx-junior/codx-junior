@@ -356,6 +356,65 @@ def find_project_by_name(project_name: str) -> Optional[CODXJuniorSettings]:
     return project
 
 
+def find_user_project_permissions(
+    user: CodxUser,
+    settings: CODXJuniorSettings,
+    *,
+    all_projects: Optional[List[CODXJuniorSettings]] = None,
+    user_security_manager: Optional[UserSecurityManager] = None,
+) -> str:
+    """
+    Return the effective permission *user* has on *settings*.
+
+    Permission is inherited from the most specific parent project, exactly like
+    the project list (:func:`find_all_user_projects`). The MCP server uses this
+    helper to authorize every tool call against the identity that invoked it:
+    a delegation is not a permission bypass, it is only the *who*.
+
+    Args:
+        user: Authenticated user (``None``/anonymous returns ``""``).
+        settings: Project whose permission is resolved.
+        all_projects: Optional preloaded catalogue (avoids a discovery scan when
+            authorizing many projects in one request).
+        user_security_manager: Optional preloaded manager (same reason).
+
+    Returns:
+        The permission string (``admin``, ``knowledge_admin``, ``user``...) or
+        ``""`` when the user cannot access the project.
+
+    Example:
+        >>> find_user_project_permissions(admin, project)
+        'admin'
+        >>> find_user_project_permissions(anonymous, project)
+        ''
+    """
+    if user is None or not getattr(user, "username", ""):
+        return ""
+    manager = user_security_manager or UserSecurityManager()
+    projects = all_projects
+    current: Optional[CODXJuniorSettings] = settings
+    visited: set = set()
+    while current is not None:
+        path = str(getattr(current, "abs_project_path", "") or "")
+        if path in visited:
+            break
+        visited.add(path)
+        permissions = manager.get_user_project_access(user=user, settings=current)
+        if permissions:
+            return str(permissions)
+        if projects is None:
+            projects = list(find_all_projects().values())
+        parents = [
+            candidate for candidate in projects
+            if path
+            and getattr(candidate, "abs_project_path", None)
+            and is_path_child_of(path, candidate.abs_project_path)
+        ]
+        parents.sort(key=lambda candidate: len(candidate.abs_project_path))
+        current = parents[-1] if parents else None
+    return ""
+
+
 def find_all_user_projects(user: CodxUser) -> Generator[CODXJuniorProject, None, None]:
     """
     Yield all projects accessible to the given user.
@@ -373,29 +432,18 @@ def find_all_user_projects(user: CodxUser) -> Generator[CODXJuniorProject, None,
     user_security_manager = UserSecurityManager()
     all_projects = list(find_all_projects().values())
 
-    def find_parent(project_path: str) -> Optional[CODXJuniorSettings]:
-        """Return the most-specific parent project for the given path."""
-        all_parents = [
-            p for p in all_projects
-            if is_path_child_of(project_path, p.abs_project_path)
-        ]
-        all_parents.sort(key=lambda p: len(p.abs_project_path))
-        return all_parents[-1] if all_parents else None
-
     for settings in all_projects:
-        current_settings: Optional[CODXJuniorSettings] = settings
-        while current_settings:
-            permissions = user_security_manager.get_user_project_access(
-                user=user, settings=current_settings
-            )
-            if permissions:
-                yield CODXJuniorProject(**{
-                    **settings.__dict__,
-                    "permissions": permissions,
-                })
-                current_settings = None
-            else:
-                current_settings = find_parent(current_settings.abs_project_path)
+        permissions = find_user_project_permissions(
+            user,
+            settings,
+            all_projects=all_projects,
+            user_security_manager=user_security_manager,
+        )
+        if permissions:
+            yield CODXJuniorProject(**{
+                **settings.__dict__,
+                "permissions": permissions,
+            })
 
 
 def get_project_dependencies(settings: CODXJuniorSettings) -> List[CODXJuniorSettings]:

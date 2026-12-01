@@ -49,6 +49,18 @@ COMPUTER_TOOL_SETTINGS: Dict[str, Any] = {
     "cache": False,
 }
 
+# ``docker build`` of a folder takes minutes (npm/pip install, dist copy), which
+# is far longer than the default 120s tool timeout: without its own budget the
+# build is aborted mid way and the task only reports a timeout. A slow but
+# legitimate tool must declare its ``timeout_seconds`` in the registry
+# (see ``codx.junior.ai.smol.constants``).
+IMAGE_BUILD_TOOL_TIMEOUT_SECONDS: float = 1800.0
+
+COWORKING_IMAGE_TOOL_SETTINGS: Dict[str, Any] = {
+    **COMPUTER_TOOL_SETTINGS,
+    "timeout_seconds": IMAGE_BUILD_TOOL_TIMEOUT_SECONDS,
+}
+
 MAX_OCR_TEXT = 6000
 MAX_OCR_WORDS = 120
 
@@ -329,6 +341,263 @@ async def start_computer(
 # ---------------------------------------------------------------------------
 # computer_action
 # ---------------------------------------------------------------------------
+async def create_coworking_image(
+    folder: str = None,
+    image_id: str = None,
+    prompt: str = None,
+    name: str = None,
+    description: str = None,
+    live: bool = True,
+    build: bool = True,
+    run: bool = False,
+    visibility: str = "project",
+    chat_id: str = None,
+    **kwargs,
+) -> ToolResponse:
+    """
+    Build a coworking image from a folder of the project.
+
+    Use it when the user asks to "create an image from <folder>" to test what
+    the folder contains (a website, an app...). The folder is inspected, the
+    Docker recipe is written when the folder has none, the image is built and,
+    when ``run`` is set, a session is started from it.
+
+    With ``image_id`` the tool rebuilds an existing definition instead: it runs
+    ``docker build`` with the ``Dockerfile`` the definition ships and never
+    re-inspects or overwrites the folder recipe.
+
+    Args:
+        folder: Project-relative folder, e.g. ``website``.
+        image_id: Rebuild this existing definition instead of creating one.
+        prompt: The user request that triggered the build (kept in the image).
+        name: Image name (defaults to the folder name).
+        description: What the image is for.
+        live: Bind mount the folder so changes appear without a rebuild.
+        build: Build the image now (``false`` only writes the definition).
+        run: Start a computer session from the image after the build.
+        visibility: ``user``, ``project``, ``custom`` or ``global``.
+        chat_id: Injected by SmolAgent; links the session to the chat.
+        **kwargs: Injected ``settings``.
+    """
+    from codx.junior.computer.custom_images import coworking_image_library
+    from codx.junior.computer.folder_images import (
+        CreateFolderImageRequest,
+        FolderImageBuilder,
+    )
+
+    settings = _settings_from(kwargs)
+    manager = _manager(settings)
+    library = coworking_image_library(settings)
+    builder = FolderImageBuilder(library, getattr(settings, "abs_project_path", None))
+    username = getattr(getattr(settings, "user", None), "username", None)
+    req = CreateFolderImageRequest(
+        folder=(folder or "").strip(),
+        prompt=(prompt or "").strip(),
+        name=name,
+        description=description,
+        live=bool(live),
+        build=bool(build),
+        run=bool(run),
+        visibility=visibility or "project",
+        created_by=username,
+    )
+    rebuild_id = (image_id or "").strip()
+    try:
+        if rebuild_id:
+            result = await asyncio.to_thread(builder.build, rebuild_id)
+        else:
+            result = await asyncio.to_thread(
+                builder.create, req, manager if run else None, chat_id
+            )
+    except Exception as ex:
+        logger.exception("create_coworking_image failed: %s", ex)
+        target = rebuild_id or folder
+        return ToolResponse(
+            user_response=f"❌ Could not build an image from '{target}': {ex}",
+            llm_response=(
+                f"Could not build a coworking image from '{target}': {ex}. "
+                "Check that the folder exists inside the project (relative path) "
+                "and that the image id is a custom gallery definition."
+            ),
+        )
+
+    item = result.image
+    scan = result.scan
+    lines = [f"image: {item.name} ({item.id})", f"docker: {result.image_ref}"]
+    if scan is not None:
+        lines += [f"folder: {scan.folder} ({scan.kind})", f"port: {scan.port}"]
+    lines.append(f"live changes: {'on' if item.live_mount else 'off'}")
+    if result.built:
+        lines.append(
+            f"build: {'ok' if result.ok else 'FAILED'} in {result.duration}s"
+        )
+    if result.session is not None:
+        lines.append(f"session: {result.session.id}")
+    details = "\n".join(lines)
+    head = (
+        f"✅ Image '{item.name}' ready."
+        if (not result.built or result.ok)
+        else f"⚠️ The definition of '{item.name}' is ready but the build failed."
+    )
+    live_line = f"\n[Open the live view]({result.live_url})" if result.live_url else ""
+    llm = (
+        f"Coworking image '{item.name}' from folder '{getattr(scan, 'folder', folder)}' "
+        f"({{'built' if result.ok else 'not built'}}). docker ref: {result.image_ref}. "
+        + ("The folder is bind mounted (live changes). " if item.live_mount else "")
+        + (f"Session {result.session.id} is running. " if result.session is not None else "")
+        + (f"Build tail:\n{result.tail(10)}" if result.built and not result.ok else "")
+    )
+    return ToolResponse(
+        user_response=f"{head}{live_line}\n```\n{details}\n```",
+        llm_response=llm,
+    )
+
+
+def _image_text(item: Any, attr: str) -> str:
+    """Read one textual attribute of a gallery definition (never ``None``)."""
+    value = getattr(item, attr, None)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def match_coworking_image(
+    images: List[Any],
+    image_id: Optional[str] = None,
+    name: Optional[str] = None,
+    folder: Optional[str] = None,
+):
+    """
+    Find one custom coworking image definition by id, name or build folder.
+
+    The gallery is a folder of manifests (``image.json``), not project source: a
+    task that must rebuild an image resolves its definition here instead of
+    searching the whole project for the image name.
+
+    Args:
+        images: Definitions of the gallery (``CoworkingImageLibrary.list()``).
+        image_id: Exact definition id (or slug).
+        name: Human readable name (case insensitive).
+        folder: Project folder the definition builds (``context_folder``).
+
+    Returns:
+        The matching definition, or ``None`` when nothing matches.
+    """
+    wanted_id = (image_id or "").strip()
+    wanted_name = (name or "").strip().lower()
+    wanted_folder = (folder or "").strip().strip("/").lower()
+    entries = list(images or [])
+
+    if wanted_id:
+        for item in entries:
+            if wanted_id in {_image_text(item, "id"), _image_text(item, "slug")}:
+                return item
+
+    if wanted_name:
+        for item in entries:
+            candidates = {
+                _image_text(item, "name").lower(),
+                _image_text(item, "slug").lower(),
+                _image_text(item, "id").lower(),
+            }
+            if wanted_name in candidates:
+                return item
+
+    if wanted_folder:
+        for item in entries:
+            candidates = {
+                _image_text(item, "context_folder").strip("/").lower(),
+                _image_text(item, "slug").lower(),
+            }
+            if wanted_folder in candidates:
+                return item
+
+    return None
+
+
+async def get_coworking_image(
+    image_id: str = None,
+    name: str = None,
+    folder: str = None,
+    chat_id: str = None,
+    **kwargs,
+) -> ToolResponse:
+    """
+    Find a custom coworking image definition of the gallery.
+
+    Use it BEFORE ``create_coworking_image`` when the request names an image but
+    not its definition: the tool reads the gallery (``image.json`` manifests),
+    never the project source. It returns the exact ``image_id`` a rebuild needs,
+    the docker reference, the build folder and the recipe file.
+
+    Args:
+        image_id: Definition id (or slug), when known.
+        name: Human readable image name, e.g. ``Hal Ux Prototype``.
+        folder: Project folder the image builds, e.g. ``hal-ux``.
+        chat_id: Injected by SmolAgent; unused (read-only tool).
+        **kwargs: Injected ``settings``.
+    """
+    from codx.junior.computer.custom_images import coworking_image_library
+
+    settings = _settings_from(kwargs)
+    library = coworking_image_library(settings)
+    images = library.list()
+    item = match_coworking_image(images, image_id=image_id, name=name, folder=folder)
+    if item is None:
+        available = ", ".join(
+            f"'{_image_text(entry, 'name')}' ({_image_text(entry, 'id')})"
+            for entry in images[:20]
+        ) or "(the gallery is empty)"
+        return ToolResponse(
+            user_response=(
+                "❌ No coworking image matches "
+                f"id={image_id or '-'} name={name or '-'} folder={folder or '-'}."
+                f"\nAvailable: {available}"
+            ),
+            llm_response=(
+                "No custom coworking image definition matched. Available "
+                f"definitions: {available}. Do not search the project: the gallery "
+                "only holds these definitions."
+            ),
+        )
+
+    files = [info.path for info in library.files(item.id)]
+    is_folder_image = bool(_image_text(item, "context_folder"))
+    try:
+        docker = item.docker_image()
+    except Exception:  # pragma: no cover - defensive
+        docker = ""
+    lines = [
+        f"image_id: {item.id}",
+        f"name: {item.name}",
+        f"source: {_image_text(item, 'source') or 'dockerfile'}",
+        *([f"docker: {docker}"] if docker else []),
+        *(
+            [f"folder: {_image_text(item, 'context_folder')}"]
+            if is_folder_image
+            else []
+        ),
+        f"recipe: {_image_text(item, 'dockerfile') or 'Dockerfile'}",
+        f"live changes: {'on' if getattr(item, 'live_mount', False) else 'off'}",
+        f"status: {_image_text(item, 'status') or 'draft'}",
+        *(
+            [f"last error: {_image_text(item, 'error')}"]
+            if getattr(item, "error", None)
+            else []
+        ),
+        f"files: {', '.join(files) or '(none)'}",
+    ]
+    details = "\n".join(lines)
+    return ToolResponse(
+        user_response=(
+            f"Coworking image '{item.name}' found.\n```\n{details}\n```"
+        ),
+        llm_response=(
+            f"Coworking image '{item.name}' ({item.id}) found.\n{details}\n"
+            "Call `create_coworking_image` with "
+            f"`image_id`: `{item.id}` to rebuild it with its own recipe."
+        ),
+    )
+
+
 async def save_computer(
     session_id: str,
     name: str = None,
@@ -854,6 +1123,95 @@ START_COMPUTER_TOOL_JSON = {
         },
     },
 }
+
+CREATE_COWORKING_IMAGE_TOOL_JSON = {
+    "type": "function",
+    "function": {
+        "name": "create_coworking_image",
+        "description": (
+            "Build a coworking image from a folder of the project: inspect the "
+            "folder, write the Docker recipe when it has none, build the image "
+            "and optionally run it with the folder bind mounted (live changes). "
+            "Use it for requests like 'create an image from the website folder so "
+            "I can test'."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "folder": {
+                    "type": "string",
+                    "description": "Project-relative folder, e.g. 'website'",
+                },
+                "image_id": {
+                    "type": "string",
+                    "description": (
+                        "Rebuild this existing custom coworking image with its own "
+                        "Dockerfile instead of creating one from a folder"
+                    ),
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "The user request that triggered the build",
+                },
+                "name": {"type": "string", "description": "Image name (defaults to the folder name)"},
+                "description": {"type": "string", "description": "What the image is for"},
+                "live": {
+                    "type": "boolean",
+                    "description": "Bind mount the folder so changes need no rebuild",
+                    "default": True,
+                },
+                "build": {"type": "boolean", "description": "Build the image now", "default": True},
+                "run": {
+                    "type": "boolean",
+                    "description": "Start a computer session from the image",
+                    "default": False,
+                },
+                "visibility": {
+                    "type": "string",
+                    "enum": ["user", "project", "custom", "global"],
+                    "description": "Who sees the image in the gallery",
+                },
+                "chat_id": {"type": "string", "description": "Injected by SmolAgent"},
+            },
+            "required": ["folder"],
+        },
+    },
+}
+
+
+GET_COWORKING_IMAGE_TOOL_JSON = {
+    "type": "function",
+    "function": {
+        "name": "get_coworking_image",
+        "description": (
+            "Find a custom coworking image definition in the gallery by id, name "
+            "or build folder. Use it before create_coworking_image when the "
+            "request names an image without its definition: it returns the exact "
+            "image_id, the docker reference, the build folder and the recipe file "
+            "instead of searching the project source."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "image_id": {
+                    "type": "string",
+                    "description": "Definition id (or slug), when already known",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Human readable image name, e.g. 'Hal Ux Prototype'",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "Project folder the image builds, e.g. 'hal-ux'",
+                },
+                "chat_id": {"type": "string", "description": "Injected by SmolAgent"},
+            },
+            "required": [],
+        },
+    },
+}
+
 
 SAVE_COMPUTER_TOOL_JSON = {
     "type": "function",

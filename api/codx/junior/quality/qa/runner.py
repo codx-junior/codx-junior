@@ -100,6 +100,71 @@ def _relative(project_path: str, suite: QaSuite, path: str) -> str:
     return relative.replace(os.sep, "/")
 
 
+#: Extensions a suite kind can collect when a run is restricted to paths.
+#:
+#: A file of another kind (a shell script of the installer handed to pytest)
+#: makes the whole run die before executing a single test — pytest answers
+#: "file or directory not found" for a ``.sh`` and exits with code 4.
+_SUITE_SUFFIXES: Dict[str, Tuple[str, ...]] = {
+    "pytest": (".py",),
+    "npm": (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".vue"),
+}
+
+
+def _collectable_paths(
+    project_path: str, suite: QaSuite, paths: Optional[List[str]]
+) -> List[str]:
+    """Return the *paths* the suite can actually collect.
+
+    A change set mapped to tests can name files the suite does not own (a shell
+    test of the installer inside a pytest run) or files that no longer exist (a
+    deleted test). Passing them to the command makes the suite fail before
+    running anything, which reports the *change* as broken for a reason that has
+    nothing to do with it. Those paths are dropped here, so the run still covers
+    the tests it can collect.
+
+    Args:
+        project_path: Absolute project path.
+        suite: Suite to execute.
+        paths: Test files / folders the caller selected.
+
+    Returns:
+        List[str]: The paths that exist and that the suite kind can collect.
+            Folders are always kept (the suite discovers inside them) and an
+            unknown kind keeps everything that exists.
+    """
+    allowed = _SUITE_SUFFIXES.get(str(suite.kind or "").lower())
+    selected: List[str] = []
+    dropped: List[str] = []
+    for raw in paths or []:
+        path = str(raw or "").strip()
+        if not path:
+            continue
+        absolute = path if os.path.isabs(path) else os.path.join(project_path, path)
+        if not os.path.exists(absolute):
+            dropped.append(path)
+            continue
+        if os.path.isdir(absolute):
+            selected.append(path)
+            continue
+        if allowed and os.path.splitext(path)[1].lower() not in allowed:
+            dropped.append(path)
+            continue
+        selected.append(path)
+    if dropped:
+        logger.info(
+            "qa run: %s cannot collect %s, running the rest",
+            suite.label,
+            ", ".join(dropped[:5]),
+        )
+    return selected
+
+
+#: Public alias: a gate must know whether a selection is collectable *before*
+#: it decides to execute anything, without importing a private helper.
+collectable_paths = _collectable_paths
+
+
 def build_command(
     project_path: str,
     suite: QaSuite,
@@ -122,8 +187,8 @@ def build_command(
         return [], error
 
     argv = list(suite.command) + args
-    if paths:
-        argv += [_relative(project_path, suite, path) for path in paths]
+    for path in _collectable_paths(project_path, suite, paths):
+        argv.append(_relative(project_path, suite, path))
     return argv, None
 
 
@@ -333,6 +398,15 @@ def run_suite(
     run.total = run.passed + run.failed + run.errors + run.skipped
     run.ok = code == 0 and run.failed == 0 and run.errors == 0
     if not run.ok and not run.failures and not run.total:
-        detail = _error_detail(run.output_tail)
-        run.error = f"exited with code {code}" + (f": {detail}" if detail else "")
+        if code == 5 and str(suite.kind or "").lower() == "pytest":
+            # pytest exit code 5 = "no tests collected": the selection names
+            # files that declare no test, so nothing was executed.
+            run.error = (
+                "pytest collected no test from the selection — nothing was executed, "
+                "so nothing is proven. Call `qa_plan` to see the tests mapped to the "
+                "change, or name a test file / folder that declares tests."
+            )
+        else:
+            detail = _error_detail(run.output_tail)
+            run.error = f"exited with code {code}" + (f": {detail}" if detail else "")
     return run

@@ -31,6 +31,18 @@ class BrowserSessionResponse(BaseModel):
     container_id: Optional[str] = Field(default=None, description="Docker container ID")
     container_name: Optional[str] = Field(default=None, description="Container name")
     status: str = Field(description="Session status: idle, running, stopped, error")
+    status_message: Optional[str] = Field(
+        default=None,
+        description=(
+            "Progress line of the current lifecycle phase ('Pulling the image', "
+            "'Waiting for the machine to answer'...). The session card renders "
+            "it so a slow start explains itself."
+        ),
+    )
+    error: Optional[str] = Field(
+        default=None,
+        description="Reason of the last failed start/action, shown next to the status",
+    )
     kind: str = Field(default="browser", description="Session kind: browser, linux, macos, windows, remote")
     control: Optional[str] = Field(default=None, description="AI control channel: cdp, docker, vnc, ssh or none")
     engine: str = Field(default="chromium", description="Engine: chromium, desktop or remote")
@@ -170,6 +182,25 @@ class BrowserSessionCreateRequest(BaseModel):
         default=None,
         description="Image provider: linuxserver, kasmweb or custom (inferred when omitted)",
     )
+    # Live-view transport declared by the image itself. The catalog can only
+    # guess it from the image reference, so an image built locally (a coworking
+    # image built from a project folder, a private web app) states it here: a
+    # 'web' live view proxies the application port through Traefik and the site
+    # opens in a browser tab instead of the screenshot stream.
+    live_view: Optional[str] = Field(
+        default=None,
+        description="Live view transport: 'web' (browser tab), 'screenshot' or 'desktop'",
+    )
+    live_port: Optional[int] = Field(
+        default=None, ge=1, le=65535, description="Application port of a 'web' live view"
+    )
+    live_scheme: Optional[str] = Field(
+        default=None, description="Scheme the application answers with ('http' by default)"
+    )
+    strip_prefix: Optional[bool] = Field(
+        default=None,
+        description="Strip the Traefik path prefix: the app serves at '/' instead of a sub-path",
+    )
     library_item_id: Optional[str] = Field(
         default=None,
         description="Start from a saved computer in the project library",
@@ -257,6 +288,22 @@ class BrowserSessionUpdateRequest(BaseModel):
     # Advanced container/VM settings. Omitted fields are left unchanged; send
     # "" / null / {} to clear a value. They apply on restart (container recreated).
     image: Optional[str] = Field(default=None, description="Docker image override ('' resets to default)")
+    # Replacing the image can also replace the transport: send the live view of
+    # the new image so an existing session switches to a browser tab instead of
+    # keeping the previous image's screenshot/desktop stream.
+    live_view: Optional[str] = Field(
+        default=None,
+        description="Live view transport of the new image: 'web', 'screenshot' or 'desktop'",
+    )
+    live_port: Optional[int] = Field(
+        default=None, ge=1, le=65535, description="Application port of a 'web' live view"
+    )
+    live_scheme: Optional[str] = Field(
+        default=None, description="Scheme the application answers with ('http' by default)"
+    )
+    strip_prefix: Optional[bool] = Field(
+        default=None, description="Strip the Traefik path prefix (the app serves at '/')"
+    )
     cpu_cores: Optional[int] = Field(
         default=None, ge=1, le=128, description="vCPUs for the machine"
     )

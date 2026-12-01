@@ -40,6 +40,14 @@ Configuration (environment variables)
 ``CODX_BROWSER_NETWORK``          Docker network (default
                                   ``codx-junior_default``).
 ``CODX_BROWSER_AUTO_PULL``        Pull the image when missing (default ``1``).
+``CODX_DOCKER_PATH_MAP``          ``container=daemon`` bind-path pairs for a
+                                  daemon that sees different paths than this
+                                  process (DIND).  Auto-detected when unset.
+``CODX_COMPUTER_RUN_TIMEOUT``     Seconds ``docker run`` may block before the
+                                  container it created is recovered by name
+                                  (default ``600``).
+``CODX_COMPUTER_START_TIMEOUT``   Seconds ``docker start`` may take while that
+                                  recovery runs (default ``240``).
 ``CODX_BROWSER_SHARE_PROJECT``    Mount project folders (default ``1``).
 ``CODX_BROWSER_HOME_ROOT``        Container root of the project tree
                                   (default ``/home``).
@@ -69,6 +77,7 @@ from urllib.parse import urlparse
 
 from codx.junior.browser.model import BrowserSession, SharedFolder, normalize_size
 from codx.junior.computer.images import browser_image_profile, web_app_image_profile
+from codx.junior.traefik.discovery import DISCOVERY_LABEL, discovery_labels
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +99,13 @@ DEFAULT_MACOS_IMAGE = "dockurr/macos"
 DEFAULT_DOCKER_NETWORK = "codx-junior_default"
 DEFAULT_CDP_PROXY_PORT = 9223
 DEFAULT_VNC_PORT = 3000
+#: ``docker run -d`` returns as soon as the daemon has started the container,
+#: but on a slow host (cold image, busy disk, first boot of a desktop image)
+#: the client can block for minutes. The run is recovered by name when it
+#: exceeds this budget instead of failing with a raw client timeout.
+DEFAULT_RUN_TIMEOUT = 600
+#: Budget for the ``docker start`` issued while recovering a timed out run.
+DEFAULT_START_TIMEOUT = 240
 DEFAULT_VM_VNC_PORT = 5900
 DEFAULT_VM_WEB_PORT = 8006
 CONTAINER_PREFIX = "browser_"
@@ -101,6 +117,15 @@ CONTAINER_SESSION_LABEL = "codx-junior.browser.session"
 MAX_SESSIONS = 10
 DOCKER_READY_TIMEOUT = 60
 DOCKER_VM_READY_TIMEOUT = 300
+#: Readiness budget of the web IDEs (code-server, VSCodium Web).  Their entry
+#: point chowns the whole bundled application on the first boot (LinuxServer's
+#: ``lsiown -R /app/<app>``), which is minutes on a slow disk.  With the 60 s
+#: budget of a plain browser the start was reported as a failure while the image
+#: was still preparing itself, and the container was removed, so the machine
+#: could never come up.
+DOCKER_WEB_READY_TIMEOUT = 600
+#: Seconds between two progress lines while a readiness wait keeps polling.
+READY_PROGRESS_INTERVAL = 20
 
 #: Container root holding the project folders (``/home/<project_name>/...``).
 DEFAULT_HOME_ROOT = "/home"
@@ -157,6 +182,35 @@ def _env_int(name: str, default: int) -> int:
         return int((os.environ.get(name) or "").strip() or default)
     except ValueError:
         return default
+
+
+def _parse_path_map(value: Optional[str]) -> List[Tuple[str, str]]:
+    """
+    Parse ``CODX_DOCKER_PATH_MAP`` (``container=daemon,container=daemon``).
+
+    Args:
+        value: Raw environment value (``None``/empty means "auto-detect").
+
+    Returns:
+        List of ``(container_path, daemon_path)`` pairs, longest first.
+    """
+    pairs: List[Tuple[str, str]] = []
+    for entry in (value or "").split(","):
+        entry = entry.strip()
+        if not entry or entry.count("=") != 1:
+            continue
+        container_path, daemon_path = (part.strip() for part in entry.split("=", 1))
+        if not container_path or not daemon_path:
+            continue
+        pairs.append(
+            (
+                container_path.rstrip("/") or "/",
+                daemon_path.rstrip("/") or "/",
+            )
+        )
+    # A nested mount (``/home/x/project``) must win over its parent (``/home/x``).
+    pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return pairs
 
 
 def _public_base_url() -> Optional[str]:
@@ -274,6 +328,17 @@ class DockerBrowserManager:
         # moved from another machine, a compose stack that renamed its network.
         self._network_override = (os.environ.get("CODX_BROWSER_NETWORK") or "").strip()
         self._resolved_network: Optional[str] = None
+        # The Docker daemon resolves ``-v`` sources in ITS filesystem. When the
+        # API runs in a nested container (DIND) those paths are the wrapper's
+        # (``/data/projects``), not this process's (``/home/codx-junior-projects``):
+        # the daemon would silently create an empty directory and the session
+        # would get no profile, no CDP proxy and no project. The mapping is
+        # auto-detected from this container's own mounts; the env var is an
+        # escape hatch for a remote daemon with custom mounts.
+        self._path_map_override = _parse_path_map(
+            os.environ.get("CODX_DOCKER_PATH_MAP")
+        )
+        self._path_map_cache: Optional[List[Tuple[str, str]]] = None
         self.cdp_proxy_port = _env_int("CODX_BROWSER_CDP_PROXY_PORT", DEFAULT_CDP_PROXY_PORT)
         self.vnc_port = _env_int("CODX_BROWSER_VNC_PORT", DEFAULT_VNC_PORT)
         self.display = (os.environ.get("CODX_COMPUTER_DISPLAY") or ":1").strip()
@@ -282,6 +347,18 @@ class DockerBrowserManager:
         self.auth_middleware = (os.environ.get("CODX_BROWSER_AUTH_MIDDLEWARE") or "codx-junior-auth").strip()
         self.auto_pull = _env_flag("CODX_BROWSER_AUTO_PULL", True)
         self.vm_auto_pull = _env_flag("CODX_COMPUTER_VM_AUTO_PULL", self.auto_pull)
+        # A container start is not atomic: the daemon may need minutes before
+        # it reports the container as running. These budgets are configurable
+        # because they depend on the host, not on the session.
+        self.run_timeout = _env_int("CODX_COMPUTER_RUN_TIMEOUT", DEFAULT_RUN_TIMEOUT)
+        self.start_timeout = _env_int(
+            "CODX_COMPUTER_START_TIMEOUT", DEFAULT_START_TIMEOUT
+        )
+        # A web IDE prepares its own files before it listens (VSCodium Web
+        # chowns its bundle): its readiness budget cannot be the browser one.
+        self.web_ready_timeout = _env_int(
+            "CODX_COMPUTER_WEB_READY_TIMEOUT", DOCKER_WEB_READY_TIMEOUT
+        )
         self.publish_vnc = _env_flag("CODX_COMPUTER_PUBLISH_VNC", True)
         self._image_ready: dict = {}
         self._image_checked_at: dict = {}
@@ -348,6 +425,122 @@ class DockerBrowserManager:
             return []
         ignored = {"host", "none", "bridge"}
         return [name for name in (networks or {}) if name not in ignored]
+
+    # -------------------------------------------------------------------------
+    # Bind-mount paths (the daemon does not necessarily see our filesystem)
+    # -------------------------------------------------------------------------
+
+    def _own_bind_mounts(self) -> List[Tuple[str, str]]:
+        """
+        Return ``(container_path, daemon_path)`` for this API container's binds.
+
+        Docker resolves a ``-v <source>:<target>`` source in the **daemon's**
+        filesystem.  In a DIND deployment the daemon lives in the wrapper while
+        the API runs in the nested container, so a path that exists here
+        (``/home/codx-junior-projects``) does not exist there
+        (``/data/projects``).  Docker then creates an empty directory and the
+        coworking container gets no profile, no CDP proxy and no project: the
+        session starts but is unusable.
+
+        The daemon itself tells us the mapping: inspect this container.  When
+        the API does not run in a container (host install, tests) there is
+        nothing to translate and the list is empty.
+
+        Returns:
+            Pairs sorted by container path length (longest first), so a nested
+            mount wins over its parent.
+        """
+        if self._path_map_override:
+            return self._path_map_override
+        if self._path_map_cache is not None:
+            return self._path_map_cache
+        try:
+            result = subprocess.run(
+                ["docker", "inspect", socket.gethostname(),
+                 "--format", "{{json .Mounts}}"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if result.returncode != 0:
+                # Host install (no container): nothing to translate. Do not
+                # cache, so a transient daemon error is retried next time.
+                return []
+            mounts = json.loads((result.stdout or "").strip() or "[]")
+        except Exception as ex:
+            logger.debug("Could not inspect the mounts of this API container: %s", ex)
+            return []
+        pairs: List[Tuple[str, str]] = []
+        for mount in mounts or []:
+            if str(mount.get("Type") or "").lower() != "bind":
+                continue
+            destination = (mount.get("Destination") or "").strip().rstrip("/")
+            source = (mount.get("Source") or "").strip().rstrip("/")
+            if destination and source:
+                pairs.append((destination, source))
+        pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+        self._path_map_cache = pairs
+        if pairs:
+            logger.debug(
+                "Docker daemon paths resolved from this container's mounts: %s",
+                ", ".join(f"{destination} -> {source}" for destination, source in pairs),
+            )
+        return pairs
+
+    def daemon_path(self, path: str) -> str:
+        """
+        Translate a path this process sees into the Docker daemon's path.
+
+        A path outside every bind mount is returned unchanged (identity
+        install, host daemon, or a path already in daemon coordinates).
+
+        Args:
+            path: Absolute path as seen from the API process.
+
+        Returns:
+            The same path as the daemon sees it for a bind mount source.
+        """
+        value = str(path or "")
+        if not value:
+            return value
+        for container_path, daemon_path in self._own_bind_mounts():
+            if value == container_path:
+                return daemon_path
+            if container_path != "/" and value.startswith(container_path + "/"):
+                suffix = value[len(container_path):]
+                return (daemon_path.rstrip("/") + suffix) or "/"
+        return value
+
+    def _translate_bind_sources(self, cmd: List[str]) -> List[str]:
+        """
+        Rewrite every ``-v`` source of a ``docker run`` command for the daemon.
+
+        Only the sources are touched: container destinations, labels and
+        arguments stay exactly as built, so the container sees the paths the
+        session records (``/config``, ``/cdp_proxy.py``, ``/home/<project>``).
+
+        Args:
+            cmd: Fully built ``docker run`` argv.
+
+        Returns:
+            A copy with each bind source translated by :meth:`daemon_path`.
+        """
+        translated = list(cmd)
+        for index, arg in enumerate(translated):
+            if arg in ("-v", "--volume") and index + 1 < len(translated):
+                spec = translated[index + 1]
+                source, separator, rest = spec.partition(":")
+                if not separator:
+                    continue
+                mapped = self.daemon_path(source)
+                if mapped != source:
+                    translated[index + 1] = f"{mapped}:{rest}"
+            elif arg.startswith("--volume="):
+                spec = arg[len("--volume="):]
+                source, separator, rest = spec.partition(":")
+                if separator and self.daemon_path(source) != source:
+                    translated[index] = f"--volume={self.daemon_path(source)}:{rest}"
+        return translated
 
     def resolve_network(self, refresh: bool = False) -> str:
         """
@@ -428,6 +621,8 @@ class DockerBrowserManager:
         Returns:
             Error detail suitable for ``session.error``.
         """
+        if isinstance(ex, subprocess.TimeoutExpired):
+            return self._timeout_detail(ex)[:4000]
         detail = str(ex).strip() or ex.__class__.__name__
         if self._is_missing_network(detail):
             network = self.network
@@ -437,6 +632,46 @@ class DockerBrowserManager:
                 f" CODX_BROWSER_NETWORK to the network of this deployment."
             )
         return detail[:4000]
+
+    def _report_progress(
+        self, session: BrowserSession, message: str, persist: bool = True
+    ) -> None:
+        """
+        Record what the machine is doing right now, for the session card.
+
+        A container start spends most of its time on a phase the user cannot
+        see (image pull, ``docker run``, boot, readiness polling). The line is
+        written to the session record as well, so a client polling the record
+        explains the wait even when the status did not change yet.
+
+        Args:
+            session: Session being started / stopped.
+            message: Human-readable phase (``'Waiting for the machine…'``).
+            persist: Write the record so a polling client sees the phase at
+                once. Never raises: a status line must not break a lifecycle.
+        """
+        session.status_message = message
+        logger.info(
+            "%s session %s: %s",
+            (session.kind or "computer").title(),
+            (session.id or "?")[:8],
+            message,
+        )
+        if not persist:
+            return
+        # The persister belongs to the owner (BrowserManager): this manager is a
+        # standalone container driver, so a session-backed sink is injected.
+        sink = getattr(self, "progress_sink", None)
+        if sink is None:
+            return
+        try:
+            sink(session)
+        except Exception as ex:  # pragma: no cover - disk trouble only
+            logger.debug(
+                "Could not persist the progress of session %s: %s",
+                (session.id or "?")[:8],
+                ex,
+            )
 
     def image_for(self, session: BrowserSession) -> str:
         """Return the Docker image that runs *session*."""
@@ -853,6 +1088,11 @@ class DockerBrowserManager:
             router_name = f"codx-computer-{session.id[:8]}"
         os.makedirs(profile_path, exist_ok=True)
         self._ensure_owned(profile_path)
+        if session.kind in ("browser", "linux"):
+            # The profile (and the download Preferences written by this root
+            # process) belong to the container user: Chromium cannot start
+            # with a root-owned profile and exits before exposing CDP.
+            self._ensure_session_writable(session, profile_path)
 
         if not session.shared_folders and not session.downloads_path:
             # Session built by hand (or created before folder sharing): never
@@ -867,9 +1107,16 @@ class DockerBrowserManager:
             self._apply_image_profile(session)
         image = self.image_for(session)
 
-        self._ensure_image(image)
+        self._report_progress(
+            session,
+            f"Preparing the image {image} (the first pull may take minutes)…",
+        )
 
         try:
+            # Inside the try: a pull/inspect failure is a start failure and must
+            # land in ``session.error`` (the caller clears the phase message).
+            self._ensure_image(image)
+            self._report_progress(session, "Creating the container…")
             self._remove_same_named_container(container_name)
             cmd = self._build_run_command(
                 session=session,
@@ -878,6 +1125,10 @@ class DockerBrowserManager:
                 path_prefix=path_prefix,
                 router_name=router_name,
             )
+            # The daemon resolves bind sources in its own filesystem (DIND,
+            # remote daemon): translate them or it silently mounts empty
+            # directories and the machine has no profile/proxy/project.
+            cmd = self._translate_bind_sources(cmd)
             logger.info(
                 "Starting %s container: %s (image: %s, network: %s, path: %s)",
                 session.kind,
@@ -886,7 +1137,7 @@ class DockerBrowserManager:
                 self.network,
                 path_prefix,
             )
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            result = self._run_container(cmd, session, container_name)
             if result.returncode != 0 and self._is_missing_network(
                 result.stderr or result.stdout
             ):
@@ -904,9 +1155,7 @@ class DockerBrowserManager:
                         network,
                     )
                     cmd = self._with_network(cmd, network)
-                    result = subprocess.run(
-                        cmd, capture_output=True, text=True, timeout=180
-                    )
+                    result = self._run_container(cmd, session, container_name)
             if result.returncode != 0:
                 raise RuntimeError(f"Docker run failed: {result.stderr.strip() or result.stdout.strip()}")
 
@@ -970,9 +1219,11 @@ class DockerBrowserManager:
             session.error = None
             session.mark_active()
 
+            self._report_progress(session, "Waiting for the machine to answer…")
             self._wait_until_ready(session, container_name)
             self._resolve_session_endpoints(session, container_name)
             session.current_url = session.current_url or None
+            self._report_progress(session, "Machine ready")
             logger.info(
                 "%s session %s ready (live view: %s, control: %s, debug: %s)",
                 session.kind.title(),
@@ -985,12 +1236,27 @@ class DockerBrowserManager:
 
         except Exception as ex:
             logger.exception("Failed to start %s container", session.kind)
+            if session.container_id and isinstance(ex, TimeoutError):
+                # The container exists and is still preparing itself: a web IDE
+                # chowns its bundle on the first boot, a desktop image boots
+                # X11.  Removing it would throw away minutes of work and the
+                # next attempt would start from zero, so the machine could never
+                # come up.  Keep it, say where it is and let the caller retry.
+                session.status = "starting"
+                session.error = self.describe_error(ex)
+                self._report_progress(
+                    session,
+                    "The machine is still preparing itself; the container is"
+                    " kept, retry the start once it finished.",
+                )
+                raise
             if session.container_id:
                 # Don't leave a half-broken container behind
                 self.stop_container(session, remove=True)
                 session.container_id = None
             session.status = "error"
             session.error = self.describe_error(ex)
+            self._report_progress(session, "Start failed")
             raise
 
     def stop_container(
@@ -1056,6 +1322,7 @@ class DockerBrowserManager:
             session.status = "stopped"
             session.error = None
             session.mark_active()
+            self._report_progress(session, "Machine stopped")
             logger.info("Container stopped: %s", str(session.container_id)[:12] if session.container_id else "-")
         except Exception as ex:
             logger.exception("Error stopping container: %s", ex)
@@ -1079,9 +1346,43 @@ class DockerBrowserManager:
         Raises:
             RuntimeError: If restart fails.
         """
+        if session.kind == "browser":
+            profile_path = self._profile_path(session.id)
+        elif session.kind == "linux":
+            profile_path = self._desktop_profile_path(session.id)
+        else:
+            profile_path = ""
+        if profile_path:
+            # ``_prepare_downloads`` runs as root just before a restart: hand
+            # the refreshed profile back to the container user.
+            self._ensure_session_writable(session, profile_path)
+        # A restart is a start, not a stop: stopping the container persists
+        # ``stopped`` first, and leaving it there made the card say "stopped"
+        # while the machine was already booting again.
+        session.status = "starting"
+        session.error = None
         if session.container_id and self._container_exists(session.container_id):
+            if not self._container_has_label(session.container_id, DISCOVERY_LABEL):
+                # Docker labels are immutable: a container created before the
+                # routing label existed can never be published by Traefik, so a
+                # plain ``docker start`` would leave the live-view URL answering
+                # with the codx-junior SPA instead of the machine.
+                logger.info(
+                    "Container %s predates the Traefik discovery label; recreating",
+                    str(session.container_id)[:12],
+                )
+                self.stop_container(session, remove=True)
+                session.container_id = None
+                session.debug_url = None
+                session.status = "starting"
+                session.error = None
+                self._report_progress(
+                    session, "Recreating the machine so its URL becomes routable…"
+                )
+                return self.start_container(session)
             try:
                 logger.info("Restarting container: %s", str(session.container_id)[:12])
+                self._report_progress(session, "Restarting the container…")
                 result = subprocess.run(
                     ["docker", "start", session.container_id],
                     capture_output=True,
@@ -1091,16 +1392,27 @@ class DockerBrowserManager:
                 if result.returncode != 0:
                     raise RuntimeError(result.stderr.strip() or "docker start failed")
                 container_name = session.container_name or session.container_id
+                self._report_progress(session, "Waiting for the machine to answer…")
                 self._wait_until_ready(session, container_name)
                 self._resolve_session_endpoints(session, container_name)
                 session.status = "running"
                 session.error = None
                 session.mark_active()
+                self._report_progress(session, "Machine ready")
                 return session
             except Exception as ex:
                 logger.exception("Failed to restart existing container")
+                session.error = self.describe_error(ex)
+                if isinstance(ex, TimeoutError):
+                    # Still booting: the container is running and only this
+                    # call's readiness budget expired.  Keeping the container
+                    # is what makes the next retry succeed.
+                    session.status = "starting"
+                    self._report_progress(
+                        session, "The machine is still preparing itself…"
+                    )
+                    raise
                 session.status = "error"
-                session.error = str(ex)
                 raise
 
         logger.info("Container missing for session %s; recreating", session.id[:8])
@@ -1407,8 +1719,7 @@ class DockerBrowserManager:
             "--label", f"{CONTAINER_LABEL}=true",
             "--label", f"{CONTAINER_PROJECT_LABEL}={self.project_id or ''}",
             "--label", f"{CONTAINER_SESSION_LABEL}={session.id}",
-            "-e", f"PUID={os.getuid() or 1000}",
-            "-e", f"PGID={os.getgid() or 1000}",
+            *self._user_env_args(session),
             "-e", "TZ=Etc/UTC",
             "-e", f"SUBFOLDER={path_prefix}",
             "-e", f"TITLE={self._container_title(session)}",
@@ -1509,11 +1820,17 @@ class DockerBrowserManager:
         # The public prefix without the trailing slash (both apps build URLs
         # from it, and the route keeps the trailing slash for the iframe).
         base_path = path_prefix.rstrip("/") or "/"
-        strip_prefix = bool(profile.strip_prefix) if profile else False
+        # A known web IDE declares its own prefix handling (code-server serves
+        # relative URLs, VSCodium builds its assets from the prefix).  An image
+        # the catalog does not know -- for example a static site or a Node app
+        # built from a project folder -- serves at "/", so the session decides
+        # and the default is to strip the public prefix.
+        strip_prefix = (
+            bool(profile.strip_prefix) if profile else bool(session.strip_prefix)
+        )
 
         env_args = [
-            "-e", f"PUID={os.getuid() or 1000}",
-            "-e", f"PGID={os.getgid() or 1000}",
+            *self._user_env_args(session),
             "-e", "TZ=Etc/UTC",
             "-e", f"TITLE={self._container_title(session)}",
         ]
@@ -1609,8 +1926,7 @@ class DockerBrowserManager:
             "--label", f"{CONTAINER_DESKTOP_LABEL}=true",
             "--label", f"{CONTAINER_PROJECT_LABEL}={self.project_id or ''}",
             "--label", f"{CONTAINER_SESSION_LABEL}={session.id}",
-            "-e", f"PUID={os.getuid() or 1000}",
-            "-e", f"PGID={os.getgid() or 1000}",
+            *self._user_env_args(session),
             "-e", "TZ=Etc/UTC",
             "-e", f"SUBFOLDER={path_prefix}",
             "-e", f"TITLE={self._container_title(session)}",
@@ -1663,6 +1979,7 @@ class DockerBrowserManager:
         width = int(session.desktop_width or 1920)
         height = int(session.desktop_height or 1080)
         auto_resize = bool(session.desktop_auto_resize)
+        uid, gid = self._container_user(session)
         cmd = [
             "docker",
             "run",
@@ -1675,7 +1992,7 @@ class DockerBrowserManager:
             # Kasmweb images run as uid 1000.  Keep that uid (the image home
             # and X11 config are owned by it) but use the API/project group as
             # the primary group, so shared project folders are writable.
-            "--user", f"{os.environ.get('CODX_COMPUTER_KASM_UID', '1000')}:{os.getgid() or 1000}",
+            "--user", f"{uid}:{gid}",
             "-e", "TZ=Etc/UTC",
             "-e", f"VNC_PW={viewer_password}",
             "-e", f"VNC_VIEW_ONLY_PW={view_password}",
@@ -1860,6 +2177,152 @@ class DockerBrowserManager:
         shutil.copyfile(source, target)
         return str(target)
 
+    def _timeout_detail(self, ex: "subprocess.TimeoutExpired") -> str:
+        """Human readable detail for a docker client that exceeded its budget."""
+        command = list(ex.cmd or [])
+        verb = command[1] if len(command) > 1 else "docker"
+        seconds = float(ex.timeout or 0)
+        return (
+            f"'docker {verb}' did not return within {seconds:.0f}s."
+            f" The container was created but the daemon did not report it as"
+            f" running. Retry the action, raise CODX_COMPUTER_RUN_TIMEOUT"
+            f" (currently {self.run_timeout}s) on this host, or check"
+            f" 'docker ps -a' for a container left behind by an earlier attempt."
+        )
+
+    def _run_container(
+        self,
+        cmd: List[str],
+        session: BrowserSession,
+        container_name: str,
+    ) -> subprocess.CompletedProcess:
+        """
+        Run ``docker run -d`` and survive a host slower than the timeout.
+
+        ``docker run`` is not atomic: the daemon creates the container and only
+        then starts it. When the client is killed at the timeout the container
+        stays in ``created`` state and the session never learns its id, so the
+        start fails with no way back (the reported coworking error). A timed
+        out run is therefore looked up by name and finished in place instead of
+        being reported as a failure.
+
+        Args:
+            cmd: Full ``docker run`` command line.
+            session: Session being started (used for the recovery bookkeeping).
+            container_name: Name the command assigns to the container.
+
+        Returns:
+            A ``CompletedProcess`` whose stdout carries the container id, so the
+            caller keeps a single success path.
+
+        Raises:
+            RuntimeError: When the created container can neither be started nor
+                removed within the start budget.
+        """
+        try:
+            return subprocess.run(
+                cmd, capture_output=True, text=True, timeout=self.run_timeout
+            )
+        except subprocess.TimeoutExpired as ex:
+            logger.warning(
+                "'docker run' for %s exceeded %ss: recovering the container",
+                container_name,
+                self.run_timeout,
+            )
+            return self._recover_timed_out_run(ex, session, container_name)
+
+    def _recover_timed_out_run(
+        self,
+        ex: "subprocess.TimeoutExpired",
+        session: BrowserSession,
+        container_name: str,
+    ) -> subprocess.CompletedProcess:
+        """Adopt (and start) the container a timed out ``docker run`` created."""
+        container_id, state = self._container_state(container_name)
+        if not container_id:
+            raise RuntimeError(
+                f"'docker run' did not return within {self.run_timeout}s and no"
+                f" container '{container_name}' was created. The Docker daemon"
+                f" is probably busy: retry the action or raise"
+                f" CODX_COMPUTER_RUN_TIMEOUT (currently {self.run_timeout}s)."
+            ) from ex
+
+        if state != "running":
+            logger.info(
+                "Container %s is '%s' after the timeout: starting it",
+                container_name,
+                state or "unknown",
+            )
+            try:
+                started = subprocess.run(
+                    ["docker", "start", container_id],
+                    capture_output=True,
+                    text=True,
+                    timeout=self.start_timeout,
+                )
+            except subprocess.TimeoutExpired as start_ex:
+                self._remove_container(container_id)
+                raise RuntimeError(
+                    f"Container '{container_name}' was created but did not start"
+                    f" within {self.start_timeout}s, so it has been removed."
+                    f" Retry the action, or raise CODX_COMPUTER_RUN_TIMEOUT /"
+                    f" CODX_COMPUTER_START_TIMEOUT on this host."
+                ) from start_ex
+            if started.returncode != 0:
+                detail = (started.stderr or started.stdout or "").strip()
+                self._remove_container(container_id)
+                raise RuntimeError(
+                    f"Container '{container_name}' was created but could not be"
+                    f" started: {detail or 'unknown docker error'}"
+                )
+
+        logger.info(
+            "Recovered timed out start of %s (container %s)",
+            container_name,
+            container_id[:12],
+        )
+        session.container_id = container_id
+        return subprocess.CompletedProcess(
+            list(ex.cmd or []), 0, container_id + "\n", ""
+        )
+
+    def _container_state(self, container_name: str):
+        """Return ``(id, state)`` of that container, ``(None, "")`` when absent."""
+        try:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "ps",
+                    "-a",
+                    "--filter",
+                    f"name=^/{container_name}$",
+                    "--format",
+                    "{{.ID}}|{{.State}}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            lines = [line for line in (result.stdout or "").splitlines() if line.strip()]
+            if lines:
+                container_id, _, state = lines[0].partition("|")
+                return container_id.strip() or None, state.strip().lower()
+        except Exception as ex:
+            logger.debug("Could not inspect container %s: %s", container_name, ex)
+        return None, ""
+
+    @staticmethod
+    def _remove_container(container_id: str) -> None:
+        """Remove a container left behind by a failed start (best effort)."""
+        try:
+            subprocess.run(
+                ["docker", "rm", "-f", container_id],
+                capture_output=True,
+                timeout=30,
+            )
+        except Exception as ex:
+            logger.debug("Could not remove container %s: %s", container_id, ex)
+
     def _ensure_image(self, image: Optional[str] = None) -> None:
         """Pull the requested image when it is missing (best effort configurable)."""
         image = (image or self.image).strip()
@@ -1935,6 +2398,36 @@ class DockerBrowserManager:
         except Exception:
             return False
 
+    def _container_has_label(self, container_id: str, label: str) -> bool:
+        """Return True when the container carries ``key=value`` ``label``.
+
+        Docker labels are immutable after creation, so a container started
+        before a routing label existed can only be fixed by recreating it.  When
+        the container or its labels cannot be read the answer is ``True``: a
+        plain ``docker start`` stays the cheapest option unless the gap is
+        proven.
+        """
+        key, _, expected = label.partition("=")
+        try:
+            result = subprocess.run(
+                ["docker", "inspect", "--format", "{{json .Config.Labels}}", container_id],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            raw = (result.stdout or "").strip()
+            if result.returncode != 0 or not raw:
+                # Nothing readable: do not destroy a healthy container.
+                return True
+            labels = json.loads(raw)
+        except Exception:
+            return True
+        if not isinstance(labels, dict):
+            return True
+        if key not in labels:
+            return False
+        return not expected or str(labels.get(key)) == expected
+
     def _get_session_folder(self, session_id: str) -> str:
         """Get the folder path for a session."""
         return os.path.join(self.browser_sessions_path, session_id)
@@ -1969,7 +2462,11 @@ class DockerBrowserManager:
         if self.auth_middleware:
             middlewares.append(self.auth_middleware)
         labels = [
-            "traefik.enable=true",
+            # Without the discovery label the bundled Traefik (whose Docker
+            # provider is constrained to Label(`codx.local`,`true`)) never
+            # reads these labels, so the router does not exist and the app URL
+            # falls through to codx-junior's own Host() router.
+            *discovery_labels(),
             f"traefik.http.routers.{router_name}.rule=Host(`{host}`) && PathPrefix(`{path_prefix}`)",
             f"traefik.http.routers.{router_name}.service={router_name}-service",
             f"traefik.http.services.{router_name}-service.loadbalancer.server.port={port}",
@@ -2028,7 +2525,9 @@ class DockerBrowserManager:
             self._wait_for_container_ready(container_name, timeout=DOCKER_READY_TIMEOUT)
         elif session.kind == "linux":
             if session.live_view == "web":
-                self._wait_for_web_ready(session, container_name, timeout=DOCKER_READY_TIMEOUT)
+                self._wait_for_web_ready(
+                    session, container_name, timeout=self.web_ready_timeout
+                )
             else:
                 self._wait_for_linux_ready(session, container_name, timeout=DOCKER_READY_TIMEOUT)
         elif session.kind in ("windows", "macos"):
@@ -2165,13 +2664,31 @@ class DockerBrowserManager:
             path += "/"
         url = f"{scheme}://{container_name}:{port}{path}"
         context = ssl._create_unverified_context() if scheme == "https" else None
-        deadline = time.time() + timeout
+        started_at = time.time()
+        deadline = started_at + timeout
+        # Until the application answers, the public /computer/<id>/ route has no
+        # backend: Traefik replies 502 and the browser shows a proxy error page
+        # instead of the IDE.  ``live_ready`` is what keeps the live view out of
+        # the iframe during that window (and after a readiness timeout).
+        session.live_ready = False
+        next_progress = started_at + READY_PROGRESS_INTERVAL
         last_error = "not started"
         while time.time() < deadline:
             if not self._container_exists(container_name):
                 raise RuntimeError(
                     f"Web-app container {container_name} exited before becoming ready"
                 )
+            now = time.time()
+            if now >= next_progress:
+                # The first boot of a web IDE prepares its own files (a chown of
+                # the bundled application): report the phase so the card
+                # explains the wait instead of showing a mute spinner.
+                self._report_progress(
+                    session,
+                    f"The IDE is still preparing its files"
+                    f" ({int(now - started_at)}s of {int(timeout)}s)…",
+                )
+                next_progress = now + READY_PROGRESS_INTERVAL
             try:
                 request = urllib.request.Request(
                     url,
@@ -2180,12 +2697,14 @@ class DockerBrowserManager:
                 with urllib.request.urlopen(request, timeout=5, context=context) as response:
                     if response.status < 500:
                         logger.debug("Web app %s is ready at %s", container_name, url)
+                        session.live_ready = True
                         return
                     last_error = f"HTTP {response.status}"
             except urllib.error.HTTPError as ex:
                 if ex.code < 500 and ex.code != 404:
                     # Auth/redirect: the server is up and serving the prefix.
                     logger.debug("Web app %s is ready (HTTP %s)", container_name, ex.code)
+                    session.live_ready = True
                     return
                 last_error = f"HTTP {ex.code} from {url}"
             except Exception as ex:
@@ -2196,6 +2715,55 @@ class DockerBrowserManager:
             f"Web app {container_name} did not answer at {url} in {timeout}s "
             f"(last error: {last_error})"
         )
+
+    def _web_app_serving(self, session: BrowserSession) -> bool:
+        """
+        True when the web IDE of *session* accepts connections on its port.
+
+        A plain TCP connect is enough and costs nothing: while the image is
+        still preparing its files (LinuxServer's ``lsiown -R /app/<app>``) the
+        port is closed and the public route answers 502.
+        """
+        if not session.container_name:
+            return False
+        port = int(session.live_port or self.vnc_port)
+        try:
+            with socket.create_connection((session.container_name, port), timeout=1.5):
+                return True
+        except OSError:
+            return False
+
+    def refresh_web_app_readiness(self, session: BrowserSession) -> bool:
+        """
+        Promote a web IDE that finished preparing itself to ``running``.
+
+        The readiness wait gives up after ``web_ready_timeout`` seconds (the
+        image chowns its bundled application on the first boot, which is
+        minutes on a slow disk).  The container is kept on purpose; this method
+        is the automatic version of the "retry the start once it finished"
+        message: the first read after the application answers serves the IDE.
+
+        Returns ``True`` when the session was updated.
+        """
+        if session.kind != "linux" or session.live_view != "web":
+            return False
+        if session.live_ready and session.status == "running" and not session.status_message:
+            return False
+        serving = self._web_app_serving(session)
+        changed = session.live_ready is not serving
+        session.live_ready = serving
+        if serving and (session.status != "running" or session.status_message):
+            session.status = "running"
+            session.status_message = None
+            session.error = None
+            changed = True
+        if not changed:
+            return False
+        try:
+            self.save_session(session)
+        except Exception as ex:  # pragma: no cover - persistence is best effort
+            logger.warning("Could not persist readiness of %s: %s", session.id, ex)
+        return True
 
     def _wait_for_vnc_ready(
         self,
@@ -2294,6 +2862,121 @@ class DockerBrowserManager:
             os.chmod(path, 0o775)
         except OSError:
             pass
+
+    def _project_owner(self) -> Optional[Tuple[int, int]]:
+        """Return the ``(uid, gid)`` owning the project (``None`` when unknown)."""
+        for candidate in (self.project_root_path, self.browser_sessions_path):
+            if not candidate:
+                continue
+            try:
+                stat = os.stat(candidate)
+            except OSError:
+                continue
+            if stat.st_uid != 0:
+                return stat.st_uid, stat.st_gid
+        return None
+
+    def _runtime_user(self) -> Tuple[int, int]:
+        """
+        Return the ``(uid, gid)`` the session containers must run as.
+
+        LinuxServer images run their app as ``PUID``/``PGID``.  The API image
+        runs as root, so ``os.getuid()`` cannot identify the human user: the
+        project owner is used instead.  That is what lets the browser write its
+        profile (created here as root) and the shared project folders.  ``1000``
+        is the fallback for a root-owned/unknown project; a container is never
+        started as UID 0 implicitly.
+        """
+        uid, gid = os.getuid(), os.getgid()
+        if uid != 0:
+            return uid, gid
+        owner = self._project_owner()
+        if owner and owner[0] != 0:
+            return owner[0], owner[1] or 1000
+        return 1000, 1000
+
+    def _container_user(self, session: Optional[BrowserSession] = None) -> Tuple[int, int]:
+        """
+        Return the ``(uid, gid)`` the container of *session* runs as.
+
+        Kasmweb images are built around uid 1000 and ignore ``PUID``; every
+        other LinuxServer image follows the project owner (see
+        :meth:`_runtime_user`).  The group is always the project's so shared
+        folders stay writable.
+        """
+        project_uid, project_gid = self._runtime_user()
+        if session is not None and (session.image_provider or "").lower() == "kasmweb":
+            try:
+                kasm_uid = int(
+                    (os.environ.get("CODX_COMPUTER_KASM_UID") or "").strip() or 1000
+                )
+            except ValueError:
+                kasm_uid = 1000
+            return kasm_uid, project_gid
+        return project_uid, project_gid
+
+    def _user_env_args(self, session: BrowserSession) -> List[str]:
+        """Return the ``PUID``/``PGID`` env args of the container of *session*."""
+        uid, gid = self._container_user(session)
+        return ["-e", f"PUID={uid}", "-e", f"PGID={gid}"]
+
+    def _chown_tree(self, path: str, uid: int, gid: int) -> None:
+        """
+        Best-effort hand a session-owned tree to the container user.
+
+        Files created by the API (root) are not writable by the container user:
+        Chromium then cannot create its profile/crash database and exits with
+        ``chrome_crashpad_handler: --database is required`` — the machine starts
+        but "does not work".  Symlinks are not followed (the downloads link
+        points into the project, which keeps its own owner).
+        """
+        if not path or not os.path.exists(path):
+            return
+        try:
+            os.chown(path, uid, gid, follow_symlinks=False)
+        except (OSError, NotImplementedError):
+            pass
+        try:
+            for root, directories, files in os.walk(path, followlinks=False):
+                for name in directories + files:
+                    try:
+                        os.chown(
+                            os.path.join(root, name),
+                            uid,
+                            gid,
+                            follow_symlinks=False,
+                        )
+                    except (OSError, NotImplementedError):
+                        continue
+        except OSError:
+            pass
+
+    def _ensure_session_writable(
+        self, session: BrowserSession, profile_path: str
+    ) -> Tuple[int, int]:
+        """
+        Make the profile (and the dedicated downloads folder) writable.
+
+        Args:
+            session: Session being started; its downloads folder is handed over
+                when it is not inside a shared project folder.
+            profile_path: Host folder mounted at ``/config``.
+
+        Returns:
+            The ``(uid, gid)`` the container will run as.
+        """
+        uid, gid = self._container_user(session)
+        self._chown_tree(profile_path, uid, gid)
+        downloads_path = getattr(session, "downloads_path", None)
+        if downloads_path:
+            # The browser writes new files here: the folder must be writable,
+            # but existing project files keep their owner.
+            try:
+                if os.path.isdir(downloads_path):
+                    os.chown(downloads_path, uid, gid)
+            except OSError:
+                pass
+        return uid, gid
 
     def cleanup_all_containers(self) -> None:
         """

@@ -32,6 +32,7 @@ export const APP_FEATURES = Object.freeze({
   calendar: 'calendar',
   // Harness MODE is the New chat destination (always available).
   ciso: 'company-security',
+  qa: 'qa',
   // Human teams, meetings and the project channel are post-0.0.1 surfaces.
   messenger: 'teams',
   meet: 'meetings',
@@ -46,6 +47,9 @@ export const APP_FEATURES = Object.freeze({
   workspace: 'workspaces',
   'browser-sessions': 'workspace-shell',
   'browser-viewer': 'browser-use',
+  // A single coworking session opened as its own view/tab (same install
+  // feature as the coworking manager it is launched from).
+  'coworking-session': 'workspace-shell',
   infra: 'infra',
   // Documentation and observability.
   wiki: 'workspace-shell',

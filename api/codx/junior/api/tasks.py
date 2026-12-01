@@ -5,6 +5,7 @@ Route map
 ---------
 ```text
 GET /api/tasks          paged latest tasks of every board/project (filters)
+GET /api/tasks/plan     roadmap, pace prediction and early alarms (Planning)
 GET /api/tasks/boards   boards (with owning team + responsible lead) and teams
 GET /api/tasks/schedule resolve a schedule expression (non-working-hours, …)
 ```
@@ -33,7 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from codx.junior.model.model import CodxUser
-from codx.junior.model.tasks import GlobalTaskPage
+from codx.junior.model.tasks import GlobalTaskPage, TaskOverview, TaskPlan
 from codx.junior.security.user_management import get_authenticated_user
 from codx.junior.task_board import (
     DEFAULT_PAGE_SIZE,
@@ -172,6 +173,81 @@ def api_tasks(
     except Exception as ex:  # pragma: no cover - defensive
         logger.exception("api_tasks failed: %s", ex)
         raise HTTPException(status_code=500, detail=f"Task table failed: {ex}")
+
+
+@router.get("/plan", response_model=TaskPlan)
+def api_task_plan(
+    project_id: str = Query("", description="Restrict to one project"),
+    project_ids: str = Query(
+        "",
+        description="Comma separated project ids (active project, or a wider scope)",
+    ),
+    horizon_days: Optional[str] = Query(
+        None, description="How far ahead the roadmap looks (default: 14)"
+    ),
+    velocity_window_days: Optional[str] = Query(
+        None, description="Window used to measure the completed pace (default: 14)"
+    ),
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Real-time roadmap, pace prediction and early alarms of the Planning view.
+
+    The response is derived from the same rows as ``GET /api/tasks`` scoped to
+    the requested projects, so the roadmap, the prediction and the alarms can
+    never disagree with the task list. Only the requested projects are read:
+    a planning screen scoped to one project never scans the whole installation.
+    """
+    try:
+        return TaskBoardService(user=user).plan(
+            project_id=project_id,
+            project_ids=_as_list(project_ids),
+            horizon_days=_as_positive_int(horizon_days, 14, 120),
+            velocity_window_days=_as_positive_int(velocity_window_days, 14, 120),
+        )
+    except HTTPException:
+        raise
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("api_task_plan failed: %s", ex)
+        raise HTTPException(status_code=500, detail=f"Task planning failed: {ex}")
+
+
+@router.get("/overview", response_model=TaskOverview)
+def api_task_overview(
+    project_id: str = Query("", description="Restrict to one project"),
+    project_ids: str = Query(
+        "",
+        description="Comma separated project ids (active project, or a wider scope)",
+    ),
+    days: Optional[str] = Query(
+        None, description="Length of the period in days (default: 3, max: 90)"
+    ),
+    limit: Optional[str] = Query(
+        None, description="How many recap rows the response carries (default: 40)"
+    ),
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Work overview: what the hybrid team did in the last X days.
+
+    The screen is the entry point of the work area — a recap of the period with
+    a link to Planning for the forward-looking roadmap — so it is derived from
+    the same rows as ``GET /api/tasks`` and ``GET /api/tasks/plan``, scoped to
+    the requested projects: a screen scoped to one project never scans the whole
+    installation.
+    """
+    try:
+        return TaskBoardService(user=user).overview(
+            project_id=project_id,
+            project_ids=_as_list(project_ids),
+            days=_as_positive_int(days, 3, 90),
+            limit=_as_positive_int(limit, 40, 200),
+        )
+    except HTTPException:
+        raise
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("api_task_overview failed: %s", ex)
+        raise HTTPException(status_code=500, detail=f"Task overview failed: {ex}")
 
 
 @router.get("/schedule")

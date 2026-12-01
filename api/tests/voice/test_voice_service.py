@@ -12,7 +12,7 @@ from codx.junior.voice.model import (
     VoiceSessionSwitchRequest,
     VoiceTurnRecord,
 )
-from codx.junior.voice.service import VoiceConversationService
+from codx.junior.voice.service import VoiceConversationService, notice_for
 
 
 class FakeChatManager:
@@ -78,10 +78,11 @@ def test_start_creates_a_session_and_informs_the_chat(tmp_path):
     service = VoiceConversationService(session)
 
     response, voice_session, created = service.start_session(
-        VoiceSessionCreateRequest(chat_id="chat-1", announce=True)
+        VoiceSessionCreateRequest(chat_id="chat-1", language="es-ES", announce=True)
     )
 
     assert created is True
+    assert "escuchando" in response["notice"]
     assert response["session"]["chat_id"] == "chat-1"
     assert response["notice"]
     chat = session.manager.chats["chat-1"]
@@ -89,6 +90,27 @@ def test_start_creates_a_session_and_informs_the_chat(tmp_path):
     assert chat.messages[-1].role == "assistant"
     assert chat.messages[-1].meta_data["voice_notice"] == "started"
     assert chat.messages[-1].doc_id in voice_session.message_ids
+
+
+def test_call_notices_follow_the_session_language():
+    assert "escuchando" in notice_for("es-ES", "started")
+    assert "listening" in notice_for("en-US", "started")
+    # Unsupported locales fall back to English until translated.
+    assert notice_for("fr-FR", "ended").startswith("Voice call ended")
+
+
+def test_start_stores_the_conversation_profile_override(tmp_path):
+    chats = [Chat(id="chat-1", name="First chat", owner_project_id="project-1")]
+    session = FakeSession(tmp_path, chats)
+    service = VoiceConversationService(session)
+
+    _, voice_session, _ = service.start_session(
+        VoiceSessionCreateRequest(
+            chat_id="chat-1", profile="analyst", announce=False
+        )
+    )
+
+    assert voice_session.meta["profile"] == "analyst"
 
 
 def test_starting_twice_is_idempotent_and_does_not_duplicate_notices(tmp_path):

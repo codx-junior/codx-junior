@@ -197,26 +197,28 @@ test('renders phase rows as thinking activity', () => {
   assert.equal(view.activity, 'Worked') // 'think' has no category label
 })
 
-test('surfaces the model fallback warning of the assistant response', () => {
-  const warning = {
-    profiles: ['project'],
-    fallback_model: 'deepseek-flash',
-    source: 'project_default',
-    message: "Profile(s) 'project' have no model configured; using the project default model 'deepseek-flash'."
-  }
-  const view = buildHarnessView([
+test('never surfaces the model fallback warning', () => {
+  // The fallback to the project default model is silent by design: the
+  // projection no longer carries a `modelWarning`.
+  const withFallback = buildHarnessView([
     userMessage('Fix it'),
-    assistantMessage({ meta_data: { model_warning: warning } })
+    assistantMessage({
+      meta_data: {
+        model_warning: {
+          profiles: ['project'],
+          fallback_model: 'deepseek-flash',
+          source: 'project_default'
+        }
+      }
+    })
   ])
-  assert.deepEqual(view.modelWarning, warning)
-})
+  assert.equal(withFallback.modelWarning ?? null, null)
 
-test('has no model warning when a model is pinned', () => {
-  const view = buildHarnessView([
+  const pinned = buildHarnessView([
     userMessage('Fix it'),
     assistantMessage({ meta_data: { model: 'deepseek-flash' } })
   ])
-  assert.equal(view.modelWarning, null)
+  assert.equal(pinned.modelWarning ?? null, null)
 })
 
 test('harnessTranscript keeps every message and strips only the ticket brief', () => {

@@ -44,3 +44,19 @@ protection](/features/personal-access-tokens).
 
 This lets you plug codx-junior's project-aware assistants into other tools, such
 as IDE extensions and support widgets.
+
+## MCP server
+
+codx-junior also speaks MCP in the other direction: `POST /api/mcp` is a
+streamable-HTTP MCP server that exposes the project control plane (projects,
+boards, columns, tasks, profiles) to external apps and models. A PAT with
+`api:read`/`api:write` and a project binding is the machine credential; the
+invoking user's project permissions always apply.
+
+The `codx-junior` profile uses the same server through the `codx_api` tool with
+a short-lived delegation bound to the user and project, which is how a UI request
+such as *"create a board with these columns"* runs with the requesting user's
+security.
+
+See [codx-junior as an MCP server](/features/api-mcp-server) for the endpoint,
+tool catalogue, client configuration and security model.

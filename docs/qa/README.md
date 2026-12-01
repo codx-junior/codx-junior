@@ -85,9 +85,9 @@ contract and this runbook cannot drift. Documenting it: card `106eef6b`.
 
 ## Current state — expected green: verified statically, not yet by a run
 
-The suite declares twelve `it()` cases — the four groups below plus the canary assertions that
+The suite declares twenty-three `it()` cases — the groups below plus the canary assertions that
 fail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was
-re-checked against the config and the files it points at, so the expected output is `12 passed`. The last recorded run
+re-checked against the config and the files it points at, so the expected output is `23 passed`. The last recorded run
 (2026-11-19) reported `1 failed | 6 passed`: that was before `features/channel-creator.md` was
 linked and before the canary assertions were added. Until the command prints the current code's
 output, this section states what the tree implies — not what a terminal showed.
@@ -99,24 +99,37 @@ output, this section states what the tree implies — not what a terminal showed
   `/features/*` sidebar entry exist on disk. That includes the two links card `54658755` reported as
   dead — `features/suggested-replies.md` and `features/voice-conversation.md` are in the tree now,
   so the nav no longer points at pages that do not exist.
-- **T4** — 56 route claims across 16 pages, all either declared by a table or waived; the two
-  canaries require more than 30 claims and more than 80 parsed table routes. Verified by hand
-  against the tables (waivers: auth, `/api/settings`, `/api/global`, `/api/profiles`, the four
-  wiki/theme endpoints, `/api/traefik`, `/api/kanban`, `/api/chats/message`, `/api/chats/tasks`,
-  `/api/tasks`, `/api/teams`, `/api/companies`, `/api/external/settings`).
+- **T4** — 56 route claims across 16 pages, all either declared by a table or waived; the three
+  canaries require more than 30 claims across more than 10 pages and more than 80 parsed table
+  routes. A waiver is **exact**: `isWaived()` compares segment for segment, so an entry excuses
+  only the route it names and never the subtree below it (card `d0908965` — matching by prefix let
+  any wrong claim under `/api/tasks/*`, `/api/companies/*` or `/api/chats/*` through). The 22
+  entries are therefore concrete routes, each one a claim a page really makes:
+  `/api/users/login`, `/api/settings`, `/api/profiles/{}/voice`, `/api/profiles/{}/voice/preview`,
+  `/api/health`, `/api/site`, `/api/page`, `/api/assistant`, `/api/kanban/search`,
+  `/api/chats/message`, `/api/chats/tasks`, `/api/external/settings`,
+  `/api/teams/generate/suggest`, `/api/teams/generate/apply`, `/api/companies/{}/actors`,
+  `/api/companies/{}/security`, `/api/companies/{}/security/scan`, `/api/tasks/boards`,
+  `/api/v1/conversations/{}`, `/api/quality/review`, `/api/global/settings`,
+  `/api/traefik/config`. Three cases lock the new semantics: a waiver never covers its subtree
+  (positive + negative control), every waiver must still name a route a page documents (a prose
+  claim or a published table row — a stale entry would silently re-open the hole), and a wrong
+  claim written under a formerly waived prefix now surfaces through `uncovered()`.
 - **T3** — the orphan set is empty. `features/channel-creator.md` was the last unreachable page
   and card `07ba6b72` linked it (`/features/` sidebar, `.vitepress/config.mts:60`; index row,
   `features/index.md:38`). `features/autonomous-agents.md` is reachable from
   `features/index.md:16`. The only unlinked pages left are the two `workspaces-*-review.md`
   reviews, which `srcExclude` keeps out of the build on purpose.
 
-Nothing in this tree can execute the suite yet: `node_modules/` contains no `vitest`, and the
-runtime has no `npm` binary (`npm not found in PATH`, measured 2026-11-23), so `npm install`
-cannot be run here (card `537e8ee7`). The suite command itself is already declared correctly, so
-**no policy or config change is outstanding**: `qa_plan()` reports suite `npm`,
-`command: ["npm", "test", "--silent"]`, `cwd: "."`, `available: false`,
-`reason: "npm not found in PATH"`. Installing npm on the host is the only remaining step. The
-first verbatim output — the value this file must then match line for line — is a host/CI step.
+Nothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately
+wrong `--config docs/vite.config.js` fails with `Could not resolve
+…/docs/docs/docs/vite.config.js`), and the suite command is declared correctly —
+`command: ["npm", "test", "--silent"]`, `cwd: "."`, which is `vitest run` here. What is missing is
+the installed package: `node_modules/` contains no `vitest`, so the run is reported as
+`0 passed / 0 failed / 0 errors` with the finding `[low] tests.no-tests` instead of `23 passed`
+(card `537e8ee7`). Installing the lockfile on the host is the only remaining step; the first
+verbatim output — the value this section must then match line for line — is a host/CI action
+(cards `537e8ee7`, `b776e9a7`). No policy or config change is outstanding.
 
 ## Scope — deliberately not here
 

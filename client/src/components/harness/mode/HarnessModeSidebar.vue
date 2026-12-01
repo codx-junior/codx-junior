@@ -18,7 +18,6 @@
  * the project node, so the tree stays compact until the user asks for it.
  */
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import moment from 'moment'
 import ProjectDetailt from '@/components/ProjectDetailt.vue'
 import { $storex } from '@/store'
@@ -45,13 +44,9 @@ const emit = defineEmits([
   'select-project',
   'toggle-collapse',
   'diagnostics',
-  'settings',
   'refresh',
-  'archive-session',
-  'exit'
+  'archive-session'
 ])
-
-const router = useRouter()
 
 // Search over the chats of the current root. It is hidden behind the search
 // icon of the project node, so the tree stays compact until it is requested.
@@ -76,7 +71,55 @@ const username = computed(() => {
 
 // Tasks keep their CREATION order inside a branch: a running turn updates its
 // row in place (spinner + preview) instead of jumping it to the top.
-const sortedSessions = computed(() => sortSessionsByCreation(props.sessions || []))
+// Only the sessions of the ACTIVE project belong to this root: the ones coming
+// from a working project are rendered under their own project node.
+const sortedSessions = computed(() => {
+  const activeId = String(props.activeProject?.project_id || '')
+  return sortSessionsByCreation((props.sessions || []).filter(
+    session => String(session.project_id || activeId) === activeId
+  ))
+})
+
+// ── Working projects ──────────────────────────────────────────────────────────
+// The composer project selector does not switch the active project any more: it
+// adds a WORKING project, rendered here as another project node with its own
+// chats. Ids come from the harness store, the project objects from the projects
+// store (they carry the project API, which scopes every call).
+const workingProjectIds = computed(() => $storex.harness?.workingProjects || [])
+
+const workingRoots = computed(() => {
+  const byId = $storex.projects?.allProjectsById || {}
+  const activeId = String(rootProject.value?.project_id || '')
+  return workingProjectIds.value
+    .map(id => byId[id])
+    .filter(item => item?.project_id && String(item.project_id) !== activeId)
+    .map(item => {
+      const projectId = String(item.project_id)
+      const sessions = (props.sessions || []).filter(
+        session => String(session.project_id || '') === projectId
+      )
+      return {
+        project: item,
+        projectId,
+        name: item.project_name || projectId,
+        sessions,
+        rows: harnessTreeRows(sortSessionsByCreation(sessions), {
+          search: search.value,
+          collapsed: collapsedBranches.value
+        })
+      }
+    })
+})
+
+/** "+" of a working project node: a new task in THAT project. */
+function newTaskIn(projectId) {
+  emit('new-session', { branch: '', project_id: String(projectId || '') })
+}
+
+/** Drop a working project node from the left bar (the project is untouched). */
+function removeWorkingRoot(projectId) {
+  $storex.harness.removeWorkingProject(String(projectId || ''))
+}
 
 const filteredSessions = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -357,16 +400,6 @@ async function archiveSession(session) {
     notify(apiError(error))
   } finally {
     deletingId.value = ''
-  }
-}
-
-/** Leave harness mode and go back to the workspace. */
-function exitHarness() {
-  emit('exit')
-  try {
-    router.push('/')
-  } catch (error) {
-    window.location.assign('/')
   }
 }
 </script>
@@ -689,7 +722,86 @@ function exitHarness() {
       </template>
     </div>
 
-    <!-- Footer: diagnostics + settings + workspace -->
+    <!-- Working projects: one node per project the composer selector added.
+         The active project is the root above; choosing another one appends it
+         here instead of switching the active workspace. -->
+    <div
+      v-if="!collapsed && workingRoots.length"
+      class="shrink-0 border-t border-base-content/10 px-1.5 pt-1 pb-2 max-h-[45%] overflow-y-auto"
+    >
+      <div class="px-1.5 pb-1 text-[10px] font-bold uppercase tracking-widest text-base-content/30">
+        Working projects
+      </div>
+      <div v-for="root in workingRoots" :key="root.projectId" class="mt-1">
+        <div class="group/project flex items-center gap-1 rounded-md px-2 py-1.5 bg-base-content/5 text-base-content">
+          <img
+            v-if="projectIcon(root.project)"
+            :src="projectIcon(root.project)"
+            alt=""
+            class="w-4 h-4 rounded shrink-0 object-cover"
+          />
+          <i v-else class="fa-solid fa-folder-open text-[11px] shrink-0"></i>
+          <span class="text-xs truncate grow" :title="root.name">{{ root.name }}</span>
+          <span v-if="root.rows.length" class="text-[10px] text-base-content/40 tabular-nums">{{ root.sessions.length }}</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs btn-square opacity-0 group-hover/project:opacity-100 focus:opacity-100"
+            :title="`New task in ${root.name}`"
+            @click.stop="newTaskIn(root.projectId)"
+          >
+            <i class="fa-solid fa-plus text-[10px] text-base-content/40"></i>
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-xs btn-square opacity-0 group-hover/project:opacity-100 focus:opacity-100"
+            :title="`Remove ${root.name} from the working projects`"
+            @click.stop="removeWorkingRoot(root.projectId)"
+          >
+            <i class="fa-solid fa-xmark text-[10px] text-base-content/40"></i>
+          </button>
+        </div>
+        <div class="mt-0.5 flex flex-col">
+          <div
+            v-for="session in root.rows"
+            :key="`${root.projectId}:${session.session_id}`"
+            class="group rounded-md transition-colors"
+            :class="session.__branchHeader
+              ? ''
+              : (session.session_id === activeSessionId ? 'bg-base-content/10' : 'hover:bg-base-content/5')"
+          >
+            <div
+              v-if="session.__branchHeader"
+              class="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-base-content/40"
+              :title="session.__branchLabel"
+            >
+              <i class="fa-solid fa-code-branch text-[9px]"></i>
+              <span class="truncate">{{ session.__branchLabel }}</span>
+            </div>
+            <button
+              v-else
+              type="button"
+              class="w-full flex items-start gap-1.5 rounded-md px-2 py-1 text-left"
+              :title="session.name || session.session_id"
+              @click="emit('select-session', session.session_id)"
+            >
+              <span class="mt-1 w-1.5 h-1.5 rounded-full shrink-0" :class="phaseDotClass(session.phase)"></span>
+              <span class="flex-1 min-w-0">
+                <span
+                  class="block text-[11px] truncate"
+                  :class="session.session_id === activeSessionId ? 'text-base-content' : 'text-base-content/70'"
+                >{{ session.name || 'Untitled task' }}</span>
+                <span v-if="sessionPreview(session)" class="block text-[10px] text-base-content/35 truncate">
+                  {{ sessionPreview(session) }}
+                </span>
+              </span>
+              <span class="text-[9px] text-base-content/30 shrink-0">{{ relativeTime(session.updated_at) }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer: harness diagnostics only (settings and workspace mode live in the apps menu) -->
     <div class="shrink-0 border-t border-base-content/10 px-2 py-2 flex flex-col gap-1">
       <button
         type="button"
@@ -699,24 +811,6 @@ function exitHarness() {
       >
         <i class="fa-solid fa-heart-pulse text-[11px] shrink-0"></i>
         <span v-if="!collapsed" class="text-[11px]">Diagnostics</span>
-      </button>
-      <button
-        type="button"
-        class="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-base-content/50 hover:bg-base-content/5 hover:text-base-content transition-colors"
-        title="Project settings"
-        @click="emit('settings')"
-      >
-        <i class="fa-solid fa-sliders text-[11px] shrink-0"></i>
-        <span v-if="!collapsed" class="text-[11px]">Settings</span>
-      </button>
-      <button
-        type="button"
-        class="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-base-content/50 hover:bg-base-content/5 hover:text-base-content transition-colors"
-        title="Leave harness and return to the workspace"
-        @click="exitHarness"
-      >
-        <i class="fa-solid fa-table-columns text-[11px] shrink-0"></i>
-        <span v-if="!collapsed" class="text-[11px]">Workspace mode</span>
       </button>
     </div>
   </aside>

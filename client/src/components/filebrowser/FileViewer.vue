@@ -7,6 +7,7 @@ import Editor from '../monaco/Editor.vue'
 import CanvaEditor from '../canva/CanvaEditor.vue'
 import Document from '../document/Document.vue'
 import { EXTENSION_LANGUAGE_MAP } from '@/store'
+import { resolvePreviewPath, rewritePreviewReferences } from '@/utils/previewNavigation'
 </script>
 
 <template>
@@ -80,6 +81,14 @@ import { EXTENSION_LANGUAGE_MAP } from '@/store'
         </button>
       </div>
 
+      <button
+        class="btn btn-xs btn-ghost"
+        title="Back to the previous file"
+        @click="previewBack"
+        v-if="previewHistory.length && !editMode && !loading"
+      >
+        <i class="fa-solid fa-arrow-left"></i>
+      </button>
       <button
         class="btn btn-xs btn-ghost"
         title="Open in new tab"
@@ -238,12 +247,16 @@ import { EXTENSION_LANGUAGE_MAP } from '@/store'
       </template>
       <!-- HTML: rendered preview (default) or source -->
       <template v-else-if="isHtml">
+        <!-- The document is same-origin (srcdoc + allow-same-origin): links
+             are handled in this panel instead of navigating the frame to the
+             application URL, see onPreviewFrameClick. -->
         <iframe
           v-if="isHtmlPreviewMode"
-          :srcdoc="fileContent"
+          :srcdoc="previewDoc"
           class="w-full h-full border-0 bg-white"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
           title="HTML preview"
+          @load="onPreviewFrameLoad"
         ></iframe>
         <VueCodeHighlighter
           v-else
@@ -324,6 +337,12 @@ const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'oga', 'flac', 'aac', 'm4a', 'wma
 const MARKDOWN_EXTENSIONS = ['md', 'markdown', 'mermaid']
 const BINARY_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'zip', 'tar', 'gz', 'woff', 'woff2', 'ttf', 'eot', ...AUDIO_EXTENSIONS]
 const HTML_EXTENSIONS = ['html', 'htm']
+// Files rendered by a stream instead of the (text) read endpoint
+const STREAMED_PREVIEW_EXTENSIONS = [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, 'pdf']
+const isStreamedPreview = (path) => {
+  const extension = String(path || '').split('.').pop()?.toLowerCase()
+  return STREAMED_PREVIEW_EXTENSIONS.includes(extension)
+}
 
 const EXTENSION_ICON_MAP = {
   // Code files
@@ -466,7 +485,13 @@ export default {
       // Active view for files with a dedicated editor: 'editor' | 'content'
       // (canva) or 'editor' | 'preview' | 'content' (html, where the default
       // 'editor' value renders the preview).
-      viewMode: 'editor'
+      viewMode: 'editor',
+      // Path rendered by the HTML preview. It starts at `filePath` and moves
+      // when a link of the document is followed (see navigatePreview), so a
+      // static site is browsable inside the panel, without a server of its own.
+      previewPath: null,
+      // Paths visited inside the preview (most recent last), for previewBack
+      previewHistory: []
     }
   },
   computed: {
@@ -474,14 +499,19 @@ export default {
       return this.params?.filePath ||
               this.$app?.params.filePath || ""
     },
+    // The file rendered right now: the one the panel was opened with, or the
+    // last one followed inside the preview.
+    activePath() {
+      return this.previewPath || this.filePath
+    },
     fileName() {
-      return this.filePath.split("/").reverse()[0]
+      return this.activePath.split("/").reverse()[0]
     },
     $api() {
       return this.$project.$api
     },
     displayFilePath() {
-      return this.filePath
+      return this.activePath
     },
     displayFileName() {
       if (this.fileName) return this.fileName
@@ -533,6 +563,23 @@ export default {
     isHtmlPreviewMode() {
       return this.isHtml && this.viewMode !== 'content'
     },
+    // HTML handed to the preview frame. Relative resources (images,
+    // stylesheets, scripts and CSS url()) are rewritten to the files API so
+    // they load from disk; anchors stay untouched for the click handler.
+    previewDoc() {
+      if (!this.isHtmlPreviewMode) return ''
+      return rewritePreviewReferences(
+        this.fileContent,
+        this.activePath,
+        (path) => this.$api.files.getFilePreviewUrl(path),
+        this.previewRoot
+      )
+    },
+    // A reference starting with "/" inside the document resolves against the
+    // project root, like the document root of a static site.
+    previewRoot() {
+      return this.$project?.abs_project_path || ''
+    },
     primaryViewLabel() {
       return this.isHtml ? 'Preview' : 'Editor'
     },
@@ -561,25 +608,25 @@ export default {
     },
     pdfPreviewUrl() {
       if (!this.isPdf) return ''
-      return this.$api.files.getFilePreviewUrl(this.filePath)
+      return this.$api.files.getFilePreviewUrl(this.activePath)
     },
     // Raster/vector images are streamed by the backend instead of being read
     // through the (text oriented) `read` endpoint.
     imagePreviewUrl() {
       if (!this.isImage) return ''
-      return this.$api.files.getFilePreviewUrl(this.filePath)
+      return this.$api.files.getFilePreviewUrl(this.activePath)
     },
     videoPreviewUrl() {
       if (!this.isVideo) return ''
-      return this.$api.files.getFilePreviewUrl(this.filePath)
+      return this.$api.files.getFilePreviewUrl(this.activePath)
     },
     audioPreviewUrl() {
       if (!this.isAudio) return ''
-      return this.$api.files.getFilePreviewUrl(this.filePath)
+      return this.$api.files.getFilePreviewUrl(this.activePath)
     },
     downloadUrl() {
-      if (!this.filePath) return ''
-      return this.$api.files.getFileDownloadUrl(this.filePath)
+      if (!this.activePath) return ''
+      return this.$api.files.getFileDownloadUrl(this.activePath)
     },
     validatedLanguage() {
       const lang = EXTENSION_LANGUAGE_MAP[this.fileExtension] || this.fileExtension
@@ -594,6 +641,16 @@ export default {
       return this.editContent !== this.fileContent
     }
   },
+  watch: {
+    // Another file opened in the same panel: drop the preview navigation state
+    filePath() {
+      this.previewPath = null
+      this.previewHistory = []
+      this.editMode = false
+      this.viewMode = 'editor'
+      this.loadFile()
+    }
+  },
   mounted() {
     this.loadFile()
   },
@@ -605,6 +662,62 @@ export default {
     // Expand / collapse the file header while displayed as a slide
     toggleSlideHeader() {
       this.slideHeaderOpen = !this.slideHeaderOpen
+    },
+    // The preview document is same-origin, so the clicks of the frame can be
+    // intercepted before the browser navigates it.
+    onPreviewFrameLoad(event) {
+      const doc = event?.target?.contentDocument
+      if (!doc) return
+      doc.addEventListener('click', this.onPreviewFrameClick, true)
+    },
+    // A relative link must render in the same frame. Without this interception
+    // it resolved against the application URL, so the preview ended up loading
+    // the whole codx-junior SPA inside the panel (or in a popup tab).
+    onPreviewFrameClick(event) {
+      if (event.defaultPrevented || event.button !== 0) return
+      const anchor = event.target?.closest?.('a')
+      const href = anchor?.getAttribute('href')?.trim()
+      if (!href) return
+      const target = resolvePreviewPath(this.activePath, href, this.previewRoot)
+      if (!target) {
+        // In-page anchors keep the default behaviour; an external link opens in
+        // a real tab instead of replacing the preview with a foreign page.
+        if (/^(https?:|mailto:)/i.test(href)) {
+          event.preventDefault()
+          window.open(href, '_blank', 'noopener')
+        }
+        return
+      }
+      event.preventDefault()
+      this.navigatePreview(target)
+    },
+    // Render another file of the project in the same preview frame.
+    async navigatePreview(targetPath) {
+      if (!targetPath || targetPath === this.activePath) return
+      const previous = this.activePath
+      this.previewHistory = [...this.previewHistory, previous]
+      this.previewPath = targetPath
+      this.editMode = false
+      this.viewMode = 'editor'
+      await this.loadFile()
+      // Streamed files (image, pdf, video, audio) are expected to fail the text
+      // read: only a text file that cannot be read is a broken navigation.
+      if (this.error && !isStreamedPreview(targetPath)) {
+        this.$ui.addNotification({ text: `Cannot open "${targetPath}"`, type: 'warning' })
+        this.previewHistory = this.previewHistory.slice(0, -1)
+        this.previewPath = previous === this.filePath ? null : previous
+        await this.loadFile()
+      }
+    },
+    previewBack() {
+      if (!this.previewHistory.length) return
+      const history = [...this.previewHistory]
+      const previous = history.pop()
+      this.previewPath = previous === this.filePath ? null : previous
+      this.previewHistory = history
+      this.editMode = false
+      this.viewMode = 'editor'
+      this.loadFile()
     },
     // Parse raw editor content into a node array. Supports both a root array
     // and a { nodes: [...] } envelope. Returns null when the JSON is invalid.
@@ -625,7 +738,7 @@ export default {
       this.loading = true
       this.error = null
       try {
-        const { content, last_modification, size } = await this.$api.files.read(this.filePath)
+        const { content, last_modification, size } = await this.$api.files.read(this.activePath)
         this.fileContent = content
         // Rebuild the visual canvas snapshot whenever the file is (re)loaded.
         // The staged JSON is synced too, so change detection starts clean.
@@ -651,7 +764,7 @@ export default {
     // "an app with this key is already open" de-duplication (same mechanism
     // the workspace 'Duplicate' action uses).
     openInNewTab() {
-      if (!this.filePath) return
+      if (!this.activePath) return
       const projectId = this.$project?.project_id
       this.$storex.ui.showApp({
         key: 'file-viewer',
@@ -659,7 +772,7 @@ export default {
         component: 'file-viewer',
         newInstance: true,
         params: {
-          filePath: this.filePath,
+          filePath: this.activePath,
           fileName: this.displayFileName,
           ...(projectId ? { project_id: projectId } : {})
         }

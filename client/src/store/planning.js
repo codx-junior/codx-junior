@@ -480,15 +480,11 @@ export const actions = actionTree(
       mutations.setLoadingMore(state, !isFirst)
 
       const { from_date, to_date } = dateRangeForFilter(state)
-      // Follow-up is a company view: every project the company defines is in
-      // scope (direct links, or the whole catalogue in `*` mode). Unrelated
-      // projects of another company are never included.
-      const companyLoaded = Boolean($storex.company?.loaded)
-      const companyProjects = ($storex.company?.linkedProjectIds || []).filter(Boolean)
+      // Scoped to the CURRENT project. A company-wide default turned this single
+      // request into a scan of every project of the installation, which is what
+      // made the planning / follow-up screen fail once there were many tasks.
       const activeProjectId = $storex.projects.activeProject?.project_id
-      const projectIds = companyLoaded
-        ? companyProjects
-        : (activeProjectId ? [activeProjectId] : null)
+      const projectIds = activeProjectId ? [activeProjectId] : null
       const searchRequest = new ChatSearchRequest({
         query: '',
         from_date,

@@ -21,7 +21,16 @@ export default {
   props: {
     // Present when the panel is rendered inside a meeting call. It enables
     // collaborative annotations and the "share with call" action.
-    meetId: { type: String, default: null }
+    meetId: { type: String, default: null },
+    // Standalone "view" mode (components/browsers/CoworkingSessionView.vue):
+    // the panel renders ONE session by id, outside the coworking manager. With
+    // an explicit id the panel resolves that session from the store instead of
+    // the manager's global selection, so a view tab never steals the selection
+    // of the manager panel (or of another view tab).
+    sessionId: { type: String, default: null },
+    // No chat pane at all: the view tab shows the internal session view only —
+    // no chat selector, no chat header, no splitter handle.
+    standalone: { type: Boolean, default: false }
   },
   data() {
     return {
@@ -65,6 +74,13 @@ export default {
       return label('deleteConfirm', { name: this.selectedSession?.name || SESSION_LABELS.untitled })
     },
     selectedSession() {
+      // A view tab owns its session: resolve the id it was opened with first,
+      // then fall back to the manager's selection.
+      if (this.sessionId) {
+        const sessions = this.$storex.browsers.allSessions || []
+        const found = sessions.find(session => session.id === this.sessionId)
+        if (found) return found
+      }
       return this.$storex.browsers.selectedSession
     },
     selectedSessionId() {
@@ -1422,11 +1438,11 @@ export default {
     <template v-else>
       <VerticalSplitter
         class="flex-1 min-h-0"
-        :split="!isMobile"
-        show-handle
+        :split="!isMobile && !standalone"
+        :show-handle="!standalone"
         persist-key="browsers.session.chat"
         :show-left="!isMobile || !showChat"
-        :show-right="showChat"
+        :show-right="showChat && !standalone"
         :panels="{
           left: { minSize: 35, defaultSize: 68, class: 'h-full' },
           right: { minSize: 25, defaultSize: 32, class: 'h-full' }

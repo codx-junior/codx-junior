@@ -39,7 +39,7 @@ import moment from 'moment'
         <div 
           v-for="(notification, idx) in filteredNotifications" 
           :key="idx"
-          @click="removeNotification(notification)"
+          @click="openNotification(notification)"
           class="p-3 hover:bg-base-200 cursor-pointer transition-colors group"
         >
           <div class="flex justify-between items-start gap-2">
@@ -47,7 +47,14 @@ import moment from 'moment'
               <div class="text-xs text-base-content/60 mb-1">
                 {{ moment(notification.ts).format('HH:mm:ss') }}
               </div>
-              <div class="text-sm break-words">{{ notification.text }}</div>
+              <div class="text-sm break-words">
+                {{ notification.text }}
+                <i
+                  v-if="notification.chat_id"
+                  class="fa-solid fa-arrow-up-right-from-square ml-1 text-[10px] text-primary"
+                  title="Open the chat"
+                ></i>
+              </div>
             </div>
             <span class="text-sm text-base-content-ERROR-40 group-hover:text-error whitespace-nowrap">
               (×)
@@ -136,6 +143,21 @@ export default {
     },
     closePanel() {
       this.showPanel = false
+    },
+    /**
+     * A notification carrying a `chat_id` is a deep link: clicking it opens that
+     * chat/task (e.g. the task an image build was delegated to) and closes the
+     * panel instead of only dismissing the entry.
+     */
+    openNotification(notification) {
+      const chatId = notification?.chat_id
+      if (chatId) {
+        this.$storex.ui.openChat({ id: chatId, name: notification.task_name })
+        this.removeNotification(notification)
+        this.closePanel()
+        return
+      }
+      this.removeNotification(notification)
     },
     removeNotification(notification) {
       this.$storex.ui.clearNotifications([notification])

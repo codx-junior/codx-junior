@@ -16,6 +16,7 @@ import ChatIcon from '../chat/ChatIcon.vue'
     <template #item="{ element: column }">
       <div
         class="bg-info/20 rounded-lg px-3 py-3 w-80 rounded overflow-hidden h-full flex flex-col min-h-0"
+        data-ui="board-column"
         :class="column.color && 'border-t-4'"
         :style="{ borderColor: column.color }"
       >

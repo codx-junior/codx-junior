@@ -64,7 +64,7 @@ MEDIA_FOLDER = "media"
 #: ``user`` < ``project`` < ``custom`` < ``global`` in reach.
 VISIBILITIES = ("user", "project", "custom", "global")
 #: Where the definition of the image comes from.
-SOURCES = ("dockerfile", "dockerhub", "git")
+SOURCES = ("dockerfile", "dockerhub", "git", "folder")
 #: Profile that writes the real recipe; the UI hands the folder over to it.
 ASSISTANT_PROFILE = "codx-junior-max"
 #: Desktop the scaffold starts from, and the user that owns it.
@@ -149,6 +149,25 @@ class CoworkingImage(BaseModel):
     live_port: Optional[int] = Field(default=DEFAULT_LIVE_PORT, description="Live-view port of the image")
     desktop_user: str = Field(default=DEFAULT_DESKTOP_USER, description="User that runs the desktop")
     folder: Optional[str] = Field(default=None, description="Folder name inside the gallery")
+    context_folder: Optional[str] = Field(
+        default=None,
+        description="Project folder used as build context and live mount (source=folder)",
+    )
+    live_mount: bool = Field(
+        default=False,
+        description="Mount the project folder in every session so changes need no rebuild",
+    )
+    live_mount_path: Optional[str] = Field(
+        default=None,
+        description="Container path the project folder is mounted at (live changes)",
+    )
+    web_app: bool = Field(
+        default=False,
+        description=(
+            "The image serves an HTTP app: its port is routed through Traefik "
+            "(source=folder recipes) instead of the screenshot stream"
+        ),
+    )
     assistant_profile: str = Field(default=ASSISTANT_PROFILE, description="Profile that writes the recipe")
     assistant_prompt: str = Field(default="", description="Instruction to hand the folder to the assistant")
 
@@ -181,6 +200,10 @@ class CreateCoworkingImageRequest(BaseModel):
     visibility: str = Field(default="project", description="user, project, custom or global")
     projects: List[str] = Field(default_factory=list, description="Projects allowed to see it (visibility=custom)")
     live_port: Optional[int] = Field(default=None, description="Live-view port")
+    context_folder: Optional[str] = Field(default=None, description="Project build context (source=folder)")
+    live_mount: bool = Field(default=False, description="Mount the project folder in every session")
+    live_mount_path: Optional[str] = Field(default=None, description="Container path of the live mount")
+    web_app: bool = Field(default=False, description="The image serves an HTTP app (Traefik routes its port)")
     scaffold: bool = Field(default=True, description="Write the Dockerfile/README scaffold")
 
 
@@ -203,6 +226,10 @@ class UpdateCoworkingImageRequest(BaseModel):
     error: Optional[str] = None
     live_port: Optional[int] = None
     desktop_user: Optional[str] = None
+    context_folder: Optional[str] = None
+    live_mount: Optional[bool] = None
+    live_mount_path: Optional[str] = None
+    web_app: Optional[bool] = None
 
 
 class ImageFileInfo(BaseModel):
@@ -582,6 +609,9 @@ class CoworkingImageLibrary:
             created_by=created_by,
             project_id=self.project_id,
             project_name=self.project_name,
+            context_folder=(req.context_folder or "").strip() or None,
+            live_mount=bool(req.live_mount),
+            live_mount_path=(req.live_mount_path or "").strip() or None,
             created_at=_now(),
             updated_at=_now(),
             status="draft",

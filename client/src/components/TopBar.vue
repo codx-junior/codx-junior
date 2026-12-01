@@ -24,6 +24,25 @@ import TopBarSearch from './TopBarSearch.vue'
 
     <!-- Right: Expand TeamBar Button + User Info -->
     <div class="flex items-center gap-2 border-l border-base-content/10 pl-3 shrink-0">
+      <!-- Voice assistant: the global entry point ("Alexa for the workspace").
+           It opens the same call overlay from any screen; the call is attached
+           to the active chat/project, exactly like the chat-header phone. -->
+      <button
+        class="btn btn-sm btn-circle btn-ghost"
+        :class="$voice.session?.status === 'active' ? 'text-success' : 'text-base-content/60'"
+        :title="$voice.session?.status === 'active' ? 'Open codx-junior assistant' : 'Ask codx-junior'"
+        aria-label="Ask codx-junior by voice"
+        @click="$voice.session?.status === 'active' ? $voice.restore() : $voice.openAssistant()"
+      >
+        <img
+          v-if="$voice.session?.status !== 'active'"
+          src="/assistant-icon.png"
+          alt=""
+          class="h-6 w-6 rounded-md"
+          draggable="false"
+        />
+        <i v-else class="fa-solid fa-phone"></i>
+      </button>
       <!-- User Info with dropdown -->
       <UserInfo>
         <template #trigger="{ togglePanel, dailyLimitStatus }">

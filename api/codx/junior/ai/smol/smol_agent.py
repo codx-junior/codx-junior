@@ -1618,7 +1618,10 @@ class SmolAgent:
         except Exception:  # pragma: no cover - defensive
             pass
 
-        send_callback = self._make_callback_sender(config.get("callbacks"))
+        send_callback = self._make_callback_sender(
+            config.get("callbacks"),
+            config.get("callback_flush_seconds"),
+        )
         # ── Effort policy: the ONLY source of the turn budget ────────────────
         # The tier comes from the profile names (codx.junior.ai.smol.effort):
         # ``codx-junior`` is agile (ADVISORY clock) and ``codx-junior-max`` has
@@ -1661,6 +1664,18 @@ class SmolAgent:
             orchestration_info=orchestration_info,
             effort_policy=effort_policy,
         )
+        # Optional completion budget supplied by the caller (for example the
+        # fluent voice conversation, which must never answer with a monologue).
+        # Only forwarded when the caller asks for it, so task turns are
+        # unaffected.
+        max_tokens = config.get("max_tokens")
+        if max_tokens:
+            try:
+                kwargs["max_tokens"] = max(1, int(max_tokens))
+            except (TypeError, ValueError):
+                logger.warning(
+                    "SmolAgent: ignoring invalid max_tokens=%r", max_tokens
+                )
         if cancellation_token is not None:
             # Bridge the API/UI token onto the loop token for the WHOLE turn,
             # not only while a stream is being read: a stop that arrives during
@@ -1700,7 +1715,14 @@ class SmolAgent:
         # instructions). An agile turn is TOLD it is on the clock: the tier is a
         # runtime policy, but a model that does not know it is being timed does
         # not hurry up.
-        system_message = self._build_system_message()
+        # A voice/assistant turn wants tools without the full agent workflow
+        # prompt. ``minimal_system`` keeps the caller's system prompt only; the
+        # tool schemas and the tool loop are still exactly the same.
+        system_message = (
+            self.extra_system
+            if config.get("minimal_system")
+            else self._build_system_message()
+        )
         # Only the agile tier gets the AGILE MODE prompt section: the max tier
         # has its own profile instructions and a much longer target.
         if agile_clock is not None and effort_policy.name == "agile":
@@ -5090,6 +5112,7 @@ class SmolAgent:
     @staticmethod
     def _make_callback_sender(
         callbacks: Optional[List[Callable[[str], None]]],
+        flush_seconds: Optional[float] = None,
     ) -> Callable[[str, bool], None]:
         """
         Return a closure that batches streamed chunks and flushes the FULL
@@ -5115,6 +5138,20 @@ class SmolAgent:
         Returns:
             A ``send_callback(chunk, flush)`` function.
         """
+        # The default keeps the normal chat persistence cadence (once per
+        # second). A voice turn needs the stream immediately to speak the first
+        # sentence while the model is still generating, so it asks for a much
+        # shorter interval; the value is clamped to avoid a callback storm.
+        try:
+            interval = (
+                float(flush_seconds)
+                if flush_seconds is not None
+                else CALLBACK_FLUSH_SECONDS
+            )
+        except (TypeError, ValueError):
+            interval = CALLBACK_FLUSH_SECONDS
+        interval = max(0.02, min(interval, CALLBACK_FLUSH_SECONDS))
+
         state: Dict[str, Any] = {
             "buffer": [],        # chunks pending since the last flush
             "accumulated": [],   # ALL chunks flushed so far (full response)
@@ -5127,7 +5164,7 @@ class SmolAgent:
                 return
             state["buffer"].append(chunk_content or "")
             elapsed = (datetime.now() - state["ts"]).total_seconds()
-            if flush or elapsed > CALLBACK_FLUSH_SECONDS:
+            if flush or elapsed > interval:
                 state["ts"] = datetime.now()
                 # Move the pending delta into the accumulated response and
                 # send the COMPLETE content so far: never just the delta.

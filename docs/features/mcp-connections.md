@@ -4,6 +4,12 @@ A **connection** gives a project's profiles access to a business system through
 the Model Context Protocol: a CRM, a helpdesk, a billing system, an internal
 admin API or a tool you build yourself.
 
+::: tip Two directions
+This page is about codx-junior as an MCP **client** (it consumes an external
+bridge). To expose codx-junior to other apps and models, see
+[codx-junior as an MCP server](/features/api-mcp-server).
+:::
+
 codx-junior does not need a new code path for every SaaS product. You install the
 tool where it belongs (for example a coworking-space container), expose it as a
 streamable HTTP MCP endpoint, register the endpoint in the project and grant its

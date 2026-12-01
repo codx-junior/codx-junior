@@ -7,7 +7,14 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 from codx.junior.sio.session_channel import SessionChannel
+from codx.junior.sio.git_operations import (
+    GIT_OPERATION_REQUEST_EVENT,
+    GIT_OPERATION_RESPONSE_EVENT,
+    build_response as build_git_operation_response,
+    run_git_operation,
+)
 from codx.junior.engine import CODXJuniorSession
+from codx.junior.engine.git_conflicts import GitConflictEngine
 
 from codx.junior.context import (
     AICodeGenerator
@@ -205,6 +212,30 @@ def send_online_users(sid=None, force=False):
 @sio.on("codx-junior-ping")
 async def io_ping(sid, data: dict = None):
     return True
+
+
+@sio.on("codx-junior-ui-action-result")
+def io_ui_action_result(sid, data: dict = None):
+    """Frontend automation feedback: what the browser did with a ``ui_action``.
+
+    The ``ui_action`` tool only publishes an intent (``codx-junior-ui-action``);
+    the client that shows the conversation applies it and answers here with the
+    outcome and the ``data-ui`` anchors of the screen the action landed on.
+    ``tools/ui_feedback.py`` keeps the report in memory (bounded, never on disk)
+    and the ``ui_state`` tool reads it back, so the assistant can verify or
+    retry an action instead of guessing.
+
+    Imported lazily: ``codx.junior.tools`` pulls the engine in and this module is
+    imported by it.
+    """
+    from codx.junior.tools.ui_feedback import record_ui_action_result
+
+    try:
+        report = record_ui_action_result(data or {})
+    except Exception as ex:  # noqa: BLE001 - feedback must never break the socket
+        logger.warning("ui-action-result: could not record the report: %s", ex)
+        return {"ok": False, "error": str(ex)}
+    return {"ok": True, "action": report.get("action"), "target": report.get("target")}
 
 
 @sio.on("background-event")
@@ -466,3 +497,59 @@ async def sio_file_diff(sid: str, data: dict, codxjunior_session: CODXJuniorSess
 
     channel.send_event(SIO_FILE_DIFF_RESPONSE_EVENT, response)
     return response
+
+
+@sio.on(GIT_OPERATION_REQUEST_EVENT)
+@sio_api_endpoint
+async def sio_git_operation(sid: str, data: dict, codxjunior_session: CODXJuniorSession):
+    """
+    Run a long git operation over Socket.IO instead of its REST endpoint.
+
+    A remote sync (fetch / pull / push), a commit, a merge, a rebase, a branch
+    change or the AI commit-message generation easily outlives the HTTP hops in
+    front of the API (browser, Traefik, the polling transport). Answering the
+    REST call only after the work was done made the Git view report a timeout
+    for operations that had actually succeeded.
+
+    The handler runs the operation in ``SIO_POOL`` (off the ASGI event loop) and
+    reports the result as an **event**, so nothing waits on an HTTP connection.
+    The REST endpoints stay untouched and are still the fallback.
+
+    Request payload (``data``):
+        - codx_path (str): Project path used to build the session (required).
+        - request_id (str): Optional id echoed back to correlate the response.
+        - operation (str): One of ``git_operations.supported_operations()``.
+        - params (dict): Operation parameters, same names as the REST payload.
+
+    Response (emitted on ``codx-junior-git-operation-response``):
+        - Success: ``{ request_id, operation, ok: true, result: {...} }``
+        - Failure: ``{ request_id, operation, ok: false, error: "...",
+          detail: "..." }``; a remote operation rejected for its credentials
+          carries the machine readable ``requires_credentials`` detail, so the
+          client opens the credential dialog exactly as with the REST 400.
+
+        A response is **always** emitted: the client waits for the event, so a
+        payload that cannot be processed answers with ``ok=false`` instead of
+        staying silent.
+    """
+    data = data if isinstance(data, dict) else {}
+    channel = SessionChannel(sio=sio, sid=sid)
+    request_id = data.get("request_id")
+    operation = data.get("operation")
+    params = data.get("params") if isinstance(data.get("params"), dict) else {}
+
+    try:
+        engine = (
+            GitConflictEngine(session=codxjunior_session)
+            if codxjunior_session
+            else None
+        )
+        response = await run_git_operation(
+            engine, operation, request_id=request_id, params=params
+        )
+    except Exception as ex:
+        logger.exception("Error running git operation over SIO: %s", operation)
+        response = build_git_operation_response(request_id, operation, error=str(ex))
+
+    channel.send_event(GIT_OPERATION_RESPONSE_EVENT, response)
+    return {"accepted": True, "request_id": request_id, "ok": response.get("ok")}

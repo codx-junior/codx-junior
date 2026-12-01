@@ -650,6 +650,22 @@ class FileEngine:
         logger.debug("Invalidating search cache for %s", root_path)
         _invalidate_search_cache_root(root_path)
 
+    def _request_project_check(self, project) -> None:
+        """Wake the background indexer for a project whose tree changed.
+
+        The background scheduler backs idle projects off (up to 30 minutes).
+        A file written through codx-junior is an activity signal, so the index
+        is refreshed promptly instead of waiting for the next sweep. The call is
+        coalesced by the scheduler and is a no-op outside the background
+        process.
+        """
+        try:
+            from codx.junior.background import request_project_check
+
+            request_project_check(project or self.settings)
+        except Exception as ex:  # pragma: no cover - a write must never fail here
+            logger.debug("Cannot request a project check: %s", ex)
+
     # ------------------------------------------------------------------
     # Project scopes (current project + child projects)
     # ------------------------------------------------------------------
@@ -1463,6 +1479,7 @@ class FileEngine:
             write_file(file_path=abs_file_path, content=content)
             # The tree changed: cached searches must see the new content
             self._invalidate_search_cache(abs_file_path)
+            self._request_project_check(file_project)
             info = self.get_file_info(abs_file_path)
             return {
                 "file_project": file_project.project_name,
@@ -1495,7 +1512,7 @@ class FileEngine:
             OSError: If creation fails.
         """
         try:
-            abs_path, _ = self.get_valid_project_file_path(file_path)
+            abs_path, file_project = self.get_valid_project_file_path(file_path)
         except ValueError as ex:
             logger.error("Invalid file path: %s", ex)
             raise
@@ -1525,6 +1542,7 @@ class FileEngine:
                 with open(abs_path, "w", encoding="utf-8") as f:
                     pass
                 logger.info("Created file: %s", file_path)
+                self._request_project_check(file_project)
                 info = self.get_file_info(abs_path)
                 return {
                     "file_path": file_path,
@@ -1556,7 +1574,7 @@ class FileEngine:
             OSError: If deletion fails.
         """
         try:
-            abs_path, _ = self.get_valid_project_file_path(file_path)
+            abs_path, file_project = self.get_valid_project_file_path(file_path)
         except ValueError as ex:
             logger.error("Invalid file path: %s", ex)
             raise
@@ -1575,6 +1593,7 @@ class FileEngine:
             else:
                 os.remove(abs_path)
                 logger.info("Deleted file: %s", file_path)
+            self._request_project_check(file_project)
 
             return {
                 "path": file_path,
@@ -1609,7 +1628,7 @@ class FileEngine:
             OSError: If rename fails.
         """
         try:
-            old_abs_path, _old_project, _old_rel_path = self.resolve_file_target(old_path)
+            old_abs_path, old_project, _old_rel_path = self.resolve_file_target(old_path)
             new_abs_path, new_project, _new_rel_path = self.resolve_file_target(new_path)
         except ValueError as ex:
             logger.error("Invalid file path: %s", ex)
@@ -1633,6 +1652,8 @@ class FileEngine:
             # The tree changed: cached searches must follow the move
             self._invalidate_search_cache(old_abs_path)
             self._invalidate_search_cache(new_abs_path)
+            self._request_project_check(old_project)
+            self._request_project_check(new_project)
             logger.info(
                 "Renamed %s to %s (project %s)",
                 old_path,

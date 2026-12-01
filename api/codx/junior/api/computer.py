@@ -134,6 +134,11 @@ from codx.junior.computer.custom_images import (
     visible_to,
 )
 from codx.junior.computer.backend import DesktopControlError, UnsupportedComputerActionError
+from codx.junior.computer.folder_images import (
+    CreateFolderImageRequest,
+    FolderImageBuildResponse,
+    FolderImageBuilder,
+)
 from codx.junior.computer.resize import desktop_size_options
 from codx.junior.computer.runtime import ComputerControlError
 from codx.junior.computer.vnc_proxy import bridge_vnc, vnc_tickets
@@ -474,6 +479,428 @@ async def import_coworking_image(request: Request, req: CreateCoworkingImageRequ
     except ValueError as ex:
         raise HTTPException(status_code=400, detail=str(ex))
     raise HTTPException(status_code=400, detail="Import source must be 'dockerhub' or 'git'")
+
+
+def _folder_response(result) -> FolderImageBuildResponse:
+    """Map a :class:`FolderBuildResult` into the API model."""
+    image = result.image
+    as_dict = image.model_dump() if hasattr(image, "model_dump") else image
+    return FolderImageBuildResponse(
+        image=as_dict,
+        scan=result.scan,
+        image_ref=result.image_ref,
+        built=result.built,
+        ok=result.ok,
+        log=result.tail() if result.log else "",
+        duration=result.duration,
+        session_id=getattr(result.session, "id", None),
+        live_url=result.live_url,
+        live_changes=bool(getattr(image, "live_mount", False)),
+        prompt=result.prompt,
+        notes=result.notes,
+    )
+
+
+#: Profile that owns a delegated image build. It is a built-in profile with a
+#: NARROW toolset — ``get_coworking_image`` (resolve the gallery definition) and
+#: ``create_coworking_image`` (build it) — so the task never has to search the
+#: project source by the image name.
+IMAGE_BUILD_TASK_PROFILE = "coworking_image_builder"
+#: Tags of the created task, so the build cards are easy to filter.
+IMAGE_BUILD_TASK_TAGS = ["coworking", "image", "build"]
+
+
+def image_build_task_text(req: CreateFolderImageRequest) -> tuple:
+    """
+    Name, description and first message of the task that builds a folder image.
+
+    The description is self-contained on purpose: the task is worked by another
+    chat (or by an autonomous worker) that never sees this request, so it names
+    the tool and every argument the build needs.
+
+    Args:
+        req: The folder → image request the user submitted.
+
+    Returns:
+        ``(name, description, content)`` of the task.
+    """
+    folder = (req.folder or "").strip()
+    label = folder.rstrip("/") or (req.name or "folder")
+    name = f"Build coworking image from {label}"
+    prompt = (req.prompt or "").strip() or f"Create an image from the {label} folder"
+    live = "on" if req.live else "off"
+    run = "yes" if req.run else "no"
+    web = "auto" if req.web is None else ("yes" if req.web else "no")
+    visibility = req.visibility or "project"
+    description = "\n".join(
+        [
+            "## Context",
+            f"The user pressed **Build image** on the coworking gallery entry "
+            f"*From folder* for the project folder `{folder}`.",
+            "",
+            "## Do this",
+            "1. Call the `create_coworking_image` tool with:",
+            f"   - `folder`: `{folder}`",
+            f"   - `prompt`: `{prompt}`",
+            f"   - `live`: {live}",
+            f"   - `run`: {run}",
+            f"   - `web`: {web}",
+            f"   - `visibility`: `{visibility}`",
+            "2. Report the docker reference, the build result and the live view "
+            "URL (or the last line of the build log when it failed).",
+            "",
+            "## Notes",
+            "The build runs `docker build` on the folder recipe and takes "
+            "minutes: do not start it twice, and never rebuild when the tool "
+            "already reported a built image.",
+        ]
+    )
+    content = "\n".join(
+        [
+            f"Build the coworking image from the project folder `{folder}` "
+            "and tell me when it is ready.",
+            "",
+            "Everything the build needs is already here: do not search the project.",
+            f"- folder: `{folder}`",
+            f"- prompt: `{prompt}`",
+            f"- live: {live}",
+            f"- run: {run}",
+            f"- web: {web}",
+            f"- visibility: `{visibility}`",
+            "",
+            "Call `create_coworking_image` with those arguments.",
+        ]
+    )
+    return name, description, content
+
+
+def image_rebuild_task_text(item) -> tuple:
+    """
+    Name, description and first message of the task that rebuilds an image.
+
+    The card *Build* button rebuilds an existing definition, so the task must
+    not re-inspect the folder (that would overwrite the recipe the definition
+    ships): it names the definition by id and lets the tool rebuild it with its
+    own ``Dockerfile``.
+
+    Args:
+        item: The coworking image definition to rebuild.
+
+    Returns:
+        ``(name, description, content)`` of the task.
+    """
+    image_id = getattr(item, "id", "") or ""
+    label = getattr(item, "name", None) or image_id or "image"
+    folder = getattr(item, "context_folder", None) or ""
+    name = f"Rebuild coworking image {label}"
+    description = "\n".join(
+        [
+            "## Context",
+            f"The user pressed **Build** on the coworking gallery entry *{label}* "
+            f"(`{image_id}`) to rebuild its Docker image.",
+            "",
+            "## Do this",
+            "1. Call the `create_coworking_image` tool with:",
+            f"   - `image_id`: `{image_id}`",
+            f"   - `folder`: `{folder}`",
+            "2. Report the docker reference and the build result (or the last "
+            "line of the build log when it failed).",
+            "",
+            "## Notes",
+            "With `image_id` the tool rebuilds the existing definition with its own "
+            "`Dockerfile`: it does not re-inspect the folder and never overwrites "
+            "the recipe. The build takes minutes: do not start it twice.",
+            f"The definition is the gallery manifest of `{image_id}`, not project "
+            "source: `get_coworking_image` resolves it, never a project search.",
+        ]
+    )
+    docker = ""
+    docker_image = getattr(item, "docker_image", None)
+    if callable(docker_image):
+        try:
+            docker = docker_image()
+        except Exception:  # pragma: no cover - defensive
+            docker = ""
+    recipe = getattr(item, "dockerfile", None) or "Dockerfile"
+    gallery_folder = getattr(item, "folder", None) or ""
+    content = "\n".join(
+        [
+            f"Rebuild the coworking image '{label}' and tell me when it is ready.",
+            "",
+            "The definition is already resolved: do not search the project.",
+            f"- image_id: `{image_id}`",
+            *([f"- docker: `{docker}`"] if docker else []),
+            *([f"- folder: `{folder}`"] if folder else []),
+            *([f"- gallery folder: `{gallery_folder}`"] if gallery_folder else []),
+            f"- recipe: `{recipe}`",
+            "",
+            f"Call `create_coworking_image` with `image_id`: `{image_id}`.",
+        ]
+    )
+    return name, description, content
+
+
+def create_build_task(
+    session,
+    name: str,
+    description: str,
+    content: str,
+    username: Optional[str] = None,
+    reason: str = "Image build",
+) -> dict:
+    """
+    Create (but do not run) a task that builds a coworking image.
+
+    Shared by the *From folder* build and the rebuild of an existing definition:
+    both card the same instructions into a task worked by
+    :data:`IMAGE_BUILD_TASK_PROFILE`, the built-in profile that owns only the
+    gallery tools (``get_coworking_image`` + ``create_coworking_image``), so the
+    task resolves the definition instead of searching the project.
+
+    Args:
+        session: The active ``CODXJuniorSession`` (owns the TaskManager).
+        name: Task name.
+        description: Self-contained description (tool and every argument).
+        content: First user message of the task.
+        username: Author of the task.
+        reason: Prefix of the log line.
+
+    Returns:
+        ``{"task_id", "task_name", "task_board", "task_column"}`` of the task.
+    """
+    task = session.get_task_manager().create_task(
+        name=name,
+        description=description,
+        content=content,
+        profiles=[IMAGE_BUILD_TASK_PROFILE],
+        tags=list(IMAGE_BUILD_TASK_TAGS),
+        status="todo",
+        priority="medium",
+        user=username,
+    )
+    logger.info("%s delegated to task '%s'", reason, getattr(task, "id", None))
+    return {
+        "task_id": getattr(task, "id", None),
+        "task_name": getattr(task, "name", name),
+        "task_board": getattr(task, "board", None),
+        "task_column": getattr(task, "column", None),
+    }
+
+
+def create_image_build_task(
+    session,
+    req: CreateFolderImageRequest,
+    username: Optional[str] = None,
+) -> dict:
+    """
+    Create (but do not run) the codx-junior task that builds the folder image.
+
+    Args:
+        session: The active ``CODXJuniorSession`` (owns the TaskManager).
+        req: The folder → image request the user submitted.
+        username: Author of the task.
+
+    Returns:
+        ``{"task_id", "task_name", "task_board", "task_column"}`` of the task.
+    """
+    name, description, content = image_build_task_text(req)
+    return create_build_task(
+        session,
+        name,
+        description,
+        content,
+        username,
+        reason=f"Image build from folder '{(req.folder or '').strip()}'",
+    )
+
+
+def _start_task_turn(session, chat_id: Optional[str]) -> bool:
+    """Run the turn of the created task behind the response; never blocks."""
+    if not chat_id:
+        return False
+    turn = getattr(session, "chat_with_project", None)
+    if not callable(turn):
+        return False
+
+    async def _run() -> None:
+        try:
+            await turn(chat_id=chat_id)
+        except Exception as ex:  # pragma: no cover - defensive
+            logger.exception("Image build task '%s' failed: %s", chat_id, ex)
+
+    try:
+        asyncio.create_task(_run())
+        return True
+    except RuntimeError:  # pragma: no cover - no running loop
+        logger.warning(
+            "Image build task '%s' was created but its turn was not started", chat_id
+        )
+        return False
+
+
+async def _delegate_image_build(
+    session_ctx,
+    req: CreateFolderImageRequest,
+    username: Optional[str] = None,
+) -> FolderImageBuildResponse:
+    """
+    Hand the build to a codx-junior task and answer immediately.
+
+    ``docker build`` of a folder image takes minutes, which is far too long for
+    an HTTP request: the task card carries the complete instructions, its turn
+    is started behind the response and the gallery gets ``queued=true`` with the
+    task so it can tell the user a new task was created.
+    """
+    try:
+        created = await asyncio.to_thread(
+            create_image_build_task, session_ctx, req, username
+        )
+    except Exception as ex:
+        logger.exception("Could not create the coworking image build task: %s", ex)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not create the task that builds the image: {ex}",
+        )
+    started = _start_task_turn(session_ctx, created.get("task_id"))
+    folder = (req.folder or "").strip()
+    name = created.get("task_name") or f"Build coworking image from {folder}"
+    return FolderImageBuildResponse(
+        queued=True,
+        task_id=created.get("task_id"),
+        task_name=name,
+        task_board=created.get("task_board"),
+        task_column=created.get("task_column"),
+        task_started=started,
+        live_changes=bool(req.live),
+        prompt=req.prompt or "",
+        image_ref="",
+        notes=[f"A codx-junior task builds the image from '{folder}'"],
+        message=(
+            f"A new task '{name}' was created to build the image from "
+            f"'{folder}'. The build runs there, so you can keep working."
+        ),
+    )
+
+
+async def _delegate_image_rebuild(
+    session_ctx,
+    item,
+    username: Optional[str] = None,
+) -> FolderImageBuildResponse:
+    """
+    Hand the rebuild of an existing definition to a task and answer at once.
+
+    The card *Build* button rebuilds a definition, which is the same minutes long
+    ``docker build``: the task carries the image id, its turn is started behind
+    the response and the gallery gets ``queued=true`` with the created task.
+
+    Args:
+        session_ctx: The active ``CODXJuniorSession``.
+        item: The definition to rebuild.
+        username: Author of the task.
+
+    Returns:
+        The queued answer naming the created task.
+    """
+    name, description, content = image_rebuild_task_text(item)
+    try:
+        created = await asyncio.to_thread(
+            create_build_task, session_ctx, name, description, content, username
+        )
+    except Exception as ex:
+        logger.exception("Could not create the coworking image rebuild task: %s", ex)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not create the task that rebuilds the image: {ex}",
+        )
+    started = _start_task_turn(session_ctx, created.get("task_id"))
+    label = getattr(item, "name", None) or getattr(item, "id", "")
+    task_name = created.get("task_name") or name
+    return FolderImageBuildResponse(
+        queued=True,
+        task_id=created.get("task_id"),
+        task_name=task_name,
+        task_board=created.get("task_board"),
+        task_column=created.get("task_column"),
+        task_started=started,
+        live_changes=bool(getattr(item, "live_mount", False)),
+        image_ref="",
+        notes=[f"A codx-junior task rebuilds '{label}'"],
+        message=(
+            f"A new task '{task_name}' was created to rebuild '{label}'. The build "
+            "runs there, so you can keep working."
+        ),
+    )
+
+
+@router.post(
+    "/library/custom/from-folder",
+    response_model=FolderImageBuildResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Build a coworking image from a project folder",
+)
+async def create_coworking_image_from_folder(request: Request, req: CreateFolderImageRequest):
+    """
+    Inspect a project folder, write the docker recipe, build the image and
+    (optionally) run it.
+
+    The folder is the build context: a folder that already ships a
+    ``Dockerfile`` keeps it, any other folder gets a recipe generated from what
+    the inspection found (static site, Node app, Python app).  ``live=true``
+    also bind mounts the folder into every session, so a change on disk shows up
+    in the container without rebuilding the image.
+
+    With ``as_task`` the build is not executed here: a codx-junior task is
+    created with the complete build instructions, its turn is started behind the
+    response and the request answers ``queued=true`` with the created task, so
+    the gallery can tell the user a new task was created instead of blocking the
+    page for the minutes a ``docker build`` takes.
+    """
+    session_ctx = await get_session_context(request)
+    username, _is_admin = _request_identity(session_ctx)
+    if req.as_task:
+        return await _delegate_image_build(session_ctx, req, username)
+    library, _project_id = _gallery(session_ctx)
+    manager = _browser_manager(session_ctx)
+    builder = FolderImageBuilder(library, getattr(manager.settings, "abs_project_path", None))
+    payload = req.model_copy(update={"created_by": username})
+    try:
+        result = await asyncio.to_thread(builder.create, payload, manager if req.run else None, None)
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    return _folder_response(result)
+
+
+@router.post(
+    "/library/custom/{image_id}/build",
+    response_model=FolderImageBuildResponse,
+    summary="Build a custom coworking image",
+)
+async def build_coworking_image(request: Request, image_id: str, as_task: bool = False):
+    """
+    Build the Docker image of a definition (``docker build`` of its context).
+
+    With ``as_task`` the build is not executed here: a codx-junior task is
+    created with the complete rebuild instructions (the image id included), its
+    turn is started behind the response and the request answers ``queued=true``
+    with the created task, so pressing *Build* on a card never blocks the
+    gallery for the minutes a ``docker build`` takes.
+    """
+    session_ctx = await get_session_context(request)
+    library, _project_id = _gallery(session_ctx)
+    item = await asyncio.to_thread(library.get, image_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Coworking image not found")
+    if as_task:
+        username, _is_admin = _request_identity(session_ctx)
+        return await _delegate_image_rebuild(session_ctx, item, username)
+    manager = _browser_manager(session_ctx)
+    builder = FolderImageBuilder(library, getattr(manager.settings, "abs_project_path", None))
+    try:
+        result = await asyncio.to_thread(builder.build, image_id)
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    return _folder_response(result)
 
 
 @router.get(

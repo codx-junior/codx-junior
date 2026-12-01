@@ -11,6 +11,7 @@ import ChatFilePreview from './ChatFilePreview.vue'
 import ChatProfileSelector from './ChatProfileSelector.vue'
 import ChatFileUploadConfirmModal from './ChatFileUploadConfirmModal.vue'
 import ChatAttachmentPreview from './ChatAttachmentPreview.vue'
+import { replaceMessageAttachment } from '@/utils/messageAttachments.js'
 import { ENTITY_STATUS } from '@/store/entityStatuses'
 import ChatAttachment from '@/api/model/ChatAttachment.js'
 import Collapsible from '../Collapsible.vue'
@@ -65,7 +66,7 @@ import { extractCodeBlocks } from '@/utils/codeBlockExtractor'
            Hidden on mobile while the chat header details panel is collapsed
            (`hideFilesHeader`, owned by ChatView) so the reading area keeps the
            vertical space. Always rendered on desktop / expanded mobile. -->
-      <Collapsible v-if="!hideFilesHeader" :defaultOpen="false" class="w-full">
+      <Collapsible v-if="!hideFilesHeader && !context" :defaultOpen="false" class="w-full">
         <!-- Icon -->
         <template #icon>
           <span></span>
@@ -81,7 +82,7 @@ import { extractCodeBlocks } from '@/utils/codeBlockExtractor'
 
         <!-- Actions -->
         <template #actions>
-          <div class="flex items-center gap-2" v-if="!isVibe && !isPRView">
+          <div class="flex items-center gap-2" v-if="!isVibe && !isPRView && !context">
             <ChatProfileSelector
               :project="chatProject"
               :selected-profiles="chat.profiles"
@@ -323,7 +324,12 @@ export default {
     'input-only',
     // Mobile: hide the files/profiles strip while the chat header details panel
     // is collapsed (see ChatView), so the reading area keeps the vertical space.
-    'hideFilesHeader'
+    'hideFilesHeader',
+    // Restricted UI context ('settings', ...): the tools and the profile of the
+    // chat are fixed by the screen, so the pickers are hidden. The server
+    // enforces the same restriction regardless of what the client sends (see
+    // api/codx/junior/chat/chat_context.py).
+    'context'
   ],
   data() {
     return {
@@ -1595,17 +1601,27 @@ export default {
         })
       }
     },
-    onMessageAttachmentUpdated({ message, index, attachment }) {
-      const attachments = (message.attachments || []).map(a => a.toJSON?.() || a)
-      attachments.splice(index, 1, attachment.toJSON?.() || attachment)
-      this.chatSvc.updateExistingMessage({
-        chat: this.chat,
-        doc_id: message.doc_id || message.id,
-        update: {
-          attachments,
-          updated_at: new Date().toISOString()
-        }
-      })
+    async onMessageAttachmentUpdated({ message, index, attachment }) {
+      // The list is normalised (legacy messages store attachments as JSON
+      // strings) and the edited entry replaces the original one. The API model
+      // is `List[ChatAttachment]`: ONE JSON string inside the payload made
+      // pydantic reject the whole message update, so the edit was lost and the
+      // original picture came back on the next reload.
+      const attachments = replaceMessageAttachment(message.attachments, index, attachment)
+      message.attachments = attachments
+      try {
+        await this.chatSvc.updateExistingMessage({
+          chat: this.chat,
+          doc_id: message.doc_id || message.id,
+          update: {
+            attachments,
+            updated_at: new Date().toISOString()
+          }
+        })
+      } catch (error) {
+        console.error('[Chat] Failed to save the edited attachment', error)
+        this.$ui?.addNotification?.({ text: 'Failed to save the edited image', type: 'error' })
+      }
     },
     removeAttachmentByIndex(idx) {
       this.removeAttachment(idx)

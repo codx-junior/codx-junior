@@ -24,6 +24,17 @@ from codx.junior.ai import AI
 from codx.junior.ai.cancellation import CancellationToken, CancelledError, CANCELLATION_REGISTRY
 from codx.junior.chat_manager import ChatManager
 from codx.junior.chat.chat_event_bridge import ChatEventBridge
+from codx.junior.chat.chat_context import (
+    apply_context_tools,
+    chat_context,
+    context_profile_name,
+    context_system_content,
+)
+from codx.junior.chat.assistant_guard import (
+    refusal_answer,
+    restricted_request_reason,
+    sanitize_answer,
+)
 from codx.junior.chat.harness_chat import is_harness_chat as _is_harness_chat
 from codx.junior.chat.chat_tool_memory import build_tool_memory_section
 from codx.junior.chat.turn_store import (
@@ -1205,6 +1216,23 @@ class ChatEngine:
                     )
         except Exception as ex:
             logger.warning("Company assistant context/tool gate failed: %s", ex)
+
+        # Per-chat CONTEXT restriction (ADDED). The screen the chat was opened
+        # from (meta_data['context']) decides what the model may do here; the
+        # settings assistant, for example, can only read the settings and leave
+        # a proposal. Applied LAST, after the profile grants, the investigation
+        # add-ons, the structural allowlist and the company gate, so nothing
+        # added above can widen it. See codx.junior.chat.chat_context.
+        try:
+            context_content = context_system_content(chat)
+            if context_content:
+                chat_profiles_system_content = concat_content([
+                    chat_profiles_system_content,
+                    context_content,
+                ])
+            chat_tools = apply_context_tools(chat, chat_tools)
+        except Exception as ex:
+            logger.warning("Chat context policy failed: %s", ex)
 
         return {
             "chat_profiles_system_content": chat_profiles_system_content,
@@ -3481,7 +3509,48 @@ class ChatEngine:
                 chat_tools = guardrail_service.filter_tools(chat_tools)
 
                 guardrail_scope_instructions = guardrail_input.scope_instructions
-            
+
+            # ------------------------------------------------------------------
+            # 9.7 ADDED: RESTRICTED chat CONTEXT (settings / setup assistant).
+            #      Enforced in code, not only in the profile prompt: a chat
+            #      opened from a configuration screen never receives a code or
+            #      command request. The refusal answers immediately, so the
+            #      model is never called with it.
+            #      See codx.junior.chat.assistant_guard.
+            # ------------------------------------------------------------------
+            if context_profile_name(chat):
+                restricted_reason = restricted_request_reason(query)
+                if restricted_reason:
+                    restricted_documents: List[Document] = []
+                    response_message.content = refusal_answer(
+                        chat_context(chat), restricted_reason
+                    )
+                    response_message.meta_data = {
+                        **(response_message.meta_data or {}),
+                        "restricted_context": {
+                            "context": chat_context(chat),
+                            "reason": restricted_reason,
+                        },
+                    }
+                    response_message.done = True
+                    self._append_message_if_missing(chat=chat, message=response_message)
+                    event_bridge.publish()
+                    if iteration == 0:
+                        self._record_chat_session_end(
+                            chat=chat,
+                            mode=chat_mode,
+                            profiles=chat_profile_names,
+                            files=chat_files,
+                            iteration=iteration,
+                            max_iterations=max_iterations,
+                            llm_model=chat_model or (self.settings.get_llm_settings().model),
+                            start_time=session_start_time,
+                            parent_chat_id=chat.parent_id if parent_chat else None,
+                            cancelled=False,
+                            error="Restricted context refused request",
+                        )
+                    return chat, restricted_documents
+
             # ------------------------------------------------------------------
             # 10. Resolve search projects
             # ------------------------------------------------------------------
@@ -3897,6 +3966,21 @@ class ChatEngine:
                         "guardrail_output": guardrail_output.to_dict(),
                     }
                     main_content = guardrail_output.refusal_message
+
+            # ADDED: a restricted context never renders a program, even when the
+            # model ignored the prompt. See codx.junior.chat.assistant_guard.
+            if context_profile_name(chat):
+                main_content, restricted_blocked = sanitize_answer(
+                    main_content, chat_context(chat)
+                )
+                if restricted_blocked:
+                    response_message.meta_data = {
+                        **(response_message.meta_data or {}),
+                        "restricted_context": {
+                            "context": chat_context(chat),
+                            "reason": "code",
+                        },
+                    }
 
             # FIX Issue 3: think_content returned from _execute_ai_response is
             # always None (detection was removed). response_message.think is

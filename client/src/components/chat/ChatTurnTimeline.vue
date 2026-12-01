@@ -150,6 +150,7 @@
 
 <script>
 import { categoryVisual, phaseVisual, toolVisual } from '../../utils/toolVisuals.js'
+import { composeSegment } from '../../utils/turnTimeline.js'
 import ChatTurnMetrics from './ChatTurnMetrics.vue'
 
 export default {
@@ -306,14 +307,11 @@ export default {
       let left = 0
       return entries.map((entry, index) => {
         const widthPct = (entry.ms / span) * 100
-        const segment = {
-          ...entry,
-          key: `${entry.kind}-${index}`,
+        const segment = this.sliceSegment(entry, index, {
           width: widthPct + '%',
           leftPct: left,
-          spanPct: widthPct,
-          ...this.describeSegment(entry)
-        }
+          spanPct: widthPct
+        })
         left += widthPct
         return segment
       })
@@ -381,6 +379,13 @@ export default {
     }
   },
   methods: {
+    // One drawable slice of the bar. `utils/turnTimeline.js` composes it so the
+    // UNIQUE key always wins over the family key of `describeSegment` — the
+    // spread order that made every call of the same family share the `:key`
+    // 'run' and triggered "Duplicate keys found during update".
+    sliceSegment(entry, index, geometry) {
+      return composeSegment(entry, index, geometry, this.describeSegment(entry))
+    },
     // Waterfall built from REAL timestamps: every phase and every call occupies
     // the time it actually took, and the silence between two events becomes an
     // IDLE slice. Those holes are the point — they are what "nothing happened
@@ -410,14 +415,11 @@ export default {
 
       return slices.map((slice, index) => {
         const width = (slice.ms / span) * 100
-        return {
-          ...slice,
-          key: `${slice.kind}-${index}`,
+        return this.sliceSegment(slice, index, {
           width: width + '%',
           leftPct: ((slice.at - first) / span) * 100,
-          spanPct: width,
-          ...this.describeSegment(slice)
-        }
+          spanPct: width
+        })
       })
     },
     // Timestamps arrive as ISO strings, epoch seconds or epoch milliseconds

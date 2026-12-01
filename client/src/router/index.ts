@@ -76,25 +76,27 @@ const PROJECT_ROUTES = [
     path: '/chats',
     name: 'chats',
     component: ChatsView,
-    meta: { ...mobile('Chats', 'chats', { hideTopBar: true }) }
+    // The legacy chat list is no longer a tab (Harness replaced it): it is a
+    // nested screen reached from the launcher.
+    meta: { ...mobile('Chats', 'more', { hideTopBar: true }) }
   },
   {
     path: '/new-chat',
     name: 'new-chat',
     component: QuickChatView,
-    meta: { ...mobile('New chat', 'chats') }
+    meta: { ...mobile('New chat', 'harness') }
   },
   {
     path: '/chats/:chatId/:chatName',
     name: 'chat',
     component: QuickChatView,
-    meta: { ...mobile('Chat', 'chats', { hideTopBar: true, hideTabs: true }) }
+    meta: { ...mobile('Chat', 'harness', { hideTopBar: true, hideTabs: true }) }
   },
   {
     path: '/chats/:chatId/:chatName/workspace/:workspaceId/:workspaceName',
     name: 'chat-workspace',
     component: QuickChatView,
-    meta: { ...mobile('Chat', 'chats', { hideTopBar: true, hideTabs: true }) }
+    meta: { ...mobile('Chat', 'harness', { hideTopBar: true, hideTabs: true }) }
   },
   { path: '/meet', name: 'meet', component: MeetView, meta: { feature: 'meetings' } },
   {
@@ -130,6 +132,15 @@ const PROJECT_ROUTES = [
     component: BrowsersSessionManager,
     meta: { feature: 'workspace-shell', ...mobile('Computer', 'desktop', { hideTabs: true }) }
   },
+  // ONE coworking session as an independent view (single/mobile mode). Rendered
+  // by the `coworking-session` app: the internal session view only, without the
+  // coworking manager wrapper and without its chat pane.
+  {
+    path: '/coworking/:sessionId/:sessionName?',
+    name: 'coworking-session',
+    component: AppRouteView,
+    meta: { app: 'coworking-session', feature: 'workspace-shell', ...mobile('Coworking', 'desktop', { hideTabs: true }) }
+  },
   {
     path: '/board-management',
     name: 'board-management',
@@ -143,6 +154,18 @@ const PROJECT_ROUTES = [
     meta: { app: 'task-list', ...mobile('Tasks', 'tasks', { hideTopBar: true }) }
   },
   {
+    path: '/planning',
+    name: 'planning',
+    component: AppRouteView,
+    meta: { app: 'planning', ...mobile('Planning', 'tasks', { hideTopBar: true }) }
+  },
+  {
+    path: '/work-overview',
+    name: 'work-overview',
+    component: AppRouteView,
+    meta: { app: 'work-overview', ...mobile('Work overview', 'tasks', { hideTopBar: true }) }
+  },
+  {
     path: '/kanban/:board?/:boardName?',
     name: 'kanban',
     component: KanbanBoardView,
@@ -152,7 +175,7 @@ const PROJECT_ROUTES = [
     path: '/messenger',
     name: 'messenger',
     component: MessengerView,
-    meta: { ...mobile('Messenger', 'chats', { hideTopBar: true, hideTabs: true }) }
+    meta: { ...mobile('Messenger', 'more', { hideTopBar: true, hideTabs: true }) }
   },
   {
     path: '/team/:teamId?',
@@ -186,10 +209,14 @@ const PROJECT_ROUTES = [
     path: '/harness-mode',
     name: 'harness-mode',
     component: HarnessModeView,
-    meta: { ...mobile('Harness', 'more', { hideTopBar: true, hideTabs: true }) }
+    // Mobile: the harness IS the chat tab, so it is a tab root — the tab bar
+    // stays (no `hideTabs`) and the screen owns the top bar on a phone
+    // (`hideTopBar`), which keeps one bar instead of three stacked ones.
+    meta: { ...mobile('Harness', 'harness', { hideTopBar: true }) }
   },
   { path: '/harness', name: 'harness', component: AppRouteView, meta: { app: 'harness', ...mobile('Harness', 'more') } },
   { path: '/ciso', name: 'ciso', component: AppRouteView, meta: { app: 'ciso', feature: 'company-security', ...mobile('CISO', 'more') } },
+  { path: '/qa', name: 'qa', component: AppRouteView, meta: { app: 'qa', feature: 'qa', ...mobile('QA', 'more') } },
   { path: '/knowledge', name: 'knowledge', component: AppRouteView, meta: { app: 'knowledge' } },
   { path: '/knowledge-settings', name: 'knowledge-settings', component: AppRouteView, meta: { app: 'knowledge_settings' } },
   { path: '/projects', name: 'projects', component: AppRouteView, meta: { app: 'projects' } },
@@ -212,8 +239,8 @@ const PROJECT_ROUTES = [
   { path: '/api-monitoring', name: 'api-monitoring', component: AppRouteView, meta: { app: 'api-monitoring', feature: 'logs' } },
   { path: '/infra', name: 'infra', component: AppRouteView, meta: { app: 'infra', feature: 'infra' } },
   { path: '/git-view', name: 'git-view', component: AppRouteView, meta: { app: 'git-view' } },
-  { path: '/team-channel/:channelId', name: 'team-channel', component: AppRouteView, meta: { app: 'team-channel', feature: 'teams', ...mobile('Channel', 'chats', { hideTabs: true }) } },
-  { path: '/team-dm/:dmId', name: 'team-dm', component: AppRouteView, meta: { app: 'team-dm', feature: 'teams', ...mobile('Direct message', 'chats', { hideTabs: true }) } },
+  { path: '/team-channel/:channelId', name: 'team-channel', component: AppRouteView, meta: { app: 'team-channel', feature: 'teams', ...mobile('Channel', 'more', { hideTabs: true }) } },
+  { path: '/team-dm/:dmId', name: 'team-dm', component: AppRouteView, meta: { app: 'team-dm', feature: 'teams', ...mobile('Direct message', 'more', { hideTabs: true }) } },
   { path: '/team-media-library/:teamId', name: 'team-media-library', component: AppRouteView, meta: { app: 'team-media-library', feature: 'teams' } },
   {
     path: '/desktop/:pathMatch(.*)*',

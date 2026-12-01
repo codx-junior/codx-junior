@@ -23,10 +23,12 @@ queues, it just serves the table.
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
 import time
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from codx.junior.model.tasks import (
@@ -34,6 +36,18 @@ from codx.junior.model.tasks import (
     GlobalTaskPage,
     TaskBoardRef,
     TaskMetrics,
+    TaskOverview,
+    TaskOverviewBoard,
+    TaskOverviewPoint,
+    TaskOverviewStatus,
+    TaskOverviewTotals,
+    TaskPlan,
+    TaskPlanAlarm,
+    TaskPlanBucket,
+    TaskPlanBoard,
+    TaskPlanColumn,
+    TaskPlanPerson,
+    TaskPlanPrediction,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,6 +70,50 @@ MAX_PAGE_SIZE = 100
 
 #: A task inactive for this many days is clearly marked as old in Follow-up.
 OLD_TASK_DAYS = 7
+
+#: Statuses that close a task: they never appear in the open backlog.
+CLOSED_STATUSES = {"done", "closed", "completed", "released", "rejected", "cancelled"}
+
+#: A deadline this many days away (or closer) raises an early alarm.
+DUE_SOON_DAYS = 3
+
+#: Statuses that mean "being worked on" (a task in flight).
+ACTIVE_STATUSES = {"doing", "in_progress", "in progress", "progress", "review", "in_review"}
+
+#: Statuses that mean the work is stopped and needs a decision.
+BLOCKED_STATUSES = {"onhold", "on_hold", "on hold", "hold", "blocked", "paused"}
+
+#: How many alarms the Planning view receives (counters cover the whole set).
+MAX_PLAN_ALARMS = 40
+
+#: Severity order used to sort alarms (lower = more urgent).
+ALARM_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+#: Statuses that mean the work is DONE. `rejected` / `cancelled` close a task
+#: without being work delivered, so they stay out of every completion figure.
+DONE_STATUSES = {"done", "closed", "completed", "released"}
+
+#: Display label of each status in the Work overview distribution.
+OVERVIEW_STATUS_LABELS = {
+    "todo": "To do",
+    "backlog": "Backlog",
+    "doing": "In progress",
+    "in_progress": "In progress",
+    "in progress": "In progress",
+    "progress": "In progress",
+    "review": "In review",
+    "in_review": "In review",
+    "onhold": "On hold",
+    "on_hold": "On hold",
+    "on hold": "On hold",
+    "blocked": "Blocked",
+    "done": "Done",
+    "closed": "Closed",
+    "completed": "Completed",
+    "released": "Released",
+    "rejected": "Rejected",
+    "cancelled": "Cancelled",
+}
 
 # ---------------------------------------------------------------------------
 # Short-lived read cache
@@ -178,6 +236,10 @@ class TaskBoardService:
         self._project_teams: Optional[Dict[str, str]] = None
         self._boards: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._tasks: Optional[List[Dict[str, Any]]] = None
+        # Task rows already built for one project scope, keyed by the scope.
+        self._scoped_tasks: Dict[str, List[Dict[str, Any]]] = {}
+        # Lower-case names of the AI profiles of each project (_profile_names).
+        self._profile_names_by_project: Dict[str, set] = {}
 
     # ------------------------------------------------------------------
     # Catalogs
@@ -574,18 +636,51 @@ class TaskBoardService:
             **owner,
         }
 
-    def load_tasks(self) -> List[Dict[str, Any]]:
-        """Load every visible task, newest first."""
+    def load_tasks(
+        self, project_ids: Optional[Iterable[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """Load the visible tasks, newest first.
+
+        Args:
+            project_ids: Only build the tasks of these projects. When omitted
+                (or empty) every visible project is loaded.
+
+        Loading is the expensive half of the read model (one chat listing per
+        project), so a scoped request only visits the projects it asked for and
+        is cached per scope. That is what keeps the Tasks / Planning screens
+        fast on an installation with many projects: the screen is scoped to the
+        active project, so one project is read instead of the whole catalogue.
+        """
+        scope = [_clean(value) for value in (project_ids or []) if _clean(value)]
+        scope_key = ",".join(sorted(set(scope)))
+
+        # A dataset already built on this instance (tests inject it, and a
+        # request may query twice) is narrowed, never rebuilt.
         if self._tasks is not None:
-            return self._tasks
+            return self._narrow_tasks(self._tasks, scope)
+        if scope_key and scope_key in self._scoped_tasks:
+            return self._scoped_tasks[scope_key]
+
         cache_key = f"tasks::{_scope_key(self.user)}"
+        if scope_key:
+            cache_key = f"{cache_key}::{scope_key}"
         cached = _cache_get(cache_key)
         if cached is not None:
-            self._tasks = cached
+            if scope_key:
+                self._scoped_tasks[scope_key] = cached
+            else:
+                self._tasks = cached
             return cached
+
         project_meta = self._project_meta()
+        projects = self._load_projects()
+        if scope_key:
+            wanted = set(scope)
+            projects = [
+                settings for settings in projects if settings.project_id in wanted
+            ]
         tasks: List[Dict[str, Any]] = []
-        for settings in self._load_projects():
+        for settings in projects:
             project = project_meta.get(settings.project_id)
             if project is None:
                 continue
@@ -617,9 +712,37 @@ class TaskBoardService:
             ),
             reverse=True,
         )
-        self._tasks = tasks
-        logger.info("task table: loaded %d task(s)", len(tasks))
+        logger.info(
+            "task table: loaded %d task(s) from %d project(s)",
+            len(tasks),
+            len(projects),
+        )
+        if scope_key:
+            self._scoped_tasks[scope_key] = tasks
+        else:
+            self._tasks = tasks
         return _cache_put(cache_key, tasks)
+
+    @staticmethod
+    def _narrow_tasks(
+        tasks: List[Dict[str, Any]], project_ids: Iterable[str]
+    ) -> List[Dict[str, Any]]:
+        """Filter an already built dataset by project scope (empty = all)."""
+        wanted = {_clean(value) for value in (project_ids or []) if _clean(value)}
+        if not wanted:
+            return tasks
+        return [
+            task for task in tasks if _clean(task.get("project_id")) in wanted
+        ]
+
+    def _scoped_project_ids(
+        self, project_ids: Optional[Iterable[str]], project_id: str = ""
+    ) -> List[str]:
+        """Normalize a project scope: explicit list first, single id second."""
+        scope = [_clean(value) for value in (project_ids or []) if _clean(value)]
+        if not scope and _clean(project_id):
+            scope = [_clean(project_id)]
+        return scope
 
     # ------------------------------------------------------------------
     # Queries
@@ -743,12 +866,10 @@ class TaskBoardService:
         Returns:
             A :class:`~codx.junior.model.tasks.GlobalTaskPage`.
         """
-        rows = self.load_tasks()
-        scope_ids = [
-            _clean(value) for value in (project_ids or []) if _clean(value)
-        ]
-        if not scope_ids and project_id:
-            scope_ids = [project_id]
+        scope_ids = self._scoped_project_ids(project_ids, project_id)
+        # Load ONLY the projects of the request: scanning every project of the
+        # installation is what made the screen fail once there were many tasks.
+        rows = self.load_tasks(scope_ids)
         filters = {
             "q": q,
             "project_id": "" if scope_ids else project_id,
@@ -802,7 +923,7 @@ class TaskBoardService:
             has_next=safe_page < total_pages,
             has_prev=safe_page > 1,
             projects=self.project_dicts(),
-            boards=self.board_refs(),
+            boards=self.board_refs(scope_ids or None),
             columns=_unique(task.get("column") for task in rows),
             assignees=_unique(
                 assignee for task in rows for assignee in (task.get("assignees") or [])
@@ -847,9 +968,879 @@ class TaskBoardService:
             completion=round((done / total) * 100) if total else 0,
         )
 
-    def board_refs(self) -> List[TaskBoardRef]:
-        """Return every visible board with its management responsibility."""
+    # ------------------------------------------------------------------
+    # Planning: the flow of every board and sprint
+    # ------------------------------------------------------------------
+    def _profile_names(self, settings: Any) -> set:
+        """Lower-case names of the AI profiles of one project (cached).
+
+        A board is worked by a hybrid team: human users and AI profiles. The
+        profile catalogue is what tells them apart, so it is read once per
+        project and kept in the shared read cache. A project without a
+        catalogue simply has no AI assignee (nothing is guessed from names).
+        """
+        project_id = _clean(getattr(settings, "project_id", ""))
+        if not project_id:
+            return set()
+        if project_id in self._profile_names_by_project:
+            return self._profile_names_by_project[project_id]
+        cached = _cache_get(f"profiles::{project_id}")
+        if cached is None:
+            names: set = set()
+            codx_path = _clean(getattr(settings, "codx_path", ""))
+            if codx_path and os.path.isdir(codx_path):
+                try:
+                    from codx.junior.profiles.profile_manager import ProfileManager
+
+                    for profile in ProfileManager(settings=settings).list_profiles() or []:
+                        name = _clean(getattr(profile, "name", ""))
+                        if name:
+                            names.add(name.lower())
+                except Exception as ex:  # noqa: BLE001 - optional context
+                    logger.debug(
+                        "task plan: profiles of '%s' unavailable: %s",
+                        project_id,
+                        ex,
+                    )
+            cached = sorted(names)
+            _cache_put(f"profiles::{project_id}", cached)
+        names = set(cached)
+        self._profile_names_by_project[project_id] = names
+        return names
+
+    def _plan_boards(
+        self,
+        scope_ids: List[str],
+        rows: List[Dict[str, Any]],
+        *,
+        today: date,
+        window: int,
+        window_start: date,
+        at_risk_ids: Optional[set] = None,
+    ) -> List[TaskPlanBoard]:
+        """Describe every board and sprint of the scope for a manager.
+
+        A manager does not read the task list: it follows the BOARDS. Every
+        board is therefore returned with two faces:
+
+          * its FLOW — the columns of the board design with the work in
+            progress per column, what is in flight, blocked, overdue and how
+            fast it closes, and
+          * its TEAM — who carries the work, separating the AI profiles from
+            the humans of a hybrid team.
+
+        ``id`` is the board identity the board canvas opens
+        (``<project_id>::<title>``), so the Planning view is also the navigator
+        to the Kanban boards and to the boards used as sprints.
+        """
+        at_risk_ids = at_risk_ids or set()
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for task in rows:
+            board_id = _clean(task.get("board_id"))
+            if board_id:
+                grouped.setdefault(board_id, []).append(task)
+
+        project_meta = self._project_meta()
+        projects = self._load_projects()
+        if scope_ids:
+            wanted = set(scope_ids)
+            projects = [s for s in projects if s.project_id in wanted]
+
+        def status_of(task: Dict[str, Any]) -> str:
+            return _clean(task.get("status")).lower()
+
+        def is_open(task: Dict[str, Any]) -> bool:
+            return status_of(task) not in CLOSED_STATUSES
+
+        def due_of(task: Dict[str, Any]) -> Optional[date]:
+            return _date(task.get("due_date"))
+
+        def is_overdue(task: Dict[str, Any]) -> bool:
+            due = due_of(task)
+            return due is not None and due < today
+
+        def completed_in_window(task: Dict[str, Any]) -> bool:
+            closed_on = _date(
+                _clean(task.get("last_activity_at")) or task.get("updated_at")
+            )
+            return closed_on is not None and closed_on >= window_start
+
+        plan_boards: List[TaskPlanBoard] = []
+        seen: set = set()
+        for settings in projects:
+            project = project_meta.get(settings.project_id) or {
+                "id": settings.project_id,
+                "name": getattr(settings, "project_name", "") or settings.project_id,
+                "color": None,
+            }
+            catalog = self._board_catalog(settings)
+            profiles = self._profile_names(settings)
+            # The board design first (its columns are the flow), then any board a
+            # task still points at although it is no longer declared.
+            titles = [
+                _clean(board.get("title")) for board in catalog.values()
+                if _clean(board.get("title"))
+            ]
+            for board_id, members in grouped.items():
+                if not board_id.startswith(f"{settings.project_id}::"):
+                    continue
+                orphan = _clean((members[0] if members else {}).get("board"))
+                if orphan and orphan not in titles:
+                    titles.append(orphan)
+
+            for title in titles:
+                board_id = f"{settings.project_id}::{title}"
+                key = board_id.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                doc = catalog.get(title.lower()) or {"title": title}
+                owner = self._board_owner(settings.project_id, doc, catalog)
+                members = grouped.get(board_id, [])
+                parent = self._find_board(catalog, owner.get("parent_id"))
+                parent_title = _clean((parent or {}).get("title"))
+
+                open_tasks = [task for task in members if is_open(task)]
+                done_window = [
+                    task for task in members
+                    if not is_open(task) and completed_in_window(task)
+                ]
+                blocked = [task for task in open_tasks if status_of(task) in BLOCKED_STATUSES]
+                in_flight = [task for task in open_tasks if status_of(task) in ACTIVE_STATUSES]
+                overdue = [task for task in open_tasks if is_overdue(task)]
+                unassigned = [task for task in open_tasks if not (task.get("assignees") or [])]
+                stale = [
+                    task for task in open_tasks
+                    if int(task.get("age_days") or 0) >= OLD_TASK_DAYS
+                ]
+                at_risk = [
+                    task for task in open_tasks
+                    if _clean(task.get("id")) in at_risk_ids
+                ]
+
+                # ── Flow: the work in progress per column of the design ────
+                column_titles: List[str] = []
+                for column in doc.get("columns") or []:
+                    label = (
+                        _clean(column.get("title"))
+                        if isinstance(column, dict)
+                        else _clean(column)
+                    )
+                    if label and label not in column_titles:
+                        column_titles.append(label)
+                for task in members:
+                    label = _clean(task.get("column"))
+                    if label and label not in column_titles:
+                        column_titles.append(label)
+                by_column: Dict[str, List[Dict[str, Any]]] = {}
+                for task in members:
+                    by_column.setdefault(_clean(task.get("column")).lower(), []).append(task)
+                columns: List[TaskPlanColumn] = []
+                for label in column_titles:
+                    cells = by_column.get(label.lower(), [])
+                    column_open = [task for task in cells if is_open(task)]
+                    columns.append(
+                        TaskPlanColumn(
+                            title=label,
+                            open=len(column_open),
+                            done=len([task for task in cells if not is_open(task)]),
+                            overdue=len([task for task in column_open if is_overdue(task)]),
+                            blocked=len(
+                                [
+                                    task for task in column_open
+                                    if status_of(task) in BLOCKED_STATUSES
+                                    or label.lower() in BLOCKED_STATUSES
+                                ]
+                            ),
+                            share=(
+                                round(len(column_open) / len(open_tasks) * 100)
+                                if open_tasks
+                                else 0
+                            ),
+                        )
+                    )
+
+                # ── Team: who is carrying the work (AI profiles vs humans) ─
+                people: Dict[str, TaskPlanPerson] = {}
+                ai_open: set = set()
+                human_open: set = set()
+                for task in members:
+                    assignees = [
+                        _clean(name)
+                        for name in (task.get("assignees") or [])
+                        if _clean(name)
+                    ]
+                    if not assignees:
+                        continue
+                    for name in assignees:
+                        kind = "profile" if name.lower() in profiles else "user"
+                        person = people.get(name)
+                        if person is None:
+                            person = TaskPlanPerson(name=name, kind=kind)
+                            people[name] = person
+                        elif kind == "profile":
+                            person.kind = "profile"
+                        if is_open(task):
+                            person.open += 1
+                            if kind == "profile":
+                                ai_open.add(_clean(task.get("id")))
+                            else:
+                                human_open.add(_clean(task.get("id")))
+                            if is_overdue(task):
+                                person.overdue += 1
+                        elif completed_in_window(task):
+                            person.done += 1
+                for person in people.values():
+                    person.load = (
+                        round(person.open / len(open_tasks) * 100) if open_tasks else 0
+                    )
+                people_list = sorted(
+                    people.values(), key=lambda person: (-person.open, person.name.lower())
+                )
+                load_total = len(ai_open) + len(human_open)
+                ai_share = round(len(ai_open) / load_total * 100) if load_total else 0
+
+                if overdue:
+                    health = "critical"
+                elif at_risk or blocked or stale or (open_tasks and not done_window):
+                    health = "at_risk"
+                else:
+                    health = "on_track"
+
+                if not members:
+                    headline = "Empty board: nothing planned yet"
+                elif overdue:
+                    headline = f"{len(overdue)} past the deadline · {len(open_tasks)} open"
+                elif blocked:
+                    headline = f"{len(blocked)} blocked · {len(open_tasks)} open"
+                elif open_tasks and not done_window:
+                    headline = (
+                        f"No completion in {window} day(s) · {len(open_tasks)} open"
+                    )
+                else:
+                    headline = (
+                        f"{len(done_window)} done in {window} day(s) · {len(open_tasks)} open"
+                    )
+
+                plan_boards.append(
+                    TaskPlanBoard(
+                        id=board_id,
+                        project_id=settings.project_id,
+                        project_name=_clean(project.get("name")),
+                        project_color=project.get("color"),
+                        title=title,
+                        parent_title=parent_title,
+                        is_sprint=bool(parent_title),
+                        flow=_clean(owner.get("flow")) or "agile",
+                        team_name=_clean(owner.get("team_name")),
+                        lead_name=_clean(owner.get("lead_name")),
+                        responsible=_clean(owner.get("responsible")),
+                        responsible_kind=_clean(owner.get("responsible_kind")),
+                        columns=columns,
+                        total=len(members),
+                        open=len(open_tasks),
+                        in_flight=len(in_flight),
+                        blocked=len(blocked),
+                        done=len([task for task in members if not is_open(task)]),
+                        done_in_window=len(done_window),
+                        overdue=len(overdue),
+                        at_risk=len(at_risk),
+                        unassigned=len(unassigned),
+                        stale=len(stale),
+                        throughput_per_day=round(len(done_window) / window, 2),
+                        oldest_open_days=max(
+                            (int(task.get("age_days") or 0) for task in open_tasks),
+                            default=0,
+                        ),
+                        ai_open=len(ai_open),
+                        human_open=len(human_open),
+                        ai_share=ai_share,
+                        people=people_list,
+                        health=health,
+                        headline=headline,
+                    )
+                )
+
+        health_order = {"critical": 0, "at_risk": 1, "on_track": 2}
+        plan_boards.sort(
+            key=lambda board: (
+                health_order.get(board.health, 3),
+                -board.open,
+                (board.project_name or "").lower(),
+                (board.title or "").lower(),
+            )
+        )
+        return plan_boards
+
+    # ------------------------------------------------------------------
+    # Planning: roadmap, prediction and early alarms
+    # ------------------------------------------------------------------
+    def plan(
+        self,
+        *,
+        project_ids: Optional[List[str]] = None,
+        project_id: str = "",
+        horizon_days: int = 14,
+        velocity_window_days: int = 14,
+    ) -> TaskPlan:
+        """Build the real-time roadmap, the pace prediction and the early alarms.
+
+        The Planning screen answers three questions without opening a card:
+
+        * where the work sits on the roadmap (buckets built around the
+          deadlines),
+        * whether the current pace reaches those deadlines (prediction), and
+        * which task is about to go wrong (early alarms).
+
+        Everything is deterministic and derived from the **same rows** as the
+        task table, so the roadmap can never disagree with the list.
+
+        Args:
+            project_ids: Projects in scope. Empty = every visible project.
+            project_id: Single project shortcut for ``project_ids``.
+            horizon_days: How far ahead the roadmap and the alarms look.
+            velocity_window_days: Window used to measure the completed pace.
+        """
+        scope_ids = self._scoped_project_ids(project_ids, project_id)
+        rows = self.load_tasks(scope_ids)
+        today = date.today()
+        horizon = max(1, min(int(horizon_days or 14), 120))
+        window = max(1, min(int(velocity_window_days or 14), 120))
+        window_start = today - timedelta(days=window)
+
+        def is_open(task: Dict[str, Any]) -> bool:
+            return _clean(task.get("status")).lower() not in CLOSED_STATUSES
+
+        def due_of(task: Dict[str, Any]) -> Optional[date]:
+            return _date(task.get("due_date"))
+
+        def days_left(task: Dict[str, Any]) -> Optional[int]:
+            due = due_of(task)
+            return (due - today).days if due else None
+
+        open_tasks = [task for task in rows if is_open(task)]
+
+        # Pace: tasks completed inside the window, per day. It is the only
+        # honest source of a prediction, so a scope without completions is
+        # reported as stalled instead of "on track".
+        completed_in_window = 0
+        for task in rows:
+            if _clean(task.get("status")).lower() not in {
+                "done", "closed", "completed", "released"
+            }:
+                continue
+            completed_on = _date(task.get("last_activity_at") or task.get("updated_at"))
+            if completed_on is not None and completed_on >= window_start:
+                completed_in_window += 1
+        velocity = round(completed_in_window / window, 2)
+
+        projected_days: Optional[int] = None
+        projected_date: Optional[date] = None
+        if velocity > 0:
+            projected_days = int(math.ceil(len(open_tasks) / velocity))
+            projected_date = today + timedelta(days=projected_days)
+
+        overdue_rows = [
+            task for task in open_tasks
+            if (left := days_left(task)) is not None and left < 0
+        ]
+        due_today_rows = [task for task in open_tasks if days_left(task) == 0]
+        due_soon_rows = [
+            task for task in open_tasks
+            if (left := days_left(task)) is not None and 0 < left <= DUE_SOON_DAYS
+        ]
+        due_in_horizon_rows = [
+            task for task in open_tasks
+            if (left := days_left(task)) is not None and 0 <= left <= horizon
+        ]
+        # A deadline the current pace cannot reach: due before the projected
+        # backlog clear date (already-overdue tasks are reported separately).
+        at_risk_rows = [
+            task for task in open_tasks
+            if (left := days_left(task)) is not None
+            and left > 0
+            and projected_date is not None
+            and due_of(task) < projected_date
+        ]
+        at_risk_ids = {_clean(task.get("id")) for task in at_risk_rows}
+
+        if overdue_rows:
+            health = "critical"
+        elif at_risk_rows or (open_tasks and velocity <= 0):
+            health = "at_risk"
+        else:
+            health = "on_track"
+
+        if health == "critical":
+            headline = f"{len(overdue_rows)} deadline(s) already missed"
+            detail = (
+                f"{len(overdue_rows)} of {len(open_tasks)} open task(s) are past "
+                f"their deadline and {len(at_risk_rows)} more will not make it at "
+                f"the current pace."
+            )
+        elif health == "at_risk" and velocity <= 0:
+            headline = "No progress in the reporting window"
+            detail = (
+                f"No task was completed in the last {window} day(s) and "
+                f"{len(open_tasks)} remain open: the roadmap cannot be met "
+                f"without progress."
+            )
+        elif health == "at_risk":
+            headline = f"{len(at_risk_rows)} task(s) at risk"
+            detail = (
+                f"At {velocity:.2f} task(s)/day the open backlog clears on "
+                f"{projected_date.isoformat()}, after {len(at_risk_rows)} "
+                f"deadline(s)."
+            )
+        else:
+            headline = "On track"
+            detail = (
+                f"At {velocity:.2f} task(s)/day the open backlog clears on "
+                f"{projected_date.isoformat()}."
+                if projected_date
+                else "Nothing is open: the roadmap is clear."
+            )
+
+        prediction = TaskPlanPrediction(
+            horizon_days=horizon,
+            velocity_window_days=window,
+            completed_in_window=completed_in_window,
+            velocity_per_day=velocity,
+            open_tasks=len(open_tasks),
+            overdue_tasks=len(overdue_rows),
+            at_risk_tasks=len(at_risk_rows),
+            due_soon_tasks=len(due_soon_rows),
+            due_in_horizon=len(due_in_horizon_rows),
+            projected_days_to_clear=projected_days,
+            projected_clear_date=projected_date.isoformat() if projected_date else None,
+            status=health,
+            headline=headline,
+            detail=detail,
+        )
+
+        # ── Roadmap: one bucket per period around the deadlines ────────────
+        periods = (
+            ("overdue", "Overdue", None, today - timedelta(days=1)),
+            ("today", "Today", today, today),
+            ("this_week", "Next 7 days", today + timedelta(days=1), today + timedelta(days=7)),
+            ("next_week", "Next 14 days", today + timedelta(days=8), today + timedelta(days=14)),
+            ("later", "Later", today + timedelta(days=15), None),
+            ("no_due_date", "No deadline", None, None),
+        )
+        buckets: List[TaskPlanBucket] = []
+        for key, label, start, end in periods:
+            if key == "no_due_date":
+                members = [task for task in rows if due_of(task) is None]
+            else:
+                members = []
+                for task in rows:
+                    due = due_of(task)
+                    if due is None:
+                        continue
+                    if start is not None and due < start:
+                        continue
+                    if end is not None and due > end:
+                        continue
+                    members.append(task)
+            done = sum(
+                1 for task in members
+                if _clean(task.get("status")).lower() in {"done", "closed", "completed", "released"}
+            )
+            buckets.append(
+                TaskPlanBucket(
+                    key=key,
+                    label=label,
+                    from_date=start.isoformat() if start else None,
+                    to_date=end.isoformat() if end else None,
+                    total=len(members),
+                    open=sum(1 for task in members if is_open(task)),
+                    done=done,
+                    overdue=sum(
+                        1 for task in members
+                        if is_open(task)
+                        and (left := days_left(task)) is not None
+                        and left < 0
+                    ),
+                    at_risk=sum(
+                        1 for task in members if _clean(task.get("id")) in at_risk_ids
+                    ),
+                    due_soon=sum(
+                        1 for task in members
+                        if (left := days_left(task)) is not None and 0 <= left <= DUE_SOON_DAYS
+                    ),
+                    completion=round((done / len(members)) * 100) if members else 0,
+                )
+            )
+
+        # ── Early alarms: the most urgent problem of every open task ───────
+        alarms: List[TaskPlanAlarm] = []
+        for task in open_tasks:
+            left = days_left(task)
+            age = int(task.get("age_days") or 0)
+            priority = _clean(task.get("priority")).lower() or "low"
+            status_value = _clean(task.get("status")).lower()
+            task_id = _clean(task.get("id"))
+            kind = ""
+            severity = ""
+            message = ""
+            if left is not None and left < 0:
+                kind, severity = "overdue", "critical"
+                message = f"Missed the deadline by {abs(left)} day(s)"
+            elif left == 0:
+                kind, severity = "due_today", "high"
+                message = "Deadline is today"
+            elif (
+                status_value in {"onhold", "blocked", "paused"}
+                and left is not None
+                and left <= horizon
+            ):
+                kind, severity = "blocked", "high"
+                message = f"Blocked with the deadline in {left} day(s)"
+            elif left is not None and left <= DUE_SOON_DAYS:
+                kind = "due_soon"
+                severity = "high" if priority == "high" else "medium"
+                message = f"Deadline in {left} day(s)"
+            elif task_id in at_risk_ids:
+                kind, severity = "at_risk", "high"
+                message = (
+                    f"At {velocity:.2f} task(s)/day it will not be ready by "
+                    f"{_clean(task.get('due_date'))[:10]}"
+                )
+            elif (
+                priority == "high"
+                and not (task.get("assignees") or [])
+                and left is not None
+                and left <= horizon
+            ):
+                kind, severity = "unassigned", "medium"
+                message = "High priority, nobody assigned and the deadline is close"
+            elif priority == "high" and age >= OLD_TASK_DAYS:
+                kind, severity = "stale", "low"
+                message = f"No activity for {age} day(s)"
+            if not kind:
+                continue
+            alarms.append(
+                TaskPlanAlarm(
+                    id=f"{kind}::{task_id}",
+                    kind=kind,
+                    severity=severity,
+                    title=_clean(task.get("name")) or task_id,
+                    message=message,
+                    task_id=task_id,
+                    task_name=_clean(task.get("name")),
+                    project_id=_clean(task.get("project_id")),
+                    project_name=_clean(task.get("project_name")),
+                    board=_clean(task.get("board")),
+                    column=_clean(task.get("column")),
+                    priority=priority,
+                    status=status_value,
+                    due_date=_clean(task.get("due_date"))[:10] or None,
+                    days_left=left,
+                    responsible=_clean(task.get("responsible")),
+                )
+            )
+        alarm_counts: Dict[str, int] = {}
+        for alarm in alarms:
+            alarm_counts[alarm.severity] = alarm_counts.get(alarm.severity, 0) + 1
+        alarms.sort(
+            key=lambda alarm: (
+                ALARM_SEVERITY_ORDER.get(alarm.severity, 9),
+                alarm.days_left if alarm.days_left is not None else 9999,
+                (alarm.task_name or "").lower(),
+            )
+        )
+
+        # ── Boards and sprints: the flow a manager follows, board by board ──
+        plan_boards = self._plan_boards(
+            scope_ids,
+            rows,
+            today=today,
+            window=window,
+            window_start=window_start,
+            at_risk_ids=at_risk_ids,
+        )
+
+        return TaskPlan(
+            generated_at=datetime.now().isoformat(timespec="seconds"),
+            today=today.isoformat(),
+            horizon_days=horizon,
+            velocity_window_days=window,
+            scope_project_ids=scope_ids,
+            projects=self.project_dicts(),
+            prediction=prediction,
+            buckets=buckets,
+            boards=plan_boards,
+            alarms=alarms[:MAX_PLAN_ALARMS],
+            alarm_counts=alarm_counts,
+            total=len(rows),
+        )
+
+    # ------------------------------------------------------------------
+    # Work overview: what the team did in the last X days
+    # ------------------------------------------------------------------
+    def overview(
+        self,
+        *,
+        project_ids: Optional[List[str]] = None,
+        project_id: str = "",
+        days: int = 3,
+        limit: int = 40,
+    ) -> TaskOverview:
+        """Build the period recap of the Work overview screen.
+
+        The overview is the entry point of the work area: it answers "what did
+        the hybrid team do in the last X days?" and then hands the manager over
+        to Planning (forward-looking roadmap, prediction and alarms), which is
+        in turn the door to the boards and sprints.
+
+        The recap and the roadmap are derived from the **same rows** (and the
+        same scope), so a task counted as completed here is a task Planning can
+        also see: the two screens can never disagree.
+
+        Args:
+            project_ids: Projects in scope. Empty = every visible project.
+            project_id: Single project shortcut for ``project_ids``.
+            days: Length of the period in days (default 3, clamped to 1..90).
+            limit: How many recap rows the response carries (default 40).
+        """
+        scope_ids = self._scoped_project_ids(project_ids, project_id)
+        rows = self.load_tasks(scope_ids)
+        today = date.today()
+        window = max(1, min(int(days or 3), 90))
+        limit = max(1, min(int(limit or 40), 200))
+        since = today - timedelta(days=window - 1)
+        previous_start = since - timedelta(days=window)
+
+        def status_of(task: Dict[str, Any]) -> str:
+            return _clean(task.get("status")).lower()
+
+        def created_on(task: Dict[str, Any]) -> Optional[date]:
+            return _date(task.get("created_at"))
+
+        def touched_on(task: Dict[str, Any]) -> Optional[date]:
+            return _date(task.get("last_activity_at") or task.get("updated_at"))
+
+        def due_of(task: Dict[str, Any]) -> Optional[date]:
+            return _date(task.get("due_date"))
+
+        def is_done(task: Dict[str, Any]) -> bool:
+            return status_of(task) in DONE_STATUSES
+
+        def is_open(task: Dict[str, Any]) -> bool:
+            return status_of(task) not in CLOSED_STATUSES
+
+        def board_key(task: Dict[str, Any]) -> str:
+            return _clean(task.get("board_id")) or (
+                f"{_clean(task.get('project_id'))}::{_clean(task.get('board'))}"
+            )
+
+        # ── The period: completed, created and touched ─────────────────────
+        completed_rows: List[Dict[str, Any]] = []
+        touched_rows: List[Dict[str, Any]] = []
+        created_in_window = 0
+        completed_previous = 0
+        created_previous = 0
+        completed_late = 0
+        ai_completed = 0
+        human_completed = 0
+        created_by_day: Dict[date, int] = {}
+        completed_by_day: Dict[date, int] = {}
+        activity_by_day: Dict[date, int] = {}
+
+        for task in rows:
+            created = created_on(task)
+            touched = touched_on(task)
+            done = is_done(task)
+
+            if created is not None and previous_start <= created <= today:
+                created_by_day[created] = created_by_day.get(created, 0) + 1
+            if created is not None and previous_start <= created < since:
+                created_previous += 1
+            if created is not None and since <= created <= today:
+                created_in_window += 1
+
+            if touched is not None and previous_start <= touched <= today:
+                activity_by_day[touched] = activity_by_day.get(touched, 0) + 1
+            if done and touched is not None and previous_start <= touched < since:
+                completed_previous += 1
+
+            moved = (created is not None and since <= created <= today) or (
+                touched is not None and since <= touched <= today
+            )
+            if not moved:
+                continue
+            touched_rows.append(task)
+
+            if not (done and touched is not None and since <= touched <= today):
+                continue
+            # A completion is counted on the day of the LAST activity: that is
+            # the day the task really left the board.
+            completed_rows.append(task)
+            completed_by_day[touched] = completed_by_day.get(touched, 0) + 1
+            if _clean(task.get("responsible_kind")) == "profile":
+                ai_completed += 1
+            else:
+                human_completed += 1
+            due = due_of(task)
+            if due is not None and due < touched:
+                completed_late += 1
+
+        series = []
+        cursor = since
+        while cursor <= today:
+            series.append(
+                TaskOverviewPoint(
+                    day=cursor.isoformat(),
+                    label=cursor.strftime("%a %d"),
+                    created=created_by_day.get(cursor, 0),
+                    completed=completed_by_day.get(cursor, 0),
+                    activity=activity_by_day.get(cursor, 0),
+                )
+            )
+            cursor += timedelta(days=1)
+
+        # ── Distribution by status inside the period ───────────────────────
+        status_counts: Dict[str, int] = {}
+        for task in touched_rows:
+            key = status_of(task) or "todo"
+            status_counts[key] = status_counts.get(key, 0) + 1
+        moved_total = len(touched_rows)
+        statuses = [
+            TaskOverviewStatus(
+                status=key,
+                label=OVERVIEW_STATUS_LABELS.get(
+                    key, key.replace("_", " ").capitalize()
+                ),
+                total=count,
+                share=round((count / moved_total) * 100) if moved_total else 0,
+                closed=key in CLOSED_STATUSES,
+            )
+            for key, count in sorted(
+                status_counts.items(), key=lambda item: (-item[1], item[0])
+            )
+        ]
+
+        # ── Boards that moved work, with their current backlog ────────────
+        refs = {ref.id: ref for ref in self.board_refs(scope_ids)}
+        overview_boards: Dict[str, TaskOverviewBoard] = {}
+        for task in touched_rows:
+            key = board_key(task)
+            entry = overview_boards.get(key)
+            if entry is None:
+                ref = refs.get(key)
+                entry = TaskOverviewBoard(
+                    id=key,
+                    title=_clean(task.get("board")),
+                    project_id=_clean(task.get("project_id")),
+                    project_name=_clean(task.get("project_name")),
+                    is_sprint=bool(ref and (ref.parent_id or ref.parent_title)),
+                )
+                overview_boards[key] = entry
+            if is_done(task) and (
+                (touched := touched_on(task)) is not None and since <= touched <= today
+            ):
+                entry.completed += 1
+            created = created_on(task)
+            if created is not None and since <= created <= today:
+                entry.created += 1
+
+        open_rows: List[Dict[str, Any]] = []
+        overdue = blocked = due_soon = unassigned = 0
+        for task in rows:
+            if not is_open(task):
+                continue
+            open_rows.append(task)
+            due = due_of(task)
+            left = (due - today).days if due is not None else None
+            if left is not None and left < 0:
+                overdue += 1
+            elif left is not None and left <= DUE_SOON_DAYS:
+                due_soon += 1
+            if status_of(task) in BLOCKED_STATUSES:
+                blocked += 1
+            if not (task.get("assignees") or _clean(task.get("responsible_name"))):
+                unassigned += 1
+            entry = overview_boards.get(board_key(task))
+            if entry is not None:
+                entry.open += 1
+                if left is not None and left < 0:
+                    entry.overdue += 1
+
+        for entry in overview_boards.values():
+            entry.throughput_per_day = round(entry.completed / window, 2)
+
+        # ── Recap rows: the last X days, newest first ─────────────────────
+        def recency(task: Dict[str, Any]) -> float:
+            return _timestamp(
+                task.get("last_activity_at")
+                or task.get("updated_at")
+                or task.get("created_at")
+            )
+
+        touched_rows.sort(
+            key=lambda task: (recency(task), task.get("id") or ""), reverse=True
+        )
+
+        totals = TaskOverviewTotals(
+            completed=len(completed_rows),
+            created=created_in_window,
+            updated=len(touched_rows),
+            completed_previous=completed_previous,
+            created_previous=created_previous,
+            completed_late=completed_late,
+            ai_completed=ai_completed,
+            human_completed=human_completed,
+            open=len(open_rows),
+            overdue=overdue,
+            blocked=blocked,
+            due_soon=due_soon,
+            unassigned=unassigned,
+            throughput_per_day=round(len(completed_rows) / window, 2),
+        )
+
+        headline = (
+            f"{totals.completed} completed in the last {window} day(s)"
+            f" · {totals.created} created"
+        )
+        if overdue:
+            headline += f" · {overdue} overdue now"
+        elif totals.open:
+            headline += f" · {totals.open} open"
+
+        return TaskOverview(
+            generated_at=datetime.now().isoformat(timespec="seconds"),
+            today=today.isoformat(),
+            days=window,
+            since=since.isoformat(),
+            until=today.isoformat(),
+            scope_project_ids=scope_ids,
+            projects=self.project_dicts(),
+            headline=headline,
+            totals=totals,
+            series=series,
+            statuses=statuses,
+            boards=sorted(
+                overview_boards.values(),
+                key=lambda board: (-board.completed, -board.created, board.title),
+            ),
+            tasks=touched_rows[:limit],
+            recap_total=len(touched_rows),
+        )
+
+    def board_refs(
+        self, project_ids: Optional[Iterable[str]] = None
+    ) -> List[TaskBoardRef]:
+        """Return every visible board with its management responsibility.
+
+        Args:
+            project_ids: Only describe the boards of these projects. When
+                omitted (or empty) every visible project is described.
+        """
+        scope = [_clean(value) for value in (project_ids or []) if _clean(value)]
+        scope_key = ",".join(sorted(set(scope)))
         cache_key = f"boards::{_scope_key(self.user)}"
+        if scope_key:
+            cache_key = f"{cache_key}::{scope_key}"
         cached = _cache_get(cache_key)
         if cached is not None:
             return list(cached)
@@ -858,11 +1849,17 @@ class TaskBoardService:
         project_meta = self._project_meta()
         today = date.today()
         tasks_by_board: Dict[str, List[Dict[str, Any]]] = {}
-        for task in self.load_tasks():
+        for task in self.load_tasks(scope):
             board_id = _clean(task.get("board_id"))
             if board_id:
                 tasks_by_board.setdefault(board_id, []).append(task)
-        for settings in self._load_projects():
+        projects = self._load_projects()
+        if scope_key:
+            wanted = set(scope)
+            projects = [
+                settings for settings in projects if settings.project_id in wanted
+            ]
+        for settings in projects:
             project = project_meta.get(settings.project_id)
             if project is None:
                 continue

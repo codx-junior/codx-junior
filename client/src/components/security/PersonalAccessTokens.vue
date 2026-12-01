@@ -298,7 +298,9 @@ export default {
           { id: 'chat:write', label: 'Chat with profiles', description: 'Call the chat endpoint.' },
           { id: 'models:read', label: 'List models', description: 'Discover exposed models.' },
           { id: 'profiles:read', label: 'Read profiles', description: 'Read exposed profiles.' },
-          { id: 'projects:read', label: 'Read projects', description: 'Read the bound project.' }
+          { id: 'projects:read', label: 'Read projects', description: 'Read the bound project.' },
+          { id: 'api:read', label: 'Read through the MCP API', description: 'List boards, columns and tasks through the codx-junior MCP server.' },
+          { id: 'api:write', label: 'Change through the MCP API', description: 'Create, update and delete boards, columns and tasks through the MCP server.' }
         ]
       } catch (ex) {
         this.error = ex?.response?.data?.detail?.message || ex?.message || 'Could not load tokens'
@@ -350,8 +352,9 @@ export default {
         this.formError = 'Select at least one permission.'
         return
       }
-      if (this.form.scopes.includes('chat:write') && !this.activeProject?.project_id) {
-        this.formError = 'Open a project before creating a chat token.'
+      const projectScoped = ['chat:write', 'api:read', 'api:write']
+      if (this.form.scopes.some(scope => projectScoped.includes(scope)) && !this.activeProject?.project_id) {
+        this.formError = 'Open a project before creating a chat or MCP token.'
         return
       }
       this.creating = true

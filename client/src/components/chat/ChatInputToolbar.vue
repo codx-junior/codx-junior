@@ -126,6 +126,7 @@ import ProjectDetailt from '../ProjectDetailt.vue'
         <template v-else>
           <button
             class="btn btn-sm btn-circle tooltip"
+            data-ui="chat-send"
             data-tip="Ask codx-junior"
             :class="isVoiceSession && 'btn-success animate-pulse'"
             @click="$emit('send')"

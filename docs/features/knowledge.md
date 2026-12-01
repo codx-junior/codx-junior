@@ -55,3 +55,34 @@ Knowledge is built in: no extra container, no profile, no flag. It also needs an
 those providers search runs **lexical only**). If the embeddings stack fails to load,
 the dense leg is switched off with one warning and the lexical leg keeps answering —
 knowledge never prevents the API from booting.
+
+## Background indexing load
+
+The background worker does **not** poll every project on a short timer. Each
+project has its own deadline: a check that finds changes reschedules the project
+at the base interval, a check that finds nothing doubles the interval (up to the
+maximum), and a failure gets its own exponential retry. Touching a project
+through the API, or writing a file through codx-junior, wakes that project
+without waiting for its next sweep. The API and the background worker are
+separate processes, so the wake-up travels as a debounced marker file in the
+shared runtime folder; the background worker consumes it on its next tick.
+
+A shared projects root (for example a development box that mounts every
+checkout) can be narrowed to the projects this instance is responsible for:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CODX_JUNIOR_WATCH_PROJECTS` | empty (all watched projects) | Comma separated allow list of project names, project ids or paths |
+| `CODX_JUNIOR_PROJECT_CHECK_INTERVAL_SECONDS` | `300` | Interval after a check that found changes |
+| `CODX_JUNIOR_PROJECT_CHECK_MAX_INTERVAL_SECONDS` | `1800` | Upper bound for an idle project |
+| `CODX_JUNIOR_PROJECT_CHECK_ACTIVITY_MIN_GAP_SECONDS` | `120` | Minimum gap between checks caused by API activity |
+| `CODX_JUNIOR_MAX_FILES_PER_CHECK` | `200` | Files indexed by one check (the next check continues) |
+| `CODX_JUNIOR_INDEX_QUIET_SECONDS` | `600` | A written file waits this long before it is indexed |
+| `CODX_JUNIOR_PROJECT_WARM_INTERVAL_SECONDS` | `900` | Minimum gap between wiki/atlas warm-ups of a project |
+| `CODX_JUNIOR_MAX_CONCURRENT_FILE_INDEXING` | `8` | How many files of one project are embedded concurrently |
+| `CODX_JUNIOR_KNOWLEDGE_CLEANUP_INTERVAL_SECONDS` | `3600` | How often deleted sources are pruned |
+
+A development instance (`CODX_JUNIOR_DEV`) that has no explicit allow list
+scopes itself to the checkout it is developing (`CODX_JUNIOR_SOURCE` /
+`CODX_JUNIOR_PATH`), so it does not re-index every other project in the shared
+root.

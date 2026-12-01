@@ -160,7 +160,12 @@ export default {
   data() {
     return {
       sidebarCollapsed: false,
-      showPicker: false
+      showPicker: false,
+      // Opened by the toolbar "New sandbox" action and bound to the wizard:
+      // declared here because the template reads it during render (a missing
+      // data property is what produced `Property "sandboxOpen" was accessed
+      // during render but is not defined on instance`).
+      sandboxOpen: false
     }
   },
   computed: {

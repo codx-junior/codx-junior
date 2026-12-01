@@ -4,26 +4,39 @@
  *
  * It reuses the standard chat composer (ChatInputBox + its model/profile
  * selectors and attachment handling) and adds only what harness mode needs:
- * the branch, where the chat runs (isolated worktree or current branch) and the
- * two execution tiers (Standard / Deep).
+ * where the chat runs (isolated worktree, or the project checkout shown with
+ * the real name of the branch it runs on) and the two execution tiers
+ * (Standard / Deep).
+ *
+ * There is no branch selector: the ticket is bound to the current branch of the
+ * project (a `?branch=` deep link still preselects another one), so the
+ * `Current branch` toggle is labelled with the real branch name instead.
  */
 import { computed, ref } from 'vue'
 import ChatInputBox from '@/components/chat/ChatInputBox.vue'
 import ChatAttachmentPreview from '@/components/chat/ChatAttachmentPreview.vue'
+import ProjectDetailt from '@/components/ProjectDetailt.vue'
 import { $storex } from '@/store'
 import {
   attachmentFromPaste,
   attachmentPayloads,
   attachmentsFromFiles
 } from '@/utils/composerAttachments'
-import { HARNESS_TIERS, HARNESS_WORKSPACES, workspaceHint } from '@/utils/harnessMode.js'
+import {
+  HARNESS_TIERS,
+  HARNESS_WORKSPACES,
+  workspaceHint,
+  workspaceLabel
+} from '@/utils/harnessMode.js'
 
 const props = defineProps({
+  // The project the ticket is created in. The picker is the shared
+  // `ProjectDetailt` selector, so it reads the project catalogue itself and
+  // only reports the chosen project back here.
   project: { type: Object, default: null },
-  // Branches of the project and the one the ticket is bound to. With the
-  // `worktree` workspace it is the base branch of the task worktree; with
-  // `current` the branch checked out in the project checkout.
-  branches: { type: Array, default: () => [] },
+  // The branch the ticket is bound to and the one checked out in the project.
+  // With the `worktree` workspace it is the base branch of the task worktree;
+  // with `current` the branch checked out in the project checkout.
   branch: { type: String, default: '' },
   currentBranch: { type: String, default: '' },
   // Where the chats run: `worktree` (isolated task branch) or `current`
@@ -39,7 +52,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits([
-  'update:branch',
+  'select-project',
   'update:workspace-mode',
   'update:mode',
   'update:profiles',
@@ -49,16 +62,32 @@ const emit = defineEmits([
 
 const composer = ref(null)
 
-// Options of the branch selector: the project branches, always including the
-// selected one so the control never shows an empty value.
-const branchOptions = computed(() => {
-  const names = (props.branches || [])
-    .map(item => (typeof item === 'string' ? item : item?.name))
-    .filter(Boolean)
-  const selected = String(props.branch || props.currentBranch || '').trim()
-  if (selected && !names.includes(selected)) names.unshift(selected)
-  return names
-})
+// The branch the ticket runs on: the one it is bound to (a `?branch=` deep
+// link, or the "+" of a branch node), falling back to the branch checked out in
+// the project. It labels the `current` workspace instead of a branch selector.
+const baseBranch = computed(() => String(props.branch || props.currentBranch || '').trim())
+
+/**
+ * Label of a workspace button: the real branch name for the `current` checkout,
+ * the built-in label (`Worktree`) otherwise.
+ */
+function workspaceLabelText(workspace) {
+  return workspaceLabel(workspace?.id, baseBranch.value)
+}
+
+/**
+ * Project chosen in the shared `ProjectDetailt` picker.
+ *
+ * The active project stays untouched: the chosen project becomes a WORKING
+ * project of the harness (a node in the left bar) and the project the next
+ * ticket is created in. The picker emits the project object; the view (and the
+ * API) address it by its id.
+ */
+function onProjectSelected(target) {
+  const id = String(target?.project_id || (typeof target === 'string' ? target : '') || '').trim()
+  if (!id || id === String(props.project?.project_id || '').trim()) return
+  emit('select-project', id)
+}
 
 function onSend() {
   const text = String(composer.value?.getEditorText?.() || '').trim()
@@ -166,33 +195,26 @@ defineExpose({ clear })
                   type="button"
                   class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors"
                   :class="workspaceMode === workspace.id
-                    ? 'bg-base-content/10 text-base-content font-medium'
+                    ? 'bg-primary/20 text-primary font-semibold'
                     : 'text-base-content/45 hover:text-base-content/80'"
-                  :title="workspace.hint"
+                  :title="workspaceHint(workspace.id, baseBranch)"
                   :aria-pressed="workspaceMode === workspace.id"
                   @click="emit('update:workspace-mode', workspace.id)"
                 >
                   <i :class="workspace.icon" class="text-[10px]"></i>
-                  {{ workspace.label }}
+                  {{ workspaceLabelText(workspace) }}
                 </button>
               </div>
 
-              <!-- Branch: the worktree base, or the branch checked out for `current` -->
-              <div class="flex items-center gap-1.5 min-w-0 max-w-64 rounded-lg border border-base-content/15 bg-base-100/40 px-2 py-1">
-                <i class="fa-solid fa-code-branch text-[10px] text-base-content/40 shrink-0"></i>
-                <select
-                  class="select select-xs w-full border-0 focus:outline-none text-[11px]"
-                  :value="branch || currentBranch"
-                  :title="workspaceMode === 'current'
-                    ? `Branch checked out in the project${currentBranch ? ` (current: ${currentBranch})` : ''}`
-                    : `Base branch of the task worktree${currentBranch ? ` (current: ${currentBranch})` : ''}`"
-                  aria-label="Branch"
-                  @change="emit('update:branch', $event.target.value)"
-                >
-                  <option v-for="name in branchOptions" :key="name" :value="name">
-                    {{ name }}{{ name === currentBranch ? ' · current' : '' }}
-                  </option>
-                </select>
+              <!-- Project: the workspace the ticket is created in. It reuses
+                   the shared `ProjectDetailt` selector (the same picker the
+                   chat toolbar and the sidebar use) instead of a dropdown. -->
+              <div class="shrink-0 w-36 sm:w-44">
+                <ProjectDetailt
+                  :model-value="project"
+                  placeholder="Project"
+                  @select="onProjectSelected"
+                />
               </div>
 
               <!-- Execution tier -->
@@ -214,7 +236,7 @@ defineExpose({ clear })
                 </button>
               </div>
 
-              <span class="text-[10px] text-base-content/30 truncate">{{ workspaceHint(workspaceMode) }}</span>
+              <span class="text-[10px] text-base-content/30 truncate">{{ workspaceHint(workspaceMode, baseBranch) }}</span>
             </div>
           </template>
         </ChatInputBox>

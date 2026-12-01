@@ -264,6 +264,8 @@ the terminal.
 | `CODX_COMPUTER_PUBLISH_VNC` | `1` | Publish VM VNC/8006 on `127.0.0.1` for external clients. |
 | `CODX_COMPUTER_OCR_LANG` | `eng` | Tesseract language(s), e.g. `eng+spa`. |
 | `CODX_BROWSER_IMAGE` / `CODX_BROWSER_NETWORK` | unchanged | Browser container settings. |
+| `CODX_COMPUTER_WEB_READY_TIMEOUT` | `600` | Readiness budget for web IDE images (VSCodium Web chowns its bundle on first boot). |
+| `CODX_DOCKER_PATH_MAP` | auto-detected | Bind-path pairs (`container=daemon,...`) for a daemon that sees different paths than the API. |
 | `CODX_BROWSER_REQUEST_TIMEOUT_SECONDS` | `600` | Long-request budget for `/api/computers` (VM image pull/first boot, long actions). |
 
 ### Advanced settings per session
@@ -302,6 +304,20 @@ before reinstalling macOS. After expanding the disk, macOS may need the two
 The API needs the Docker socket (as for workspaces) and, for VMs, the host must
 expose `/dev/kvm` (and `/dev/net/tun`). VMs are heavy: at least 2 GB RAM and
 32 GB disk per Windows/macOS guest, plus the image pull.
+
+### Bind paths when the API runs in a container (DIND)
+
+The daemon, not the API process, resolves the source of every `-v` mount. In a
+DIND install the daemon sees the wrapper's paths (`/data/projects`) while the
+API sees the nested container's paths (`/home/codx-junior-projects`); passing
+the latter would make Docker create an empty directory and the session would
+start with no profile, no CDP proxy and no project. Before `docker run` the
+manager therefore translates each source with the mapping of the API
+container's own mounts (`docker inspect`), and `CODX_DOCKER_PATH_MAP` overrides
+that detection for a remote daemon. The same step hands the session profile
+(created by the API as root) to the container user (`PUID`/`PGID` = the project
+owner): a root-owned profile makes Chromium exit with
+`chrome_crashpad_handler: --database is required` before it exposes CDP.
 
 ## REST API
 

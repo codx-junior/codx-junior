@@ -311,23 +311,25 @@ def _schedule_session_turn(request: Request, session_id: str) -> bool:
     return True
 
 
-def _schedule_session_turn(request: Request, session_id: str) -> bool:
+def _start_parallel_turn(request: Request, session_id: str) -> bool:
     """
-    Start the first/next turn of a harness session in the background.
+    Run one turn of a session NOW, in parallel with the turn already running.
 
-    The turn is executed by :meth:`HarnessSessionService.run_turn`, which uses
-    the same ``ChatEngine.chat_with_project`` the ``codx-junior-chat`` socket
-    handler reaches (in the task worktree when isolation is available), so
-    streaming, cancellation, crash recovery and the chat events are identical.
-    The HTTP request returns immediately; the client follows the chat socket /
-    harness session endpoint.
+    This is the "Run now" action of a WAITING message: the client badges every
+    message the user wrote while a previous turn was being processed, and this
+    bypasses the single-flight queue of :func:`_schedule_session_turn` so the
+    waiting message is worked on immediately instead of after the running turn.
+
+    A parallel turn is deliberately NOT registered in ``_SESSION_RUNNERS``: it
+    must neither consume the queue (the runner keeps draining the pending flag)
+    nor be mistaken for the runner of the session.
 
     Args:
         request: The FastAPI request (it owns the codx-junior session).
         session_id: Chat id of the harness session.
 
     Returns:
-        True when the turn was scheduled.
+        True when the parallel turn was started.
     """
     chat_session = _session(request)
     try:
@@ -340,10 +342,12 @@ def _schedule_session_turn(request: Request, session_id: str) -> bool:
         )
         task = asyncio.create_task(
             service.run_turn(session_id, chat_session),
-            name=f"harness-session-{session_id}",
+            name=f"harness-session-parallel-{session_id}",
         )
     except Exception as ex:  # pragma: no cover - defensive
-        logger.warning("Harness session: could not start turn %s: %s", session_id, ex)
+        logger.warning(
+            "Harness session: could not start parallel turn %s: %s", session_id, ex
+        )
         return False
 
     _SESSION_TASKS.add(task)
@@ -353,9 +357,9 @@ def _schedule_session_turn(request: Request, session_id: str) -> bool:
         try:
             completed.result()
         except asyncio.CancelledError:  # pragma: no cover - normal stop
-            logger.info("Harness session turn %s was cancelled", session_id)
+            logger.info("Harness parallel turn %s was cancelled", session_id)
         except Exception:  # pragma: no cover - logged, never crashes the API
-            logger.exception("Harness session turn %s failed", session_id)
+            logger.exception("Harness parallel turn %s failed", session_id)
 
     task.add_done_callback(_done)
     return True
@@ -484,6 +488,48 @@ async def harness_session_prompt(
     except Exception as ex:  # pragma: no cover - defensive
         logger.exception("Harness session prompt failed: %s", ex)
         raise HTTPException(status_code=500, detail=str(ex)) from ex
+
+
+class HarnessSessionRunNowRequest(BaseModel):
+    """Body of ``POST /api/harness/sessions/{session_id}/run-now``."""
+
+    message_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Message the user runs now. The turn reads the chat, so every "
+            "waiting message is included; the id is echoed for correlation."
+        ),
+    )
+
+
+@router.post("/harness/sessions/{session_id}/run-now")
+def harness_session_run_now(
+    request: Request,
+    session_id: str,
+    payload: Optional[HarnessSessionRunNowRequest] = None,
+) -> Dict[str, Any]:
+    """
+    Run the WAITING messages of a session now, in parallel with the running turn.
+
+    A message written while the session is working is queued: the runner of the
+    session processes it AFTER the current turn, one after another, so nothing
+    is lost. This action starts an immediate turn on top of the running one
+    without touching that queue, for the user that does not want to wait.
+    """
+    from codx.junior.harness.sessions import HarnessSessionError
+
+    service = _harness_session_service(request)
+    try:
+        service.get(session_id)
+    except HarnessSessionError as ex:
+        raise HTTPException(status_code=404, detail=str(ex)) from ex
+    started = _start_parallel_turn(request, session_id)
+    return {
+        "session_id": session_id,
+        "started": started,
+        "parallel": True,
+        "message_id": getattr(payload, "message_id", None),
+    }
 
 
 class HarnessSessionMergeRequest(BaseModel):

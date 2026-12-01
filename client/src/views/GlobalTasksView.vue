@@ -114,11 +114,15 @@ let searchTimer = null
 // ── Project scope ──────────────────────────────────────────────────────────
 const activeProject = computed(() => $storex.projects.activeProject || null)
 
-// Follow-up is company-scoped and defaults to every project the company
-// defines: its direct links, or the whole catalogue in `all_projects` mode.
-// Unrelated projects of another company are never in this list.
+// The table opens scoped to the CURRENT project only. Preselecting every
+// project of the company made one request read every project of the
+// installation (and every chat in them), which is what made this screen fail
+// to load once there were many tasks. The company-wide review still exists:
+// the company Activity embed asks for it explicitly (showDateFilter).
 function defaultProjectIds() {
-  if ($storex.company?.loaded) return ($storex.company.linkedProjectIds || []).map(String)
+  if (props.showDateFilter && $storex.company?.loaded) {
+    return ($storex.company.linkedProjectIds || []).map(String)
+  }
   const ids = []
   if (activeProject.value?.project_id) ids.push(activeProject.value.project_id)
   return ids

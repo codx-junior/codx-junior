@@ -5,10 +5,16 @@ import { $storex } from '.'
 export const namespaced = true
 
 const EVENT_EXPIRE_SECONDS = 120
+// The event log feeds the `lastEvent` / `wikiEvents` getters and the chats
+// store, so it must not grow with the session: a tab left open kept every
+// socket event of the day in memory (`file`, `chat-turns`, `online-users`,
+// `orchestration`... several per second each).
+const EVENT_LOG_LIMIT = 100
 setInterval(() => $storex.session.tick(), 1000)
 
 import { API } from '../api/api'
 import { publishFileEvent } from '../utils/fileEvents'
+import { handleUiActionEvent, UI_ACTION_EVENT } from '../utils/uiAutomation'
 
 // ── HTTP interceptors ────────────────────────────────────────────────────────
 API.interceptors = {
@@ -131,8 +137,14 @@ export const actions = actionTree(
     },
 
     onEvent({ state }, { event, data }) {
-      console.log("On server message", event, data)
+      // No console.log here: EVERY socket event goes through this action, so a
+      // debug line echoed each payload to the browser console ("On server
+      // message codx-junior-online-users Object", once per event). The bounded
+      // `state.events` log below is the supported way to inspect traffic.
       state.events.push({ event, data, ts: new Date().getTime() })
+      if (state.events.length > EVENT_LOG_LIMIT) {
+        state.events.splice(0, state.events.length - EVENT_LOG_LIMIT)
+      }
       const { codx_path, type, chat } = data
       if (codx_path) {
         data.project = $storex.projects.allProjects?.find(p => p.codx_path === codx_path)
@@ -158,6 +170,15 @@ export const actions = actionTree(
         $storex.orchestration.onSocketEvent(data)
       }
 
+      // ──── FRONTEND AUTOMATION (ui_action tool) ─────────────
+      // A tool cannot reach the DOM: the API publishes the intent and the
+      // client — the one showing the conversation — opens the screen, presses
+      // the element or rings it. Scoped by chat and project inside the
+      // executor, so another tab is never driven. See utils/uiAutomation.js.
+      if (event === UI_ACTION_EVENT) {
+        handleUiActionEvent(data, { storex: $storex })
+      }
+
       // ──── CHAT TURNS (processing / stalled messages) ───────
       // The server publishes the live state of the project's chat turns:
       // a message whose turn stopped making progress is DEAD (hung request,
@@ -167,7 +188,15 @@ export const actions = actionTree(
         $storex.chats.onChatTurnsEvent(data)
       }
       if (type === 'notification') {
-        $storex.ui.addNotification(data)
+        // `type` only ROUTES the event as a notification; `level` is the
+        // severity the API wants painted (info = blue, warning = amber,
+        // error = red). Without it the notice kept the routing type and no bell
+        // panel rendered it. An interrupted turn that is restarted by the API
+        // arrives as `warning`, never as an error.
+        $storex.ui.addNotification({
+          ...data,
+          type: data.level || data.severity || 'info'
+        })
         // A machine raised a handoff (`needs_user`, emitted for login / MFA /
         // captcha / payment approval): refresh the session list so the rail and
         // the chat icon blink right away. The API stays the single source of

@@ -1027,8 +1027,17 @@ class KnowledgeDBLanceDB:
             source = doc.metadata.get(FIELD_SOURCE, "")
             if not source:
                 continue
+            try:
+                file_mtime_ns = int(os.stat(source).st_mtime_ns)
+            except OSError:
+                file_mtime_ns = None
             source_map["sources"][source] = {
                 "last_update": now,
+                # The change detector compares these two fields before it
+                # reads the file. Without them every check had to compute the
+                # md5 of every indexed file.
+                "file_mtime_ns": file_mtime_ns,
+                "file_md5": str(doc.metadata.get("file_md5", "") or ""),
                 "category": doc.metadata.get(FIELD_CATEGORY, "") or "",
                 "keywords": parse_keywords(doc.metadata.get(FIELD_KEYWORDS, [])),
             }
@@ -1848,6 +1857,8 @@ class KnowledgeDBLanceDB:
                     metadata={
                         FIELD_SOURCE: source,
                         FIELD_LAST_UPDATE: entry.get("last_update", 0),
+                        "file_mtime_ns": entry.get("file_mtime_ns"),
+                        "file_md5": entry.get("file_md5", ""),
                         FIELD_CATEGORY: entry.get("category", ""),
                         FIELD_KEYWORDS: entry.get("keywords", []),
                         "project_id": self.settings.project_id,
@@ -1858,6 +1869,24 @@ class KnowledgeDBLanceDB:
         except Exception as ex:
             logger.error(
                 "Error reading project '%s' sources: %s",
+                self.settings.project_name,
+                ex,
+            )
+            return {}
+
+    def get_all_sources_metadata(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Return the raw source-map entries (path -> metadata dict).
+
+        Change detection only needs the last update, mtime and md5 of each
+        source. Building one ``Document`` per source for every check was pure
+        overhead on a large index, so the hot path can use the raw mapping.
+        """
+        try:
+            return dict(self._load_source_map().get("sources", {}))
+        except Exception as ex:
+            logger.error(
+                "Error reading project '%s' source metadata: %s",
                 self.settings.project_name,
                 ex,
             )

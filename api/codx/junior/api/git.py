@@ -111,6 +111,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from codx.junior.engine import commit_log
 from codx.junior.engine.git_commit_message import (
     COMMIT_MESSAGE_MAX_DIFF_CHARS,
 )
@@ -1430,15 +1431,262 @@ def api_git_repo_commit(
 
     Staging failures are returned in ``staging_errors`` without blocking the
     commit of the changes that could be staged.
+
+    Every attempt is recorded in the project commit log (started before git
+    runs, finished with its sha or its error), so a failed commit leaves a trace
+    the user can review in ``GET /git/repo/commit/log``. The response carries the
+    stored attempt in ``commit_log``.
     """
+    engine = _git_engine(request)
     return _ensure_success(
-        _git_engine(request).commit_changes(
+        commit_log.record_commit(
+            engine,
             message=payload.message,
             stage_all=payload.stage_all,
             allow_empty=payload.allow_empty,
             no_verify=payload.skip_ciso,
+            user=commit_log.user_name(user),
+            source="api",
         )
     )
+
+
+@router.get("/git/repo/commit/log")
+def api_git_repo_commit_log(
+    request: Request,
+    limit: int = Query(50, ge=1, le=500),
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Return the recorded commit attempts of the project, newest first.
+
+    Each attempt reports when it started and finished, the project, the
+    repository and the branch, who triggered it, the files (or the commit sha)
+    and the result: ``success``, ``failed`` (with ``error``) or ``running`` for
+    an attempt still in progress or interrupted.
+
+    Args:
+        limit: Maximum number of attempts returned (1-500, default 50).
+
+    Returns:
+        List[dict]: Attempts, newest first.
+
+    Example:
+        GET /api/git/repo/commit/log?limit=5
+
+        [{"id": "commit-20261130-101530-ab12cd", "status": "success",
+          "commit": "a1b2c3d4...", "branch": "main", "files": ["api/x.py"],
+          "started_at": "2026-11-30T10:15:30+00:00",
+          "finished_at": "2026-11-30T10:15:33+00:00", "duration_ms": 2871}]
+    """
+    return commit_log.list_attempts(_git_engine(request).settings, limit=limit)
+
+
+@router.get("/git/repo/commit/log/{attempt_id}")
+def api_git_repo_commit_log_entry(
+    request: Request,
+    attempt_id: str,
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Return one recorded commit attempt.
+
+    Raises:
+        HTTPException: 404 when no attempt carries that id.
+    """
+    attempt = commit_log.get_attempt(_git_engine(request).settings, attempt_id)
+    if not attempt:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Commit attempt not found: {attempt_id}",
+        )
+    return attempt
+
+
+class CisoStampRequest(BaseModel):
+    """Payload to stamp the staged content as CISO-approved for one commit."""
+
+    ttl: int = Field(
+        1800,
+        ge=60,
+        le=86400,
+        description="Seconds the stamp stays usable",
+    )
+
+
+def _ciso_repo_path(request: Request) -> Optional[str]:
+    """
+    Resolve the repository path of the project the request belongs to.
+
+    The pre-commit gate runs in the repository (its working directory is the
+    checkout), but the API serves every project from one process: the CISO
+    helpers must be told which repository to inspect or they would report the
+    status of the directory the API was started in.
+
+    Args:
+        request: The incoming request (identifies the project).
+
+    Returns:
+        Optional[str]: Absolute repository path, or ``None`` when it cannot be
+        resolved (the helpers then fall back to the current directory).
+    """
+    try:
+        engine = _git_engine(request)
+    except Exception:  # pragma: no cover - defensive, request has no project
+        return None
+    for attr in ("repo_path", "project_path", "path"):
+        value = getattr(engine, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    project = getattr(engine, "project", None)
+    for attr in ("abs_project_path", "project_path"):
+        value = getattr(project, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+@router.get("/git/repo/ciso/staged")
+def api_git_repo_ciso_staged(
+    request: Request,
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Report the CISO status of the staged files (the commit panel badge).
+
+    ``state`` is one of ``empty`` (nothing staged), ``clean`` (the commit is
+    allowed), ``findings`` (blocking findings: fix them or stamp the content),
+    ``approved`` (this exact staged content was stamped for one commit) or
+    ``unavailable`` (the gate could not run, ``error`` says why).
+
+    The answer lists the flagged paths and rule ids, never the credential, and
+    the stamp (``approval``) with its remaining lifetime.
+
+    Returns:
+        Dict with 'success', 'state', 'staged', 'blocking', 'findings',
+        'paths', 'rules', 'details', 'fingerprint', 'approval',
+        'approval_applies', 'error' and 'message'.
+
+    Example:
+        GET /api/git/repo/ciso/staged
+
+        200 OK
+        {
+          "success": true,
+          "state": "findings",
+          "staged": true,
+          "blocking": 1,
+          "findings": 2,
+          "paths": ["docs/card.json"],
+          "rules": ["aws-access-key"],
+          "details": [{"path": "docs/card.json", "rule_id": "aws-access-key",
+                       "severity": "high", "category": "secret", "line": 3}],
+          "approval": null,
+          "approval_applies": false,
+          "error": null,
+          "message": "CISO: 1 blocking finding(s) in the staged files ..."
+        }
+    """
+    from codx.junior.security.ciso import precommit
+
+    return precommit.staged_status(_ciso_repo_path(request))
+
+
+@router.post("/git/repo/ciso/staged/approve")
+def api_git_repo_ciso_approve(
+    request: Request,
+    payload: Optional[CisoStampRequest] = None,
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Stamp the CURRENT staged content: a human reviewed it and it may pass once.
+
+    This is the same one-commit approval the ``--approve`` pre-commit flag
+    writes, so once the staged files are stamped the hook no longer blocks and
+    the stamp is spent by that commit. Any later edit changes the fingerprint and
+    the content is reviewed again; nothing is exempt by path.
+
+    Args:
+        payload: Optional ``ttl`` (approval lifetime in seconds).
+
+    Returns:
+        Dict: the CISO status after stamping (same shape as the GET).
+
+    Example:
+        POST /api/git/repo/ciso/staged/approve {"ttl": 1800}
+    """
+    from codx.junior.security.ciso import precommit
+
+    ttl = payload.ttl if payload else precommit.DEFAULT_APPROVAL_TTL
+    return precommit.approve_staged(ttl, _ciso_repo_path(request))
+
+
+@router.post("/git/repo/ciso/staged/revoke")
+def api_git_repo_ciso_revoke(
+    request: Request,
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Drop the stamp of the staged content, so the gate blocks again.
+
+    Returns:
+        Dict: the CISO status after revoking, plus 'revoked'.
+    """
+    from codx.junior.security.ciso import precommit
+
+    return precommit.revoke_staged(_ciso_repo_path(request))
+
+
+@router.get("/git/repo/ciso/severity")
+def api_git_repo_ciso_severity(
+    request: Request,
+    user: CodxUser = Depends(get_authenticated_user),
+):
+    """
+    Report the CISO severity of every file changed in the working tree.
+
+    The changes tree shows the staged and not-staged files, and this endpoint
+    says which of them carry a finding: the Git view paints a badge only for
+    ``medium``, ``high`` and ``critical``, because a ``low`` warning next to a
+    filename is noise and never stops a commit.
+
+    The staged files are read from the index (what the next commit carries) and
+    the others from disk, so a staged credential is still flagged after the file
+    was edited. Only the rule ids, the severity and the location are returned:
+    the matched content is never reproduced.
+
+    Returns:
+        Dict with 'success', 'error', 'scanned', 'skipped', 'truncated',
+        'staged', 'worktree' and 'files' (path -> severity, rules, groups,
+        findings, blocking).
+
+    Example:
+        GET /api/git/repo/ciso/severity
+
+        200 OK
+        {
+          "success": true,
+          "error": null,
+          "scanned": 4,
+          "skipped": 0,
+          "truncated": false,
+          "staged": 3,
+          "worktree": 1,
+          "files": {
+            "config.py": {"path": "config.py", "severity": "critical",
+                          "rules": ["secret.openai-key"], "groups": ["staged"],
+                          "findings": 1, "blocking": true}
+          }
+        }
+    """
+    from codx.junior.security.ciso import changes as ciso_changes
+
+    settings = None
+    try:
+        settings = _git_engine(request).settings
+    except Exception:  # pragma: no cover - defensive, request has no project
+        settings = None
+    return ciso_changes.scan_changed_files(_ciso_repo_path(request), settings=settings)
 
 
 @router.post("/git/repo/merge")

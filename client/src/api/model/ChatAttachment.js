@@ -111,9 +111,29 @@ function canvasToBlob(canvas, mime) {
  * @param {File} file Original file.
  * @return {Promise<File>} A provider-safe file (PNG/JPEG), or the original one.
  */
+/**
+ * True when the picture comes from a device that cannot be trusted about the
+ * format it reports (phones and tablets).
+ *
+ * @return {boolean}
+ */
+function isMobileImageSource() {
+  if (typeof navigator === 'undefined') return false
+  if (navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean') {
+    return navigator.userAgentData.mobile
+  }
+  return /Android|iPhone|iPad|iPod|Mobile|Silk/i.test(navigator.userAgent || '')
+}
+
 export async function normalizeImageFile(file) {
   if (!file || !looksLikeImage(file)) return file
-  if (isVisionImageType(file.type)) return file
+  // A phone reports whatever it has: a gallery screenshot can arrive labelled
+  // `image/png`/`image/jpeg` while carrying HEIC bytes, an exotic chunk list or
+  // an ICC profile the vision model cannot decode. Re-encoding through a canvas
+  // and reading the bytes again — exactly what the attachment editor does — is
+  // what makes those pictures usable, so on mobile EVERY picture takes that
+  // path instead of being stored verbatim.
+  if (!isMobileImageSource() && isVisionImageType(file.type)) return file
 
   let decoded
   try {

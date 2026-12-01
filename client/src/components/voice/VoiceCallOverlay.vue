@@ -50,7 +50,7 @@
         class="flex max-h-full w-full flex-col overflow-hidden rounded-t-3xl border border-base-content/10 bg-base-100 shadow-2xl sm:max-w-2xl sm:rounded-3xl"
         role="dialog"
         aria-modal="true"
-        :aria-label="isCallRunning ? 'Voice conversation' : 'Voice conversation setup'"
+        :aria-label="isCallRunning ? 'codx-junior assistant' : 'codx-junior assistant setup'"
       >
         <!-- ═════════════ CONNECTING ═════════════ -->
         <template v-if="isConnecting">
@@ -72,13 +72,16 @@
         <template v-else-if="!isCallRunning && !isEndedSummary">
           <header class="flex items-start justify-between gap-3 border-b border-base-content/10 px-5 py-4">
             <div class="flex items-center gap-3">
-              <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-codx-primary/15 text-codx-primary">
-                <i class="fa-solid fa-phone-volume text-lg"></i>
-              </span>
+              <img
+                src="/assistant-orb.png"
+                alt=""
+                class="h-11 w-11 rounded-2xl object-cover ring-1 ring-codx-primary/30"
+                draggable="false"
+              />
               <div>
-                <h2 class="text-base font-semibold">Voice conversation</h2>
+                <h2 class="text-base font-semibold">codx-junior assistant</h2>
                 <p class="text-xs text-base-content/60">
-                  Talk to codx-junior and hear the answers. Everything is saved in the chat.
+                  Ask about projects, task status, settings or support. I can act while we talk, and everything is saved in the chat.
                 </p>
               </div>
             </div>
@@ -156,7 +159,7 @@
                       <i :class="session.status === 'active' ? 'fa-solid fa-phone' : 'fa-solid fa-phone-slash'"></i>
                     </span>
                     <span class="min-w-0 flex-1">
-                      <span class="block truncate text-sm">{{ session.title || 'Voice conversation' }}</span>
+                      <span class="block truncate text-sm">{{ session.title || 'codx-junior assistant' }}</span>
                       <span class="block truncate text-[11px] text-base-content/50">
                         {{ session.last_user_text || session.chat_id }}
                         · {{ formatDate(session.updated_at) }}
@@ -180,6 +183,24 @@
                 </option>
               </select>
             </label>
+
+            <!-- Conversation profile: the role the assistant speaks as. Empty
+                 inherits the chat's own profile, so a call started inside a task
+                 keeps its team. -->
+            <label class="flex items-center gap-3 rounded-xl border border-base-content/10 px-3 py-2 text-xs">
+              <i class="fa-solid fa-user-tie text-base-content/50"></i>
+              <span class="shrink-0">Profile</span>
+              <select
+                class="select select-bordered select-xs ml-auto max-w-[55%]"
+                :value="$voice.profile"
+                @change="$voice.setProfile($event.target.value)"
+              >
+                <option value="">Chat profile</option>
+                <option v-for="profile in profileOptions" :key="profile.name" :value="profile.name">
+                  {{ profile.name }}
+                </option>
+              </select>
+            </label>
           </div>
         </template>
 
@@ -198,6 +219,7 @@
                 <span class="tabular-nums">{{ elapsedLabel }}</span>
                 <span>·</span>
                 <span class="truncate">{{ callChatName }}</span>
+                <span v-if="$voice.profileName" class="truncate">· {{ $voice.profileName }}</span>
                 <span v-if="!$voice.isOnCallChat" class="text-warning">· viewing another chat</span>
               </div>
             </div>
@@ -217,9 +239,21 @@
             </button>
           </header>
 
-          <div class="min-h-0 flex-1 overflow-y-auto">
+          <div class="relative min-h-0 flex-1 overflow-y-auto">
+            <!-- Product call-session artwork, used as a quiet backdrop. The
+                 image is decorative: the live orb, captions and status remain
+                 the source of truth. -->
+            <img
+              src="/assistant-call-bg.png"
+              alt=""
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-x-0 top-0 h-80 w-full object-cover opacity-[0.12]"
+              draggable="false"
+            />
+            <div class="pointer-events-none absolute inset-x-0 top-0 h-80 bg-gradient-to-b from-base-100/0 via-base-100/55 to-base-100"></div>
+
             <!-- Voice orb -->
-            <div class="flex flex-col items-center px-5 pb-2 pt-6">
+            <div class="relative flex flex-col items-center px-5 pb-2 pt-6">
               <div
                 class="voice-orb relative flex h-28 w-28 items-center justify-center rounded-full"
                 :class="orbClass"
@@ -248,8 +282,24 @@
               </div>
             </div>
 
-            <!-- Captions -->
-            <div v-if="$voice.captions" class="mx-auto max-w-xl space-y-2 px-5 pb-4">
+            <!-- Captions — newest first.
+                 The list has a fixed maximum height and scrolls internally, so
+                 the last two exchanges are always visible without scrolling.
+                 The order is inverted in `captionMessages` (data) instead of
+                 with `column-reverse`: that keeps the scroll anchor at the real
+                 top edge and avoids the jumps column-reverse produces. -->
+            <div
+              v-if="$voice.captions"
+              ref="captions"
+              class="voice-captions mx-auto w-full max-w-xl px-5 pb-4"
+            >
+              <div
+                v-if="$voice.interim"
+                class="ml-8 rounded-xl bg-primary/5 px-3 py-2 text-sm italic text-base-content/60"
+              >
+                <span class="mb-0.5 block text-[10px] uppercase tracking-wide text-base-content/40">You</span>
+                {{ $voice.interim }}
+              </div>
               <div
                 v-for="message in captionMessages"
                 :key="message.doc_id || message.id"
@@ -259,17 +309,12 @@
                   : 'mr-8 bg-base-200/70 text-base-content/90'"
               >
                 <span class="mb-0.5 block text-[10px] uppercase tracking-wide text-base-content/45">
-                  {{ message.role === 'user' ? 'You' : 'codx-junior' }}
+                  {{ message.role === 'user' ? 'You' : ($voice.profileName || 'codx-junior') }}
                 </span>
                 <span class="whitespace-pre-wrap break-words">{{ shortText(message.content) }}</span>
               </div>
-              <div v-if="$voice.interim" class="ml-8 rounded-xl bg-primary/5 px-3 py-2 text-sm italic text-base-content/60">
-                <span class="mb-0.5 block text-[10px] uppercase tracking-wide text-base-content/40">You</span>
-                {{ $voice.interim }}
-              </div>
               <div v-if="!captionMessages.length && !$voice.interim" class="py-3 text-center text-xs text-base-content/50">
-                Say something like “show me the task board” or “switch to the payments task”.
-                You can interrupt me while I am speaking.
+                Talk naturally. If you speak while I am thinking or answering, I stop and listen.
               </div>
             </div>
 
@@ -349,9 +394,12 @@
         <template v-else-if="isEndedSummary">
           <header class="flex items-center justify-between gap-3 border-b border-base-content/10 px-5 py-4">
             <div class="flex items-center gap-3">
-              <span class="flex h-11 w-11 items-center justify-center rounded-2xl bg-base-content/10 text-base-content/60">
-                <i class="fa-solid fa-phone-slash"></i>
-              </span>
+              <img
+                src="/assistant-icon.png"
+                alt=""
+                class="h-11 w-11 rounded-2xl object-cover ring-1 ring-base-content/10 opacity-80"
+                draggable="false"
+              />
               <div>
                 <h2 class="text-base font-semibold">Call ended</h2>
                 <p class="text-xs text-base-content/60">{{ callChatName }} · {{ elapsedLabel }}</p>
@@ -462,6 +510,11 @@
 
 <script>
 import { languageLabel, SPEECH_LANGUAGE_OPTIONS } from '@/config/languages'
+import {
+  captionList,
+  captionScrollTarget,
+  captionsSignature
+} from '@/utils/voice/captions'
 
 export default {
   data() {
@@ -492,7 +545,7 @@ export default {
       return this.$voice.chat
     },
     callChatName() {
-      return this.callChat?.name || this.$voice.session?.title || 'Voice conversation'
+      return this.callChat?.name || this.$voice.session?.title || 'codx-junior assistant'
     },
     callTitle() {
       return this.callChat?.name || this.$voice.session?.title || this.callChatName
@@ -504,9 +557,14 @@ export default {
       return languageLabel(this.$voice.language) || this.$voice.language
     },
     captionMessages() {
-      return (this.$voice.callMessages || []).filter(message =>
-        ['user', 'assistant'].includes(message.role) && (message.content || '').trim()
-      )
+      // Newest first: the voice window shows the latest exchange at the top and
+      // the older ones are reached by scrolling down.
+      return captionList(this.$voice.callMessages)
+    },
+    // Shape of the caption list, used to keep the reading position stable when
+    // a new message is inserted at the top.
+    captionSignature() {
+      return captionsSignature(this.captionMessages, this.$voice.interim)
     },
     filteredSwitchChats() {
       const query = (this.switchSearch || '').toLowerCase().trim()
@@ -570,15 +628,59 @@ export default {
         options.unshift({ value: current, label: languageLabel(current) })
       }
       return options
+    },
+    profileOptions() {
+      try {
+        return this.$storex?.profiles?.profiles || []
+      } catch (error) {
+        return []
+      }
+    }
+  },
+  watch: {
+    '$voice.open'(open) {
+      if (open) this.ensureProfiles()
+    },
+    // New rows are inserted ABOVE the visible ones (newest first). When the user
+    // has scrolled down into the history, compensate by the grown height so the
+    // message being read does not jump. At the top nothing is compensated: the
+    // new message is exactly what must be seen.
+    captionSignature() {
+      const list = this.$refs.captions
+      if (!list) return
+      const scrollTop = list.scrollTop
+      const scrollHeight = list.scrollHeight
+      if (scrollTop <= 0) return
+      this.$nextTick(() => {
+        const node = this.$refs.captions
+        if (!node) return
+        const next = captionScrollTarget({
+          scrollTop,
+          scrollHeight,
+          nextScrollHeight: node.scrollHeight
+        })
+        if (next !== null) node.scrollTop = next
+      })
     }
   },
   mounted() {
     window.addEventListener('keydown', this.onKeyDown)
+    this.ensureProfiles()
   },
   beforeUnmount() {
     window.removeEventListener('keydown', this.onKeyDown)
   },
   methods: {
+    async ensureProfiles() {
+      const project = this.$storex?.projects?.activeProject
+      if (!project) return []
+      try {
+        return await this.$storex.profiles.loadProjectProfiles(project)
+      } catch (error) {
+        console.warn('[voice] could not load profiles', error)
+        return []
+      }
+    },
     onKeyDown(event) {
       if (event.key !== 'Escape') return
       const tag = String(event.target?.tagName || '').toUpperCase()
@@ -603,10 +705,15 @@ export default {
       return this.$voice.sendTyped(value)
     },
     speakLast() {
-      if (this.$voice.status === 'speaking') return this.$voice.stopSpeaking()
+      if (this.$voice.responding || this.$voice.status === 'speaking') {
+        return this.$voice.stopSpeaking()
+      }
       if (['thinking', 'transcribing', 'switching'].includes(this.$voice.status)) return
       const last = this.$voice.lastReply
-      return this.$voice.speak({ text: last?.content || 'There is nothing to repeat yet.', force: true })
+      const fallback = String(this.$voice.language || '').toLowerCase().startsWith('es')
+        ? 'Todavía no hay nada que repetir.'
+        : 'There is nothing to repeat yet.'
+      return this.$voice.speak({ text: last?.content || fallback, force: true })
     },
     bringCallHere() {
       const chat = this.$chats.activeChat
@@ -656,6 +763,28 @@ export default {
 </script>
 
 <style scoped>
+/* Caption list: fixed maximum height with internal scrolling. `min-height`
+   guarantees that at least the last two exchanges are visible without
+   scrolling; older ones are reached scrolling down. Newest message on top. */
+.voice-captions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 45vh;
+  min-height: 8.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 640px) {
+  .voice-captions {
+    max-height: 38vh;
+    min-height: 7.5rem;
+  }
+}
+
 .voice-orb {
   border: 1px solid currentColor;
   transition: background-color 0.2s ease, color 0.2s ease;

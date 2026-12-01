@@ -71,6 +71,10 @@ export const state = () => ({
     preview: 37
   },
   sidebarCollapsed: false,
+  // Width of the project settings navigation bar. Collapsed = icon rail
+  // (icons only, labels in tooltips); expanded = icons + labels. Kept apart
+  // from `sidebarCollapsed` so both bars can be toggled independently.
+  projectSettingsCollapsed: false,
   // Mobile launcher (the "More" sheet). Unlike `sidebarCollapsed`, this is a
   // transient UI state: it is always reset to false when persisted/restored.
   mobileMenuOpen: false,
@@ -490,6 +494,12 @@ export const mutations = mutationTree(state, {
     state.sidebarCollapsed = collapsed
     $storex.ui.saveState()
   },
+  // Collapse/expand the project settings bar (icon rail / full bar).
+  // Persisted through the `uiState` snapshot like the shell sidebar.
+  setProjectSettingsCollapsed(state, collapsed) {
+    state.projectSettingsCollapsed = Boolean(collapsed)
+    $storex.ui.saveState()
+  },
   // ── Sidebar collapse controls ────────────────────────────────────────────
   // Clicking the arrow on DesktopSidebar.vue flips these; App.vue drives the
   // mobile overlay with them too. They all funnel through the persisted
@@ -565,7 +575,7 @@ export const mutations = mutationTree(state, {
    *
    * @param {string} filePath Project relative (or absolute) file path.
    */
-  openFileViewer({ state }, filePath) {
+  openFileViewer(state, filePath) {
     const path = String(filePath || '').trim()
     if (!path) return
     if ($storex.ui.isDesktopMode) {
@@ -577,7 +587,7 @@ export const mutations = mutationTree(state, {
     // when the same file is requested twice.
     state.filePreview = { filePath: path }
   },
-  closeFileViewer({ state }) {
+  closeFileViewer(state) {
     state.filePreview = null
   },
   openViewEditor(state, view = null) {
@@ -891,6 +901,12 @@ export const actions = actionTree(
     // Open the Task Manager directly on the Planning view.
     openPlanning() {
       $storex.ui.openApp('planning')
+    },
+
+    // Open the Work overview: the recap of the last X days is the ENTRY POINT
+    // of the work area and hands the manager over to Planning.
+    openWorkOverview() {
+      $storex.ui.openApp('work-overview')
     },
 
     openWiki() {

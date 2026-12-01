@@ -37,6 +37,24 @@ export const tasksModule = (API) => ({
     return API.get(`${BASE}${toQuery(params)}`)
   },
 
+  /**
+   * Real-time roadmap, pace prediction and early alarms of the Planning view.
+   * Same rows as `list()` for the same scope, so the numbers always agree.
+   * @param {Object} params - project_id, project_ids, horizon_days,
+   *   velocity_window_days.
+   */
+  plan(params = {}) {
+    return API.get(`${BASE}/plan${toQuery(params)}`)
+  },
+
+  /**
+   * Period recap of the work area (Work overview screen).
+   * @param {Object} params - project_id, project_ids, days, limit.
+   */
+  overview(params = {}) {
+    return API.get(`${BASE}/overview${toQuery(params)}`)
+  },
+
   /** Teams that can own a board (cheap: no board/task scan). */
   teams() {
     return API.get(`${BASE}/teams`)

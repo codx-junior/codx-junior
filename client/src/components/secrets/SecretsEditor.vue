@@ -559,14 +559,18 @@ export default {
         <label class="label-text block mb-1">Value</label>
         <input
           v-model="form.value"
-          type="password"
-          autocomplete="new-password"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
           class="input input-sm input-bordered w-full font-mono"
           placeholder="leave empty to declare the name only"
         />
         <div class="text-xs text-base-content/60 mt-1">
-          Never paste a value in a chat: it would be stored in the conversation, the index and
-          the provider logs. It is written here and never returned.
+          The value is visible while you type it, so you can check it: type it here, never in a
+          chat (a chat would store it in the conversation, the index and the provider logs). It is
+          written to the encrypted vault and never returned by any endpoint.
         </div>
       </div>
 

@@ -265,20 +265,33 @@ function isDeclared(route: string, declared: string[]): boolean {
 
 /**
  * Routes the docs claim but deliberately do not publish in a REST table. Every entry
- * carries a reason; the route waives everything below it. Keep this list short — an
- * entry a table could carry is a hole in the guard.
+ * carries a reason and waives **exactly that route**, segment for segment: a waiver
+ * never covers the routes below it (see `isWaived`). Every route named here is a
+ * concrete path the pages actually claim; keep this list short — an entry a table
+ * could carry is a hole in the guard.
  */
 const UNPUBLISHED_ROUTE_WAIVERS: Array<{ route: string; reason: string }> = [
   { route: '/api/users/login', reason: 'auth entry point, prose only in features/api.md' },
   { route: '/api/settings', reason: 'project settings object, narrated in features/slack-whatsapp-integration.md' },
-  { route: '/api/global', reason: 'global settings object, narrated in features/slack-whatsapp-integration.md' },
-  { route: '/api/profiles', reason: 'per-profile voice endpoints, narrated in features/profiles.md (no table)' },
+  {
+    route: '/api/profiles/{}/voice',
+    reason:
+      'read the effective voice of a profile, narrated in features/profiles.md:86 (no table); named explicitly because a waiver no longer covers its subtree',
+  },
+  {
+    route: '/api/profiles/{}/voice/preview',
+    reason:
+      'render a voice sample for a profile, narrated in features/profiles.md:87 (no table); named explicitly because a waiver no longer covers its subtree',
+  },
   { route: '/api/health', reason: 'wiki/theme health probe (features/wiki.md), not a product route' },
   { route: '/api/site', reason: 'wiki/theme sitemap feed (features/wiki.md), not a product route' },
   { route: '/api/page', reason: 'wiki/theme page index (features/wiki.md), not a product route' },
   { route: '/api/assistant', reason: 'wiki AI assistant (features/wiki.md), not a product route' },
-  { route: '/api/traefik', reason: 'Traefik config feed, infrastructure endpoint (features/workspaces.md)' },
-  { route: '/api/kanban', reason: 'board search endpoint, narrated in features/kanban.md' },
+  {
+    route: '/api/kanban/search',
+    reason:
+      'project-wide task search, narrated in features/kanban.md:94 (no table); named explicitly because a waiver no longer covers its subtree',
+  },
   {
     route: '/api/chats/message',
     reason:
@@ -289,22 +302,71 @@ const UNPUBLISHED_ROUTE_WAIVERS: Array<{ route: string; reason: string }> = [
     reason:
       'create-task-from-chat endpoint narrated in features/ciso.md; no page publishes a chats route table',
   },
-  { route: '/api/tasks', reason: 'boards + teams snapshot, narrated in features/kanban.md' },
-  { route: '/api/teams', reason: 'team generation proposal, narrated in features/autonomous-agents.md' },
-  {
-    route: '/api/companies',
-    reason:
-      'company shell: /security is served by the CISO router and /actors by the actors router; the company-spaces table only declares space/file routes',
-  },
   { route: '/api/external/settings', reason: 'external-actors settings, narrated in features/external-actors.md' },
+  {
+    route: '/api/teams/generate/suggest',
+    reason:
+      'suggest a team from a goal, narrated in features/autonomous-agents.md; no page publishes a teams route table',
+  },
+  {
+    route: '/api/teams/generate/apply',
+    reason:
+      'apply a suggested team, narrated in features/autonomous-agents.md; no page publishes a teams route table',
+  },
+  {
+    route: '/api/companies/{}/actors',
+    reason:
+      'company actors listing, narrated in features/autonomous-agents.md; the company-spaces table only declares space/file routes',
+  },
+  {
+    route: '/api/companies/{}/security',
+    reason:
+      'company security posture, narrated in features/ciso.md; the CISO page publishes no REST table',
+  },
+  {
+    route: '/api/companies/{}/security/scan',
+    reason:
+      'run a security scan for a company, narrated in features/ciso.md; the CISO page publishes no REST table',
+  },
+  {
+    route: '/api/tasks/boards',
+    reason:
+      'board CRUD (GET lists, PUT replaces), narrated in features/kanban.md; the kanban page publishes no tasks route table',
+  },
+  {
+    route: '/api/v1/conversations/{}',
+    reason:
+      'versioned conversation read for personal access tokens, narrated in features/personal-access-tokens.md; that page publishes no REST table',
+  },
+  {
+    route: '/api/quality/review',
+    reason:
+      'guardian review of a change, narrated in features/quality-guardians.md; that page publishes no REST table',
+  },
+  {
+    route: '/api/global/settings',
+    reason:
+      'global settings payload, narrated in features/slack-whatsapp-integration.md; that page publishes no settings route table',
+  },
+  {
+    route: '/api/traefik/config',
+    reason:
+      'rendered Traefik configuration, narrated in features/workspaces.md; infrastructure endpoint with no REST table',
+  },
 ]
 
+/**
+ * A waiver excuses the exact route it names and nothing else. Matching by prefix let
+ * any claim below a waived resource through (`/api/tasks/...`, `/api/companies/...`,
+ * `/api/chats/...`), so a wrong prose claim under those resources could never fail the
+ * guard (card d0908965). A route that is genuinely claimed and unpublished therefore
+ * needs its own entry in `UNPUBLISHED_ROUTE_WAIVERS`.
+ */
 function isWaived(route: string): boolean {
   const claim = routeSegments(route)
-  return UNPUBLISHED_ROUTE_WAIVERS.some((waiver) => {
-    const waived = routeSegments(waiver.route)
-    return waived.length <= claim.length && segmentsMatch(claim.slice(0, waived.length), waived)
-  })
+  return UNPUBLISHED_ROUTE_WAIVERS.some((waiver) =>
+    segmentsMatch(claim, routeSegments(waiver.route)),
+  )
 }
 
 const CLAIM_PATTERN = new RegExp(
@@ -372,6 +434,26 @@ function publishedRoutes(): string[] {
   return [...routes]
 }
 
+/**
+ * Every `/api/...` literal that appears anywhere in a published feature page, with the
+ * path parameters normalised. A page can document a route without a `METHOD` prefix for
+ * the claim scanner to see — the personal-access-token page writes
+ * `/api/v1/conversations/<id>` inside a `curl` line — and a waiver for such a route is
+ * still justified.
+ */
+function mentionedRoutes(): string[] {
+  const routes = new Set<string>()
+  for (const page of featurePages()) {
+    if (isExcluded(page)) continue
+    const source = readFileSync(join(ROOT, page), 'utf8')
+    for (const token of source.match(ROUTE_TOKEN) ?? []) {
+      if (!token.startsWith('/api/')) continue
+      routes.add(normalizeRoute(token))
+    }
+  }
+  return [...routes]
+}
+
 /** Every `METHOD /api/...` claim written in the published feature pages. */
 function featureRouteClaims(): RouteClaim[] {
   const claims: RouteClaim[] = []
@@ -432,6 +514,52 @@ describe('T4 — every route claimed in the feature pages is published in a rout
       'Every computer session also exposes `POST /api/computers/{id}/screenshot` ' +
       'and `GET /api/computers/{id}/cost`; `/api/browsers` is a backwards-compatible alias.'
     expect(uncovered(claimsInSource('fixture', corrected), publishedRoutes())).toEqual([])
+  })
+
+  it('a waiver covers exactly its own route, never the subtree below it (card d0908965)', () => {
+    // The 16 prefix waivers (`/api/tasks`, `/api/companies`, `/api/profiles`, ...) absorbed
+    // any claim written under them, so the guard could not fail on a wrong prose route below
+    // a waived resource.
+    expect(isWaived('/api/tasks/boards'), 'the exact waived route must stay waived').toBe(true)
+    expect(isWaived('/api/tasks/boards/{}'), '/api/tasks/boards must not waive its subtree').toBe(false)
+    expect(isWaived('/api/chats/message'), 'the exact waived route must stay waived').toBe(true)
+    expect(isWaived('/api/chats/message/extra'), '/api/chats/message must not waive its subtree').toBe(false)
+    expect(isWaived('/api/companies/{}/actors'), 'the exact waived route must stay waived').toBe(true)
+    expect(
+      isWaived('/api/companies/{}/actors/{}'),
+      '/api/companies/*/actors must not waive its subtree',
+    ).toBe(false)
+  })
+
+  it('no waiver is dead weight: every waived route is still named by a published page (card d0908965)', () => {
+    // A stale waiver is a hole: the next wrong prose claim written under that exact
+    // route would be silently excused. Every entry must still name a route some page
+    // really documents — as a prose claim, as a row of a published REST table, or as a
+    // literal path in a curl line that carries no METHOD prefix.
+    const declared = publishedRoutes()
+    const claimed = new Set(featureRouteClaims().map((claim) => claim.route))
+    const mentioned = mentionedRoutes()
+    expect(mentioned.length, 'the `/api/...` mention scan is broken — every waiver would look dead').toBeGreaterThan(
+      50,
+    )
+    const dead = UNPUBLISHED_ROUTE_WAIVERS.filter(
+      (waiver) =>
+        !claimed.has(waiver.route) &&
+        !isDeclared(waiver.route, declared) &&
+        !mentioned.some((route) => segmentsMatch(routeSegments(waiver.route), routeSegments(route))),
+    ).map((waiver) => waiver.route)
+    expect(dead, `waivers no published page mentions — delete them: ${dead.join(', ')}`).toEqual([])
+  })
+
+  it('fails a wrong claim under a waived prefix (end to end, through `uncovered`)', () => {
+    // Two segments below a published resource (`/api/companies/{}`), so `isDeclared`'s
+    // one-segment tolerance cannot excuse it either: only the waiver could, and a waiver
+    // is exact now.
+    const wrong =
+      'Create the space: `POST /api/companies/{id}/nuke/now` — previously excused by the `/api/companies` prefix waiver.'
+    expect(
+      uncovered(claimsInSource('fixture', wrong), publishedRoutes()).map((claim) => claim.route),
+    ).toEqual(['/api/companies/{}/nuke/now'])
   })
 })
 

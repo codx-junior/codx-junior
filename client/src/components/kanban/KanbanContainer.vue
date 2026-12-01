@@ -16,7 +16,7 @@ import ChatView from '@/views/ChatView.vue'
     </transition>
 
     <!-- Main content area -->
-    <div class="w-full h-full flex flex-col overflow-hidden" :class="isMobile ? '' : 'p-2'">
+    <div class="w-full h-full flex flex-col overflow-hidden" data-ui="kanban-board" :class="isMobile ? '' : 'p-2'">
 
       <!-- Kanban list -->
       <transition name="slide-left">

@@ -63,6 +63,14 @@ SCOPE_CHAT = "chat:write"
 SCOPE_MODELS = "models:read"
 SCOPE_PROFILES = "profiles:read"
 SCOPE_PROJECTS = "projects:read"
+#: Use the codx-junior MCP server in read mode (projects, boards, tasks,
+#: profiles). The token still needs a project binding: the MCP server never
+#: guesses which project a machine credential may touch.
+SCOPE_API_READ = "api:read"
+#: Mutate codx-junior through the MCP server (create/update/delete boards,
+#: columns and tasks). Read access is implied by the MCP server: a token that
+#: can write can also discover the project it writes to.
+SCOPE_API_WRITE = "api:write"
 SCOPE_WILDCARD = "*"
 
 #: Every scope this build understands. ``*`` grants all of them.
@@ -71,6 +79,8 @@ PAT_SCOPES: Tuple[str, ...] = (
     SCOPE_MODELS,
     SCOPE_PROFILES,
     SCOPE_PROJECTS,
+    SCOPE_API_READ,
+    SCOPE_API_WRITE,
 )
 DEFAULT_PAT_SCOPES: Tuple[str, ...] = (SCOPE_CHAT,)
 
@@ -95,6 +105,22 @@ PAT_SCOPE_CATALOG: Tuple[Dict[str, str], ...] = (
         "id": SCOPE_PROJECTS,
         "label": "Read projects",
         "description": "Read the project the token is bound to.",
+    },
+    {
+        "id": SCOPE_API_READ,
+        "label": "Read through the MCP API",
+        "description": (
+            "List projects, boards, columns, tasks and profiles through the "
+            "codx-junior MCP server."
+        ),
+    },
+    {
+        "id": SCOPE_API_WRITE,
+        "label": "Change codx-junior through the MCP API",
+        "description": (
+            "Create, update and delete boards, columns and tasks through the "
+            "codx-junior MCP server."
+        ),
     },
 )
 

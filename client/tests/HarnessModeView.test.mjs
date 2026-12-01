@@ -32,7 +32,27 @@ test('every navigation helper goes through the guard', () => {
   assert.match(view, /function selectSession\([\s\S]*?syncRoute\(\{ \.\.\.route\.query, session: sessionId \}\)/)
   assert.match(view, /function newSession\(\)[\s\S]*?syncRoute\(\{\}\)/)
   assert.match(view, /function closeSession\(\)[\s\S]*?syncRoute\(\{\}\)/)
-  assert.match(view, /await syncRoute\(\{\}, \{ \.\.\.route\.params, projectName: target\.project_name \}\)/)
+  // The composer project selector is NOT a navigation helper any more: it adds a
+  // WORKING project instead of switching the active one (see the next test).
+  assert.match(view, /function selectProject\([\s\S]*?\$storex\.harness\.addWorkingProject\(projectId\)/)
+})
+
+test('the project selector sets a working project, never the active one', () => {
+  const view = read('src/views/HarnessModeView.vue')
+
+  // Choosing a project appends a node to the left bar and targets the ticket.
+  assert.match(view, /function selectProject\([\s\S]*?\$storex\.harness\.addWorkingProject\(projectId\)/)
+  assert.match(view, /function selectProject\([\s\S]*?workingProjectId\.value = projectId/)
+  // It must not switch the active project any more.
+  assert.doesNotMatch(
+    view,
+    /function selectProject\([\s\S]{0,900}?activeProjectChanged/,
+    'selectProject must not switch the active project'
+  )
+  // The ticket is created in the composer project (a working/child project).
+  assert.match(view, /project_id: composerProject\.value\?\.project_id \|\| undefined/)
+  // The working projects are restored per active project.
+  assert.match(view, /\$storex\.harness\.restoreWorkingProjects\(projectId\)/)
 })
 
 test('the diagnostics panel is opened as an app, never by pushing a route', () => {

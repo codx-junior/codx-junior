@@ -28,5 +28,28 @@ export const featuresModule = (API) => ({
    */
   get() {
     return API.get(BASE)
+  },
+
+  /**
+   * Preset maintenance catalog (admin only).
+   *
+   * `GET /api/features/presets` returns every switchable preset, which one is
+   * in charge (and whether it comes from the installer or from Global
+   * Settings), the feature catalog grouped by area and the manifest identity.
+   */
+  presets() {
+    return API.get(`${BASE}/presets`)
+  },
+
+  /**
+   * Switch the preset of this installation (admin only).
+   *
+   * @param {{profile: string, features?: string[]}} payload
+   *   `profile` is a preset id (`install`, `all`, `core`, ...) or `custom`;
+   *   `features` is only read for `custom`.
+   * @returns {Promise<Object>} The fresh catalog payload.
+   */
+  savePreset(payload) {
+    return API.put(`${BASE}/presets`, payload)
   }
 })

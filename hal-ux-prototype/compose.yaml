@@ -1,0 +1,28 @@
+name: codx-junior-hal-ux
+
+services:
+  hal-ux:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: codx-junior-hal-ux:local
+    container_name: codx-junior-hal-ux
+    ports:
+      - "${HAL_UX_PORT:-4173}:80"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    labels:
+      com.codx-junior.prototype: "hal-ux"
+      com.codx-junior.backend: "mocked"

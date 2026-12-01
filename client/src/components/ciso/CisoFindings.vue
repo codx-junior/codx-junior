@@ -28,7 +28,7 @@ const props = defineProps({
   scanId: { type: String, default: '' }
 })
 
-const emit = defineEmits(['open-scan', 'open-chat'])
+const emit = defineEmits(['open-scan', 'open-chat', 'task-created'])
 
 const scans = ref([])
 const selectedScanId = ref('')
@@ -53,6 +53,7 @@ const taskDialog = ref(false)
 const taskCreating = ref(false)
 const taskError = ref('')
 const taskResult = ref(null)
+const taskStarted = ref(false)
 const taskForm = ref({ name: '', board: 'kanban', column: 'tasks', priority: 'high' })
 const askingCiso = ref(false)
 
@@ -132,6 +133,7 @@ function openTaskDialog() {
   if (!selectedCount.value) return
   taskError.value = ''
   taskResult.value = null
+  taskStarted.value = false
   const scope = scan.value?.scope ? scopeLabel(scan.value.scope) : 'security scan'
   taskForm.value = {
     name: `CISO: fix ${selectedCount.value} finding(s) from ${scope}`,
@@ -146,6 +148,7 @@ function closeTaskDialog() {
   if (taskCreating.value) return
   taskDialog.value = false
   taskError.value = ''
+  taskStarted.value = false
 }
 
 function cleanFindingText(value, limit = 1200) {
@@ -214,14 +217,21 @@ async function createTask() {
     const payload = {
       name,
       description: taskDescription(),
-      board: taskForm.value.board || undefined,
-      column: taskForm.value.column || undefined,
+      scan_id: selectedScanId.value,
+      board: taskForm.value.board || 'kanban',
+      column: taskForm.value.column || 'tasks',
       priority: taskForm.value.priority || undefined,
       files: files.slice(0, 100),
       tags: ['security', 'ciso']
     }
-    taskResult.value = await props.api.post('/api/chats/tasks', payload)
+    // The backend stamps the `codx-junior` profile and starts the first turn
+    // immediately: a remediation card is worked, not just filed.
+    const created = await props.api.ciso.createTask(payload)
+    taskResult.value = created?.chat || created
+    taskStarted.value = Boolean(created?.started)
     selected.value.clear()
+    // The tasks tab lists this new card, so let the view know immediately.
+    emit('task-created', taskResult.value)
   } catch (ex) {
     taskError.value = errorMessage(ex)
   } finally {
@@ -602,8 +612,12 @@ onUnmounted(() => {
           </div>
           <div v-if="taskResult" class="alert alert-success text-sm">
             <i class="fa-solid fa-circle-check"></i>
-            Created <strong>{{ taskResult.name || 'task' }}</strong>
-            <span class="font-mono text-[11px] opacity-70">{{ taskResult.id }}</span>. It is on the board.
+            <span>
+              Created <strong>{{ taskResult.name || 'task' }}</strong>
+              <span class="font-mono text-[11px] opacity-70">{{ taskResult.id }}</span> with the
+              <code>codx-junior</code> profile.
+              {{ taskStarted ? 'It is on the board and the first turn is already running.' : 'It is on the board.' }}
+            </span>
           </div>
 
           <template v-if="!taskResult">
@@ -630,9 +644,10 @@ onUnmounted(() => {
               </label>
             </div>
             <div class="rounded bg-base-200/60 p-2 text-[11px] text-base-content/60">
-              The task gets the tag <code>ciso</code>, the affected files and a checklist of acceptance
-              criteria. Board and column must already exist in this project (the defaults are
-              <code>kanban</code> / <code>tasks</code>). Use <strong>Create task</strong> once; the selected
+              The task gets the tag <code>ciso</code>, the affected files, a checklist of acceptance
+              criteria and the <code>codx-junior</code> profile. Board and column must already exist in this
+              project (the defaults are <code>kanban</code> / <code>tasks</code>). The first turn starts
+              as soon as the card is created, so use <strong>Create task</strong> once; the selected
               findings are cleared afterwards.
             </div>
           </template>

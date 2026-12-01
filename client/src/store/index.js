@@ -25,6 +25,7 @@ import * as calendar from './calendar'
 import * as orchestration from './orchestration'
 import * as harness from './harness'
 import * as voice from './voice'
+import * as commitLog from './commitLog'
 
 const modules = { 
   session,
@@ -47,7 +48,8 @@ const modules = {
   calendar,
   orchestration,
   harness,
-  voice
+  voice,
+  commitLog
 }
 const storePattern = {
   state () {

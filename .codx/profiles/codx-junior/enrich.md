@@ -131,3 +131,13 @@ Never filter project files by "any path segment starting with a dot": the contro
 
 DeepSeek thinking mode (`deepseek-flash`, `deepseek-reasoner`): when the request carries `tools`, the API requires `reasoning_content` of every previous assistant turn to be echoed back (even turns without tool calls) — otherwise `400 The reasoning_content in the thinking mode must be passed back to the API`. Toggle with `extra_body={"thinking":{"type":"enabled|disabled"}}`, effort with `reasoning_effort` (low/high/max).
 In codx-junior this is handled in `api/codx/junior/ai/smol/smol_agent.py`: `_prepare_thinking_messages` fills missing CoT with `""` before sending, `_create_completion` retries with thinking disabled (sticky `_thinking_disabled` for the rest of the turn) and finally drops the echoed CoT. Never add `reasoning_content` for non-DeepSeek providers (OpenAI-compatible endpoints reject unknown fields).
+
+## Restarting the dev API without killing the turn
+
+In the dev container (`codx-junior`, source bind-mounted, `CODX_JUNIOR_API_RELOAD=0`) uvicorn never reloads: a Python change is invisible until `supervisorctl -c /etc/supervisord.conf restart api`.
+
+Danger: a chat turn may run inside the `api` program. Calling `supervisorctl restart api` from that turn kills the shell mid-restart and leaves `api` STOPPED — the SPA then shows `{"detail":"Not Found"}` / 500 for every `/api/*` call.
+
+Before restarting, check which program serves the turn: `grep -c 'supervisord.conf start api' /var/log/codx-junior-supervisor/{api,api-background}.log` — the file that counts is the program serving you. Turns currently run in `api-background`, so restarting `api` is safe.
+
+Verify the route live (no token needed): a registered path answers 401 and an unknown sibling answers 404, e.g. `/api/ciso/tasks` → 401 vs `/api/ciso/nope-xyz` → 404.

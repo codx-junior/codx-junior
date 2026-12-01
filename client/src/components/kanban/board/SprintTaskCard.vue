@@ -1,5 +1,6 @@
 <script setup>
 import moment from 'moment'
+import ProgressSignal from '@/components/common/ProgressSignal.vue'
 import { countUnreadMessages } from '@/utils/chatUnread'
 </script>
 
@@ -16,14 +17,16 @@ import { countUnreadMessages } from '@/utils/chatUnread'
     <!-- Title row -->
     <div class="flex items-start gap-2">
       <i :class="[modeIcon, 'text-xs text-base-content/40 mt-0.5 w-3 text-center shrink-0']"></i>
-      <!-- Processing spinner: shown while the chat is streaming (same pattern as AppIcon) -->
-      <span
+      <!-- Processing signal: spinner while the chat streams; a pulsating error
+           dot when the API connection is lost (see ProgressSignal). -->
+      <ProgressSignal
         v-if="isProcessing"
-        class="loading loading-bars loading-xs text-info shrink-0 mt-0.5"
-        role="img"
-        title="Processing…"
-        aria-label="Processing"
-      ></span>
+        class="shrink-0 mt-0.5"
+        variant="bars"
+        size="xs"
+        label=""
+        offline-label=""
+      />
       <span
         class="flex-1 text-sm font-medium leading-tight"
         :class="task.status === 'done' ? 'line-through opacity-60' : ''"

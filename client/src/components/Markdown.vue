@@ -40,7 +40,7 @@ import MarkdownIt from 'markdown-it'
 
 <script>
 import hljs from '@/utils/highlight'
-import { markdownFileLinks } from '@/utils/markdownFileLinks'
+import { filePathFromHref, markdownFileLinks } from '@/utils/markdownFileLinks'
 
 const md = new MarkdownIt({
   html: true,
@@ -134,7 +134,17 @@ export default {
         .filter(a => !a.classList.contains('file-link'))
       linkBlocks.forEach(a => a.onclick = ev => {
         ev.preventDefault()
-        this.$emit('link', { a, url: a.attributes["href"].value, text: a.innerText })
+        const url = a.attributes["href"].value
+        // A link that points at a file of the project (`[install](./install.sh)`)
+        // opens the FileViewer (a panel on desktop, the dialog in single mode)
+        // instead of handing a relative path to the browser, which would
+        // resolve it against the app route and land on a 404.
+        const filePath = filePathFromHref(url)
+        if (filePath) {
+          this.openFile(filePath)
+          return
+        }
+        this.$emit('link', { a, url, text: a.innerText })
       })
     },
     updateCodeBlocks() {

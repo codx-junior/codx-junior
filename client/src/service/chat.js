@@ -90,6 +90,34 @@ export class ChatService extends Service {
     })
   }
 
+  /**
+   * Save ONE picture edited in the message image editor and refresh it.
+   *
+   * Called by `ChatEntry` itself, so the edit is persisted no matter which
+   * surface rendered the message (chat panel, Assistant, channel, thread,
+   * harness view). Relying on an `update-attachment` listener made every host
+   * that did not wire one drop the edit silently.
+   *
+   * @param {object} params
+   * @param {object} params.chat Chat owning the message.
+   * @param {string} params.doc_id Message whose picture changed.
+   * @param {string} [params.kind] `attachments` (default) or `images`.
+   * @param {number} params.index Position of the picture in that list.
+   * @param {object|string} params.attachment Edited bytes.
+   * @return {Promise<object|null>} The persisted chat, or null when there was
+   *   nothing to write.
+   */
+  async updateMessageMedia({ chat, doc_id, kind, index, attachment }) {
+    if (!chat?.id || !doc_id) return null
+    return await this.$storex.chats.updateMessageMedia({
+      chat,
+      doc_id,
+      kind,
+      index,
+      attachment
+    })
+  }
+
   async removeFileFromMessage({ message, file }) {
     if (!message || !file) return
     message.files = message.files.filter((f) => f !== file)

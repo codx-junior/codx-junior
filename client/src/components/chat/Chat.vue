@@ -1142,6 +1142,13 @@ export default {
           this.onIntelliSenseSelect(this.intelliSenseSuggestions[this.intelliSenseIndex])
           return
         }
+        // The composer sends on Enter, so with the popup open a bare Enter
+        // completes the highlighted mention instead of sending `@half`.
+        if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+          event.preventDefault(); event.stopPropagation()
+          this.onIntelliSenseSelect(this.intelliSenseSuggestions[this.intelliSenseIndex])
+          return
+        }
         if (event.key === 'Escape') { this.dismissIntelliSense(); return }
         if (event.key === ' ' && event.ctrlKey) {
           event.preventDefault(); event.stopPropagation()
@@ -1601,7 +1608,7 @@ export default {
         })
       }
     },
-    async onMessageAttachmentUpdated({ message, index, attachment }) {
+    async onMessageAttachmentUpdated({ message, index, attachment, persisted = false }) {
       // The list is normalised (legacy messages store attachments as JSON
       // strings) and the edited entry replaces the original one. The API model
       // is `List[ChatAttachment]`: ONE JSON string inside the payload made
@@ -1609,6 +1616,11 @@ export default {
       // original picture came back on the next reload.
       const attachments = replaceMessageAttachment(message.attachments, index, attachment)
       message.attachments = attachments
+      // `ChatEntry` already saved it through the store — that is the only path
+      // that also works on the surfaces rendering the entry directly (the
+      // Assistant panel, a thread, the harness views). Re-sending the same bytes
+      // here would just add a request.
+      if (persisted) return
       try {
         await this.chatSvc.updateExistingMessage({
           chat: this.chat,
@@ -1689,8 +1701,9 @@ export default {
     },
     onEditMessageKeyDown(event) {
       const stop = () => { event.stopPropagation(); event.preventDefault(); return false }
+      // Enter sends and Ctrl/Cmd+Enter adds a new line: both belong to the
+      // composer (ChatInputBox + utils/composerKeyboard), not to this handler.
       if (event.key === 'Escape') { this.onResetEdit(); return stop() }
-      else if (event.key === 'Enter' && event.ctrlKey) { this.sendMessage(); return stop() }
       else if (event.key === 'f' && event.ctrlKey) { this.addSearchMessage(); return stop() }
       else if (event.key === 'A' && event.ctrlKey && event.shiftKey) { this.hideAll(); return stop() }
       else if (event.key === 'b' && event.ctrlKey) { this.createBlock(); return stop() }

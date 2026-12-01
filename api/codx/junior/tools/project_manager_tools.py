@@ -2757,6 +2757,26 @@ def _latest_assistant_content(chat: Chat) -> str:
     return ""
 
 
+def _notify_voice_finished(processing_session, chat, chat_manager) -> None:
+    """Tell the voice assistant the task it created has finished (best effort).
+
+    A task created during a voice call runs in the background; when its turn
+    ends the user must be told, even if the call was closed. The notification is
+    only queued for cards stamped by ``assistant_workspace`` (see
+    :mod:`codx.junior.voice.notifications`), and it never fails the run.
+    """
+    try:
+        from codx.junior.voice.notifications import notify_task_finished
+
+        notify_task_finished(
+            getattr(processing_session, "settings", None),
+            chat,
+            chat_manager=chat_manager,
+        )
+    except Exception as ex:  # noqa: BLE001 - feedback is never worth a failure
+        logger.debug("project_manager: voice notification failed: %s", ex)
+
+
 async def _action_request_changes(
     processing_session,
     chat_manager,
@@ -2835,6 +2855,7 @@ async def _action_request_changes(
                     "project_manager: could not persist processed task '%s': %s",
                     chat.id, ex,
                 )
+            _notify_voice_finished(processing_session, chat, chat_manager)
 
     if wait:
         await _run()

@@ -83,12 +83,26 @@ CODE_RULE_PREFIXES = (
 DATA_PATH_SEGMENTS = ciso_context.DATA_PATH_SEGMENTS
 PROSE_EXTENSIONS = ciso_context.PROSE_EXTENSIONS
 
-#: Total characters one diff scan may inspect. A 550-file diff (measured:
-#: +131 202 lines) ran past the tool timeout, so the gate returned no verdict at
-#: all; a bounded scan always produces one and says it was truncated.
-DIFF_SCAN_BUDGET_CHARS = int(
-    os.environ.get("CODX_JUNIOR_CISO_DIFF_BUDGET_CHARS", str(4 * 1024 * 1024))
+#: Added lines scanned per diff chunk. A 550-file diff (measured: +131 202
+#: lines) ran past the tool timeout, so the gate returned no verdict at all.
+#: This value is a **page size**, never a cap: the whole diff is scanned chunk by
+#: chunk, so a long change is covered completely (staged and modified content is
+#: always inspected) and the verdict still arrives inside the caller's timeout.
+DIFF_CHUNK_CHARS = int(
+    os.environ.get(
+        "CODX_JUNIOR_CISO_DIFF_CHUNK_CHARS",
+        os.environ.get("CODX_JUNIOR_CISO_DIFF_BUDGET_CHARS", str(4 * 1024 * 1024)),
+    )
 )
+
+#: Backwards-compatible alias: the value is a chunk size, not a budget.
+DIFF_SCAN_BUDGET_CHARS = DIFF_CHUNK_CHARS
+
+#: Added lines carried into the next chunk, so a token or a multi-line pattern
+#: sitting exactly on a chunk boundary is still matched whole. The duplicates
+#: the overlap produces are dropped by ``_deduplicate`` (same rule, path, line
+#: and evidence).
+DIFF_CHUNK_OVERLAP_LINES = 64
 
 # Unified diff hunk header: @@ -a,b +c,d @@
 _HUNK_HEADER = re.compile(r"^@@\s+-(?P<old>\d+)(?:,(?P<old_count>\d+))?\s+\+(?P<new>\d+)(?:,(?P<new_count>\d+))?\s+@@")
@@ -496,12 +510,19 @@ def scan_diff(
     domain: SecurityDomain = SecurityDomain.GIT_COMMIT,
     policy: Optional[CisoPolicy] = None,
     context_provider: Optional[Callable[[str], Optional[str]]] = None,
+    chunk_size: Optional[int] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> SecurityVerdict:
     """Scan the **added** lines of a unified diff.
 
     This is the pull-request gate: it inspects what the change introduces and
     reports the new line numbers, so a reviewer can jump straight to the
     offending line.
+
+    Every added line is inspected: a long diff is read in **chunks** of
+    *chunk_size* characters instead of being cut at a size limit, so a staged or
+    modified credential is never missed because it sat past the first page.
 
     Args:
         patch: Unified diff text (``git diff`` / ``git show`` output).
@@ -510,9 +531,18 @@ def scan_diff(
         context_provider: Optional callback returning the complete new content
             of a path. It restores docstring/comment context that a ``-U0``
             hunk omits; findings still come only from added lines.
+        chunk_size: Optional number of characters per chunk (defaults to
+            :data:`DIFF_CHUNK_CHARS`). It is a page size, never a cap.
+        progress: Optional ``(done, total)`` callback called after every chunk,
+            in characters of the diff.
+        should_cancel: Optional predicate polled before every chunk. When it
+            returns True the scan stops by raising :class:`ScanCancelled`.
 
     Returns:
         SecurityVerdict: Decision for the whole change.
+
+    Raises:
+        ScanCancelled: When *should_cancel* returns True.
     """
     policy = policy or CisoPolicy()
     if not policy.is_domain_enabled(domain):
@@ -523,51 +553,87 @@ def scan_diff(
     new_line = 0
     added: List[str] = []
     truncated = False
+    chunks = 0
+    split = False
     scanned_chars = 0
     file_context: Dict[str, Optional[str]] = {}
+    step = int(chunk_size) if chunk_size and int(chunk_size) > 0 else DIFF_CHUNK_CHARS
+    total_chars = len(patch or "")
+
+    def _context_of(path: str) -> Optional[str]:
+        """Return (and cache) the complete new content of *path*."""
+        if path not in file_context:
+            try:
+                file_context[path] = context_provider(path)
+            except Exception:
+                logger.debug("CISO: context provider failed for %s", path, exc_info=True)
+                file_context[path] = None
+        return file_context[path]
+
+    def _scan_chunk(path: str, lines: List[str], offset: int, base: int) -> None:
+        """Scan one chunk of added lines and rebase its findings.
+
+        Args:
+            path: Diff path the lines belong to.
+            lines: Slice of the buffered added lines.
+            offset: Index of ``lines[0]`` inside the buffered block.
+            base: New-file line number of the first buffered line, minus one.
+        """
+        nonlocal truncated, chunks, scanned_chars
+        if should_cancel is not None and should_cancel():
+            raise ScanCancelled(f"diff scan cancelled after {chunks} chunk(s)")
+        payload = "\n".join(lines)
+        chunks += 1
+        scanned_chars += len(payload)
+        chunk_findings, chunk_truncated = collect_findings(
+            payload, path=path, policy=policy
+        )
+        full_text = _context_of(path) if context_provider is not None else None
+        for finding in chunk_findings:
+            # Re-base the line number onto the new file coordinates: the chunk
+            # starts `offset` lines into a block whose first line is `base + 1`
+            # and the finding line is 1-based inside the chunk.
+            if finding.line:
+                finding.line = max(1, base + offset + finding.line - 1)
+            if full_text:
+                apply_file_context(finding, full_text, path)
+            findings.append(finding)
+        if chunk_truncated:
+            truncated = True
+        if progress is not None:
+            try:
+                progress(min(scanned_chars, total_chars), total_chars)
+            except Exception:  # pragma: no cover - a progress sink never breaks a scan
+                logger.debug("CISO: diff progress callback failed", exc_info=True)
 
     def _flush() -> None:
-        """Scan the buffered added lines of the current hunk."""
-        nonlocal added, scanned_chars, truncated
+        """Scan every buffered added line, in chunks of ``step`` characters."""
+        nonlocal added, split
         if not current_path or not added:
             added = []
             return
-        payload = "\n".join(added)
-        if scanned_chars >= DIFF_SCAN_BUDGET_CHARS:
-            # Budget exhausted: stop inspecting instead of running past the
-            # caller's timeout. The verdict is marked truncated, so a partial
-            # scan is reported as partial -- never as a clean one.
-            truncated = True
-            added = []
-            return
-        scanned_chars += len(payload)
-        hunk_findings, hunk_truncated = collect_findings(
-            payload, path=current_path, policy=policy
-        )
-        full_text: Optional[str] = None
-        if context_provider is not None and current_path:
-            if current_path not in file_context:
-                try:
-                    file_context[current_path] = context_provider(current_path)
-                except Exception:
-                    logger.debug(
-                        "CISO: context provider failed for %s", current_path,
-                        exc_info=True,
-                    )
-                    file_context[current_path] = None
-            full_text = file_context[current_path]
-        for finding in hunk_findings:
-            # Re-base the line number onto the new file coordinates.
-            if finding.line:
-                # `added` already advanced `new_line` past the buffered lines, so
-                # the first buffered line sits at new_line - len(added) and the
-                # finding line is 1-based inside that payload.
-                finding.line = max(1, new_line - len(added) + finding.line - 1)
-            if full_text:
-                apply_file_context(finding, full_text, current_path)
-            findings.append(finding)
-        if hunk_truncated:
-            truncated = True
+        path = current_path
+        first_chunk = chunks
+        # `added` already advanced `new_line` past the buffered lines, so the
+        # first buffered line sits at new_line - len(added).
+        base = new_line - len(added)
+        index = 0
+        total = len(added)
+        while index < total:
+            end = index
+            used = 0
+            while end < total and (used == 0 or used + len(added[end]) + 1 <= step):
+                used += len(added[end]) + 1
+                end += 1
+            _scan_chunk(path, added[index:end], index, base)
+            if end >= total:
+                break
+            # Carry the tail of the chunk into the next one so a pattern that
+            # straddles the boundary is still matched whole; the duplicate
+            # finding it may produce is dropped by ``_deduplicate``.
+            index = max(index + 1, end - DIFF_CHUNK_OVERLAP_LINES)
+        if chunks - first_chunk > 1:
+            split = True
         added = []
 
     for raw_line in (patch or "").splitlines():
@@ -617,7 +683,7 @@ def scan_diff(
     if policy.redact_secrets and any(f.category == SecurityCategory.SECRET for f in findings):
         redacted, _count = secrets.redact_text(patch or "", policy)
 
-    return evaluate(
+    verdict = evaluate(
         _deduplicate(findings),
         domain=domain,
         policy=policy,
@@ -625,6 +691,11 @@ def scan_diff(
         rules_evaluated=RULE_COUNT,
         truncated=truncated,
     )
+    if split:
+        verdict.summary = (
+            f"{verdict.summary} | added lines scanned in {chunks} chunk(s)"
+        )
+    return verdict
 
 
 def _git(project_path: str, args: Sequence[str]) -> Tuple[int, str]:
@@ -733,7 +804,7 @@ def _is_scannable(relative: str, policy: CisoPolicy) -> bool:
 
 def iter_project_files(
     project_path: str,
-    max_files: int = 500,
+    max_files: Optional[int] = 500,
     policy: Optional[CisoPolicy] = None,
 ) -> List[str]:
     """List the text files of a project in a bounded, deterministic order.
@@ -746,7 +817,8 @@ def iter_project_files(
 
     Args:
         project_path: Project root (or one of its folders).
-        max_files: Maximum number of files returned.
+        max_files: Maximum number of files returned; ``None`` lists every file
+            (a full scan reads them in chunks, see :func:`scan_project`).
         policy: Effective policy (skip rules).
 
     Returns:
@@ -761,7 +833,7 @@ def iter_project_files(
         if not _is_scannable(relative, policy):
             continue
         files.append(absolute)
-        if len(files) >= max_files:
+        if max_files and len(files) >= max_files:
             break
     files.sort()
     return files
@@ -769,10 +841,11 @@ def iter_project_files(
 
 def scan_project(
     project_path: str,
-    max_files: int = 500,
+    max_files: Optional[int] = 500,
     domain: SecurityDomain = SecurityDomain.FILE_READ,
     policy: Optional[CisoPolicy] = None,
     paths: Optional[Sequence[str]] = None,
+    chunk_size: Optional[int] = None,
     progress: Optional[Callable[[int, int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> SecurityVerdict:
@@ -780,10 +853,15 @@ def scan_project(
 
     Args:
         project_path: Project root.
-        max_files: Maximum number of files read.
+        max_files: Maximum number of files read; ``None`` reads every file.
         domain: Integration point.
         policy: Effective policy.
         paths: Optional explicit list of files (absolute or relative).
+        chunk_size: Optional number of files per chunk. A *full* scan passes its
+            file budget here instead of using it as a cap: the whole tree is
+            then covered chunk by chunk, so progress and cancellation are
+            honoured regularly and no single pass over the project grows
+            without bound.
         progress: Optional ``(done, total)`` callback called after every file.
             The CISO view uses it to show progress for a long project scan.
         should_cancel: Optional predicate polled before every file. When it
@@ -802,49 +880,59 @@ def scan_project(
     targets = list(paths) if paths else iter_project_files(
         project_path, max_files=max_files, policy=policy
     )
-    targets = targets[:max_files]
+    if max_files:
+        targets = targets[:max_files]
 
     findings: List[SecurityFinding] = []
     truncated = False
     scanned = 0
     total = len(targets)
 
-    for index, target in enumerate(targets):
-        if should_cancel is not None and should_cancel():
-            raise ScanCancelled(f"scan cancelled after {scanned} file(s)")
-        absolute = target if os.path.isabs(target) else os.path.join(project_path, target)
-        relative = os.path.relpath(absolute, project_path) if os.path.isabs(absolute) else target
-        if not policy.ignores_path(relative):
-            content, file_truncated = read_text_file(absolute, policy.max_scan_bytes)
-            if content is not None:
-                scanned += 1
-                file_findings, file_truncated_scan = collect_findings(
-                    content, path=relative, policy=policy
-                )
-                findings += file_findings
-                truncated = truncated or file_truncated or file_truncated_scan
-                if (
-                    secrets.is_secret_file(relative)
-                    and relative not in policy.allow_secret_files
-                    and not secrets.is_example_file(relative)
-                ):
-                    findings.append(SecurityFinding(
-                        rule_id="configuration.secret-file",
-                        title="Credential-bearing file in the project",
-                        severity=SecuritySeverity.MEDIUM,
-                        category=SecurityCategory.CONFIGURATION,
-                        reason="The file name is conventionally used to store credentials",
-                        path=relative,
-                        remediation=(
-                            "Keep the file out of the repository and commit a "
-                            "`.env.example` with placeholders instead."
-                        ),
-                    ))
-        if progress is not None:
-            try:
-                progress(index + 1, total)
-            except Exception:  # pragma: no cover - a progress sink never breaks a scan
-                logger.debug("CISO: scan progress callback failed", exc_info=True)
+    # A *full* scan reads the tree in chunks: every file is inspected, but the
+    # work is done `chunk_size` files at a time, so progress and cancellation
+    # are honoured regularly and no single pass grows without bound.
+    step = int(chunk_size) if chunk_size and int(chunk_size) > 0 else (total or 1)
+    chunk_count = ((total + step - 1) // step) if total else 0
+    processed = 0
+
+    for start in range(0, total, step):
+        for offset, target in enumerate(targets[start : start + step]):
+            processed = start + offset + 1
+            if should_cancel is not None and should_cancel():
+                raise ScanCancelled(f"scan cancelled after {scanned} file(s)")
+            absolute = target if os.path.isabs(target) else os.path.join(project_path, target)
+            relative = os.path.relpath(absolute, project_path) if os.path.isabs(absolute) else target
+            if not policy.ignores_path(relative):
+                content, file_truncated = read_text_file(absolute, policy.max_scan_bytes)
+                if content is not None:
+                    scanned += 1
+                    file_findings, file_truncated_scan = collect_findings(
+                        content, path=relative, policy=policy
+                    )
+                    findings += file_findings
+                    truncated = truncated or file_truncated or file_truncated_scan
+                    if (
+                        secrets.is_secret_file(relative)
+                        and relative not in policy.allow_secret_files
+                        and not secrets.is_example_file(relative)
+                    ):
+                        findings.append(SecurityFinding(
+                            rule_id="configuration.secret-file",
+                            title="Credential-bearing file in the project",
+                            severity=SecuritySeverity.MEDIUM,
+                            category=SecurityCategory.CONFIGURATION,
+                            reason="The file name is conventionally used to store credentials",
+                            path=relative,
+                            remediation=(
+                                "Keep the file out of the repository and commit a "
+                                "`.env.example` with placeholders instead."
+                            ),
+                        ))
+            if progress is not None:
+                try:
+                    progress(processed, total)
+                except Exception:  # pragma: no cover - a progress sink never breaks a scan
+                    logger.debug("CISO: scan progress callback failed", exc_info=True)
 
     verdict = evaluate(
         _deduplicate(findings),
@@ -853,7 +941,8 @@ def scan_project(
         rules_evaluated=RULE_COUNT * max(scanned, 1),
         truncated=truncated,
     )
-    verdict.summary = f"{verdict.summary} | {scanned} file(s) scanned"
+    suffix = f" in {chunk_count} chunk(s)" if chunk_count > 1 else ""
+    verdict.summary = f"{verdict.summary} | {scanned} file(s) scanned{suffix}"
     return verdict
 
 

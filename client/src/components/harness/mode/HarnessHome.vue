@@ -140,13 +140,6 @@ async function onDrop(event) {
   if (files.length) await onUploadFiles(files)
 }
 
-// Enter sends, Shift+Enter adds a newline (the chat composer convention).
-function onKeyDown(event) {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
-  event.preventDefault()
-  onSend()
-}
-
 defineExpose({ clear })
 </script>
 
@@ -178,7 +171,6 @@ defineExpose({ clear })
           placeholder="Describe the ticket — what is broken, expected behaviour, acceptance…"
           :attachment-count="pendingAttachments.length"
           @send="onSend"
-          @keydown="onKeyDown"
           @paste="onPaste"
           @drop="onDrop"
           @upload-files="onUploadFiles"

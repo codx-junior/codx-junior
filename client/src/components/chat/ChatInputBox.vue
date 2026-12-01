@@ -62,7 +62,7 @@ import FindReplaceBox from './FindReplaceBox.vue'
 
       <!-- Emoji Picker Popup -->
       <EmojiPicker
-        v-if="cursorWord.word?.startsWith(':')"
+        v-if="emojiPickerOpen"
         class="px-2 md:px-3 py-2 md:py-2 border-b border-base-100/50"
         :emoji-name="cursorWord.word"
         @emoji="onEmojiSelected"
@@ -74,6 +74,7 @@ import FindReplaceBox from './FindReplaceBox.vue'
           ref="editor"
           data-ui="chat-input"
           rows="3"
+          :title="shortcutHint"
           class="w-full bg-transparent resize-none outline-none text-sm md:text-base text-base-content placeholder:text-base-content/30 leading-relaxed"
           :placeholder="isEditing ? 'Edit your message...' : (placeholder || 'Write something, or @ to mention a file...')"
           @keydown="onKeyDown"
@@ -127,6 +128,13 @@ import FindReplaceBox from './FindReplaceBox.vue'
 </template>
 
 <script>
+import {
+  COMPOSER_ENTER,
+  COMPOSER_SHORTCUT_HINT,
+  composerKeepsKeyDefault,
+  resolveComposerEnterAction
+} from '@/utils/composerKeyboard.js'
+
 export default {
   props: {
     waiting: Boolean,
@@ -182,6 +190,8 @@ export default {
       draftDirty: false,
       draftTimer: null,
       draftDebounceMs: 700,
+      // Discoverable shortcut hint of the composer (tooltip of the textarea)
+      shortcutHint: COMPOSER_SHORTCUT_HINT,
       // ── Voice note recorder ──
       isRecording: false,
       recordingSeconds: 0,
@@ -197,6 +207,10 @@ export default {
   computed: {
     isMobile() {
       return this.$ui.isMobile
+    },
+    // The emoji popup owns Enter: it completes an emoji, it never sends.
+    emojiPickerOpen() {
+      return Boolean(this.cursorWord?.word?.startsWith(':'))
     },
     // Chat whose unsent draft the composer owns. ONLY the explicit `chatId` prop
     // counts: never the active chat of the store. Falling back to the active chat
@@ -370,16 +384,33 @@ export default {
         return
       }
 
-      // Check for Ctrl+Shift+Enter to add message without sending to AI
-      if (event.key === 'Enter' && event.ctrlKey && event.shiftKey) {
-        event.preventDefault()
+      // The host gets the FIRST chance to claim the key (the mention popup, edit
+      // mode, a host shortcut): a host that wants it calls preventDefault().
+      this.$emit('keydown', event)
+      if (event.defaultPrevented) {
         event.stopPropagation()
-        this.$emit('add-message')
         return
       }
 
-      // Pass other keydown events to parent
-      this.$emit('keydown', event)
+      // Enter sends, Ctrl/Cmd+Enter adds a new line (see utils/composerKeyboard).
+      const action = resolveComposerEnterAction(event, {
+        suggestionsOpen: this.emojiPickerOpen,
+        disabled: this.readOnly || this.waiting
+      })
+      if (action === COMPOSER_ENTER.none) return
+      // A line break is what the textarea does by default: it is never cancelled,
+      // it is only kept away from the host shortcut it used to trigger.
+      if (composerKeepsKeyDefault(action)) {
+        event.stopPropagation()
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      if (action === COMPOSER_ENTER.addMessage) {
+        this.$emit('add-message')
+        return
+      }
+      this.onSend()
     },
     onSend() {
       // The API deletes the draft atomically when the message is sent: cancel the

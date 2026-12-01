@@ -236,7 +236,7 @@ def security_audit(
         if os.path.isdir(absolute):
             from codx.junior.security.ciso.scanner import iter_project_files
 
-            targets = iter_project_files(absolute, max_files=max_files, policy=policy)
+            targets = iter_project_files(absolute, max_files=None, policy=policy)
         elif os.path.isfile(absolute):
             targets = [absolute]
         else:
@@ -247,10 +247,11 @@ def security_audit(
 
     verdict = scan_project(
         project_path,
-        max_files=max_files,
+        max_files=None,
         domain=SecurityDomain.FILE_READ,
         policy=policy,
         paths=targets,
+        chunk_size=max_files,
     )
 
     title = f"CISO audit — {getattr(settings, 'project_name', 'project')}"

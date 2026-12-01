@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { $storex } from '@/store'
 import { MOBILE_APP_GROUPS, MOBILE_TONES } from '@/config/mobile'
 import { isAppEnabled, isFeatureEnabled } from '@/config/features'
+import { openVoiceAssistant as openVoiceAssistantEntry } from '@/utils/voice/openAssistant'
 
 const route = useRoute()
 const router = useRouter()
@@ -126,11 +127,9 @@ function close() {
 
 function openVoiceAssistant() {
   close()
-  if ($storex.voice?.session?.status === 'active') {
-    $storex.voice.restore()
-    return
-  }
-  $storex.voice.openAssistant()
+  // Resume a live call, otherwise open the assistant chat. Shared with the
+  // Assistant tab in the footer (utils/voice/openAssistant.js).
+  void openVoiceAssistantEntry($storex)
 }
 
 function openSearch() {

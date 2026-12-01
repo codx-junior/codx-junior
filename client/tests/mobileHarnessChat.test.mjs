@@ -31,7 +31,7 @@ test('the bottom bar offers Harness instead of Chats', () => {
 
   assert.match(tabs, /key: 'harness',[\s\S]{0,200}?route: \{ name: 'harness-mode' \}/)
   assert.doesNotMatch(tabs, /key: 'chats'/, 'the Chats tab is replaced, not duplicated')
-  assert.equal((tabs.match(/^\s{4}key: '/gm) || []).length, 4, 'still four tabs')
+  assert.equal((tabs.match(/^\s{4}key: '/gm) || []).length, 5, 'five entries: Home, Harness, Assistant, Work overview, More')
 })
 
 test('the launcher replaces the Chats list and the quick chat with Harness', () => {

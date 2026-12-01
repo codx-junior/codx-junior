@@ -15,7 +15,8 @@ from datetime import datetime
 from codx.junior.global_settings import (
   get_model_settings,
   read_global_settings,
-  get_global_settings
+  get_global_settings,
+  resolve_llm_model
 )
 
 from codx.junior.utils.utils import (
@@ -464,12 +465,24 @@ class CODXJuniorSettings(BaseModel):
         return get_global_settings().agent_settings.max_agent_iteractions
 
     def get_llm_settings(self, llm_model: str = None) -> AISettings:
-        if not llm_model:
-            llm_model = self.llm_model 
-        if not llm_model:
-            llm_model = get_global_settings().llm_model
-
-        return get_model_settings(llm_model)   
+        requested = str(llm_model or "").strip()
+        if not requested:
+            requested = str(self.llm_model or "").strip()
+        if not requested:
+            requested = str(getattr(get_global_settings(), "llm_model", "") or "").strip()
+        if not requested:
+            # An empty ``llm_model`` (fresh install, a settings file written
+            # without the model slots, a stale snapshot) used to make every AI
+            # turn fail with "LLM model not found: ". The available chat model
+            # is a safe default: never refuse to answer when one is configured.
+            requested = resolve_llm_model()
+            if requested:
+                logger.info(
+                    "No LLM model configured for project '%s'; using '%s'",
+                    self.project_name,
+                    requested,
+                )
+        return get_model_settings(requested)
 
     def get_embeddings_settings(self) -> AISettings:
         embeddings_model = self.embeddings_model 

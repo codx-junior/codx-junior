@@ -195,7 +195,6 @@ import ChatCostSelector from '@/components/chat/ChatCostSelector.vue'
         :selected-profiles="selectedProfiles"
         :cursor-word="cursorWord"
         @send="submit(true)"
-        @keydown="onKeyDown"
         @paste="onPaste"
         @drop="onDrop"
         @model-changed="model = $event"
@@ -520,13 +519,6 @@ export default {
     },
 
     // ── Composer ──────────────────────────────────────────────────────────────
-    // Enter sends (shift+Enter adds a newline), like the chat composer
-    onKeyDown(event) {
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault()
-        this.submit(true)
-      }
-    },
     async onUploadFiles(files) {
       await this.addAttachments(files)
     },

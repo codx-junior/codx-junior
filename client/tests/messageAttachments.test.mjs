@@ -25,6 +25,9 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import {
   attachmentToJSON,
   attachmentsPayload,
+  editedMediaUpdate,
+  imageToJSON,
+  imagesPayload,
   replaceMessageAttachment
 } from '../src/utils/messageAttachments.js'
 
@@ -73,6 +76,56 @@ test('an out-of-range index leaves the list untouched (no silent append)', () =>
   assert.deepEqual(replaceMessageAttachment([original], 5, EDITED), [original])
 })
 
+test('`editedMediaUpdate` replaces the attachment at the edited index', () => {
+  const original = { ...EDITED, base64_data: 'b3JpZ2luYWw=' }
+  const message = { attachments: [JSON.stringify(original)] }
+
+  const update = editedMediaUpdate({ message, kind: 'attachments', index: 0, attachment: EDITED })
+  assert.equal(update.field, 'attachments')
+  assert.equal(update.value[0].base64_data, 'ZWRpdGVk')
+  assert.deepEqual(message.attachments, [JSON.stringify(original)], 'the stored list is not mutated')
+})
+
+test('`editedMediaUpdate` normalises `message.images` to the stored JSON strings', () => {
+  const message = { images: [JSON.stringify({ src: 'data:image/png;base64,b2xk', alt: 'a' })] }
+
+  const update = editedMediaUpdate({
+    message,
+    kind: 'images',
+    index: 0,
+    attachment: { src: 'data:image/png;base64,bmV3', alt: 'b' }
+  })
+  assert.equal(update.field, 'images')
+  assert.deepEqual(update.value, [JSON.stringify({ src: 'data:image/png;base64,bmV3', alt: 'b' })])
+  // An object-shaped legacy entry is normalised instead of failing the write.
+  assert.deepEqual(
+    editedMediaUpdate({ message: { images: [{ src: 'x' }] }, kind: 'images', index: 0, attachment: 'y' }).value,
+    [JSON.stringify({ src: 'y', alt: '' })]
+  )
+})
+
+test('`editedMediaUpdate` returns null when there is nothing to write', () => {
+  assert.equal(editedMediaUpdate({ message: { attachments: [] }, index: 0, attachment: EDITED }), null)
+  assert.equal(
+    editedMediaUpdate({ message: { attachments: [EDITED] }, index: 3, attachment: EDITED }),
+    null,
+    'an out-of-range index must not send a write'
+  )
+  assert.equal(editedMediaUpdate({ message: { images: [JSON.stringify({ src: 'a' })] }, kind: 'images', index: 0, attachment: {} }), null)
+  assert.equal(editedMediaUpdate({ message: null, index: 0, attachment: EDITED }), null)
+})
+
+test('image entries are read from every stored shape', () => {
+  assert.deepEqual(imageToJSON(JSON.stringify({ src: 'a', alt: 'b' })), { src: 'a', alt: 'b' })
+  assert.deepEqual(imageToJSON('data:image/png;base64,AAA'), { src: 'data:image/png;base64,AAA', alt: '' })
+  assert.deepEqual(imageToJSON({ src: 'c' }), { src: 'c' })
+  assert.equal(imageToJSON(null), null)
+  assert.deepEqual(
+    imagesPayload([JSON.stringify({ src: 'a' }), { src: 'b', alt: 'B' }, 'c', null]),
+    [JSON.stringify({ src: 'a', alt: '' }), JSON.stringify({ src: 'b', alt: 'B' }), JSON.stringify({ src: 'c', alt: '' })]
+  )
+})
+
 test('Chat.vue persists the edited attachment through the normalising helper', () => {
   const chat = read('src', 'components', 'chat', 'Chat.vue')
   assert.match(chat, /replaceMessageAttachment\(message\.attachments, index, attachment\)/)
@@ -100,13 +153,22 @@ test('the Chat.vue script block compiles (no duplicated/merged methods)', () => 
 
   const declarations = source.match(/\bonMessageAttachmentUpdated\s*\(/g) || []
   assert.equal(declarations.length, 1, 'the handler is declared exactly once')
-  assert.match(source, /async onMessageAttachmentUpdated\(\{ message, index, attachment \}\) \{/)
+  assert.match(source, /async onMessageAttachmentUpdated\(\{ message, index, attachment, persisted = false \}\) \{/)
 })
 
-test('ChatEntry still writes the edited picture back (both media kinds)', () => {
+test('ChatEntry persists the edited picture instead of only emitting it', () => {
   const entry = read('src', 'components', 'ChatEntry.vue')
-  // attachments → the chat view owns the persistence
-  assert.match(entry, /\$emit\('update-attachment', \{ message, index, attachment: updated \}\)/)
-  // message.images → persisted from the entry, in one write
-  assert.match(entry, /update: \{ images, updated_at: new Date\(\)\.toISOString\(\) \}/)
+  // The entry saves through the store, so the edit survives a reload on EVERY
+  // surface: the Assistant panel (`Assistant.vue`, `AssistantChat.vue`) and the
+  // harness views render `ChatEntry` without an `update-attachment` listener, so
+  // an emitted-only edit was dropped and the original came back on reload.
+  assert.match(entry, /\$service\.chat\.updateMessageMedia\(\{/)
+  assert.match(entry, /kind === 'attachments'\s*\? this\.buildEditedAttachment/)
+  assert.doesNotMatch(entry, /saveEditedAttachment/, 'the emit-only path is gone')
+  // The emit survives for hosts that keep their own copy, flagged as saved so
+  // they do not write the same bytes twice.
+  assert.match(
+    entry,
+    /\$emit\('update-attachment', \{ message, index, attachment, persisted: true \}\)/
+  )
 })

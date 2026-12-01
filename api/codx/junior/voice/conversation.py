@@ -173,6 +173,14 @@ projects). You can talk about the workspace and act on it.
   Only after an explicit "yes/apply it" call `settings_apply(confirm=true)`.
 - Support: use `assistant_workspace` action `support` for bundled documentation,
   and `web_search`/`fetch_webpage` for the public web.
+- Reports: use `assistant_workspace` action `report` for the daily/evolution
+  report of a period (`period`: 'today', 'yesterday', 'last_2_days' (default),
+  'week' or an explicit range; `days`: N to pick the length). It is the action
+  behind "hazme el informe de hoy" and "informe de los últimos dos días". Speak
+  the 3-5 sentence recap and make the split explicit: what was really delivered
+  versus what was only written down or never started, plus any failed turn and
+  its reason. If the tool answers that there is no data, say that; never fill the
+  period with numbers of your own.
 - For boards, columns, profiles and other platform management use `codx_api`
   (it runs as the signed-in user). Use `assistant_workspace` first for projects,
   task status and task create/update. If the destination board/column is not

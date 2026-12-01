@@ -335,21 +335,29 @@ class ChatSearcher:
     @staticmethod
     def _parse_timestamp(value: Optional[str]) -> datetime:
         """
-        Parse a timestamp string that may be in either historical format.
+        Parse a timestamp string that may be in any of the historical formats.
 
-        Handles both ``datetime.isoformat()`` and ``str(datetime.now())`` formats.
+        Handles ``datetime.isoformat()``, ``str(datetime.now())`` and the
+        browser variant with the UTC marker (``...Z``). Timezone-aware values
+        are converted to the naive LOCAL wall clock (the format the codebase
+        persists), so they can be compared with ``datetime.min`` /
+        ``datetime.max`` / ``datetime.fromisoformat(from_date)`` without raising
+        ``can't compare offset-naive and offset-aware datetimes``.
         Returns datetime.min for unparseable values (sorts oldest).
 
         :param value: Raw timestamp string (may be None/empty/invalid).
-        :return: Parsed datetime, or ``datetime.min`` when unparseable.
+        :return: Parsed naive local datetime, or ``datetime.min``.
         """
         if not value:
             return datetime.min
         try:
-            return datetime.fromisoformat(str(value))
-        except ValueError:
+            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
             logger.debug("Unparseable timestamp: '%s'", value)
             return datetime.min
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
 
     @staticmethod
     def _paginate_results(

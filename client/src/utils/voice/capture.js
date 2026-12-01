@@ -16,14 +16,17 @@
  * own voice.
  */
 
-import { createMicLevelMonitor } from '@/utils/audioLevel'
+import { createMicLevelMonitor } from '../audioLevel.js'
 
 const RECOGNITION_RESTART_MS = 250
 const FINAL_DEBOUNCE_MS = 500
-const SILENCE_MS = 1100
-const MIN_UTTERANCE_MS = 600
+// Tolerant voice gate: a short background noise does not count as speech and a
+// silence is only committed after a longer pause, so ambient noise stops
+// cutting the user off in the middle of a sentence.
+const SILENCE_MS = 1400
+const MIN_UTTERANCE_MS = 800
 const MAX_UTTERANCE_MS = 30000
-const SPEECH_LEVEL = 10
+const SPEECH_LEVEL = 16
 const MIN_BLOB_BYTES = 1000
 
 /**
@@ -105,6 +108,9 @@ export function createVoiceCapture({
   let lastVoiceAt = 0
   let speechDetected = false
   let discarding = false
+  // A pause asked for by the mute button keeps the recorded utterance so it is
+  // transcribed instead of thrown away.
+  let flushOnPause = false
   let maxUtteranceTimer = null
   let transcribing = false
 
@@ -250,8 +256,11 @@ export function createVoiceCapture({
     speechDetected = false
     clearRecorderTimers()
 
-    if (!running || paused || wasDiscarding) return
+    const flushing = flushOnPause
+    flushOnPause = false
+    if (!running || (paused && !flushing) || wasDiscarding) return
     if (!hadSpeech) {
+      if (paused) stopStream()
       restartRecorder(50)
       return
     }
@@ -259,10 +268,12 @@ export function createVoiceCapture({
       type: recorderMimeType || 'audio/webm'
     })
     if (blob.size < MIN_BLOB_BYTES) {
+      if (paused) stopStream()
       restartRecorder(50)
       return
     }
     if (!serverTranscribe) {
+      if (paused) stopStream()
       fail(
         new Error(
           'This browser cannot transcribe speech and no server transcription ' +
@@ -282,6 +293,7 @@ export function createVoiceCapture({
     } finally {
       transcribing = false
     }
+    if (paused) stopStream()
     restartRecorder(50)
   }
 
@@ -412,15 +424,43 @@ export function createVoiceCapture({
       if (mode === 'recognition') startRecognition()
       else await startRecorder()
     },
-    pause() {
-      if (!running || paused) return
-      paused = true
-      onInterim('')
-      if (mode === 'recognition') stopRecognition({ abort: false })
-      else {
-        stopRecorder({ discard: true })
-        stopStream()
+    /**
+     * Stop listening on the microphone.
+     *
+     * `flush` is used when the USER mutes the microphone: whatever was already
+     * recognized is emitted as a final transcript before the capture stops, so
+     * the words are never lost. Without `flush` (the assistant starts speaking)
+     * a half sentence stays pending and is completed on the next result.
+     *
+     * @param {object} [options]
+     * @param {boolean} [options.flush]
+     */
+    pause({ flush = false } = {}) {
+      if (!running) return
+      if (paused) {
+        // Already paused (the assistant is speaking) but the mute press must
+        // still not swallow the text the recognizer had produced.
+        if (flush && mode === 'recognition') flushFinal()
+        return
       }
+      paused = true
+      if (mode === 'recognition') {
+        if (flush) flushFinal()
+        else onInterim('')
+        stopRecognition({ abort: false })
+      } else {
+        if (flush) {
+          // Keep the clip: it is transcribed and delivered, not discarded.
+          flushOnPause = true
+          stopRecorder({ discard: false })
+          // The stream is closed once the clip is transcribed: stopping the
+          // tracks now would truncate the recording.
+        } else {
+          stopRecorder({ discard: true })
+          stopStream()
+        }
+      }
+      onInterim('')
       setState('paused')
     },
     async resume() {

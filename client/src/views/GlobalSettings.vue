@@ -118,6 +118,24 @@ import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
           <SecretsEditor v-if="activeTab === 'secrets'" scope="all" default-scope="global" />
           <GeneralSettings :settings="settings" v-if="activeTab === 'general'" />
           <FeaturePresets v-if="activeTab === 'presets'" />
+          <div v-if="activeTab === 'computers'" class="max-w-2xl space-y-4" data-ui="settings-computers">
+            <label class="block">
+              <span class="text-sm font-medium">Inactivity timeout (minutes)</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                class="input input-bordered w-40 mt-1"
+                data-ui="settings-computer-idle-timeout"
+                v-model.number="settings.computer.idle_timeout_minutes" />
+            </label>
+            <p class="text-sm text-base-content/60">
+              A coworking space with nobody connected and no AI activity for this
+              long is put to sleep: its container stops while the record, the
+              profile and the disk stay, so starting it again resumes the same
+              session. 0 disables the timeout.
+            </p>
+          </div>
           <AISettings :settings="settings" v-if="activeTab === 'ai'" />
           <EffortsSettings :settings="settings" v-if="activeTab === 'efforts'" />
           <ChatGlobalPrompts :settings="settings" v-if="activeTab === 'prompts'" />
@@ -146,6 +164,10 @@ export default {
         // preset is stored in Global Settings, so an admin can resize the
         // product without reinstalling with another feature profile.
         { id: 'presets', label: 'Feature presets', icon: 'fa-table-cells-large' },
+        // Shared computers (coworking spaces): the inactivity timeout that puts
+        // an unused space to sleep. Stored in the Global Settings section
+        // "computer" and enforced by the background sweeper.
+        { id: 'computers', label: 'Computers', icon: 'fa-desktop' },
         { id: 'update', label: 'Updates', icon: 'fa-cloud-arrow-down' },
         { id: 'ai', label: 'AI Models', icon: 'fa-brain' },
         // Efforts, chat instructions and plugins are edited here again: the
@@ -194,6 +216,11 @@ export default {
       const data = await this.$storex.api.settings.global.read()
       if (data && !Array.isArray(data.traefik_rules)) {
         data.traefik_rules = []
+      }
+      // ``computer`` is a settings section of its own; a settings file written
+      // before it existed has no key, and v-model needs the object to bind.
+      if (data && !data.computer) {
+        data.computer = { idle_timeout_minutes: 0 }
       }
       this.settings = data
     },
@@ -247,6 +274,7 @@ export default {
       const descriptions = {
         general: 'Configure basic settings and preferences',
         presets: 'Choose the feature preset this installation exposes: functions, links and views',
+        computers: 'Put an unused coworking space to sleep after an inactivity timeout',
         update: 'Update this installation: pull the latest image and recreate the container',
         ai: 'Manage AI models and LLM configurations',
         efforts: 'Named budgets the profiles of the team view are linked to',

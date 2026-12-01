@@ -41,10 +41,12 @@ SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 REPORTED_SEVERITIES = ("medium", "high", "critical")
 MIN_REPORTED_RANK = SEVERITY_RANK["medium"]
 
-#: Files inspected in a single call. A repository with thousands of changed
-#: files (a vendored dump) would make the panel slow; the remainder is reported
-#: as truncated instead of silently ignored.
-MAX_FILES = 200
+#: There is deliberately NO file cap: every staged and every modified file is
+#: inspected, always. A reviewer must never be told "clean" because the tree
+#: stopped reading after an arbitrary number of files, and a badge that only
+#: covers the first N paths silently hides the file that blocks the commit. A
+#: long change list only costs time, and the scan runs when the groups change,
+#: not on every render.
 
 
 def _severity_name(value: Any) -> str:
@@ -186,8 +188,9 @@ def scan_changed_files(repo_path: Optional[str] = None, settings: Any = None) ->
         settings: Optional project settings, used to resolve the CISO policy.
 
     Returns:
-        dict: ``success``, ``error``, ``scanned``, ``skipped``, ``truncated``,
-        ``staged``/``worktree`` (changed file counters) and ``files``: a map of
+        dict: ``success``, ``error``, ``scanned``, ``skipped``, ``truncated``
+        (always ``False``: every changed file is inspected), ``staged``/
+        ``worktree`` (changed file counters) and ``files``: a map of
         repository-relative path to ``{path, severity, rules, groups, findings,
         blocking}``. Only ``medium``/``high``/``critical`` entries appear.
 
@@ -234,16 +237,11 @@ def scan_changed_files(repo_path: Optional[str] = None, settings: Any = None) ->
     result["worktree"] = len(groups[WORKTREE])
 
     entries: Dict[str, dict] = {}
-    inspected = 0
     for group in GROUP_KEYS:
         for path in groups[group]:
-            if inspected >= MAX_FILES:
-                result["truncated"] = True
-                break
             if not path or scanner.is_binary_path(path):
                 result["skipped"] += 1
                 continue
-            inspected += 1
             text = _path_text(path, group, root, policy, scanner)
             if not text:
                 result["skipped"] += 1

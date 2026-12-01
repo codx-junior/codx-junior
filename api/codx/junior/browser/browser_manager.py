@@ -281,6 +281,49 @@ class BrowserManager:
         self._sessions_list = sessions
         return [session.model_copy(deep=True) for session in sessions]
 
+    def refresh_web_app_sessions(
+        self,
+        sessions: Optional[List[BrowserSession]] = None,
+    ) -> List[BrowserSession]:
+        """
+        Promote the web IDEs that finished preparing themselves.
+
+        A web IDE (code-server, VSCodium Web) chowns its bundled application on
+        the first boot; LinuxServer's entry point needs minutes to get there
+        (measured: 17 minutes cold) while the readiness budget gives up earlier
+        and keeps the container on purpose. ``GET /browser/{id}`` was the only
+        path that re-probed the machine, but the computer screen polls the
+        list and the presence heartbeat, never that route: a web IDE whose
+        first boot outran the budget stayed ``starting`` for ever, so the card
+        kept the preparing spinner and the IDE was never embedded even though
+        the container was answering.
+
+        This is the promotion the list/heartbeat paths run. It returns the
+        sessions, updated in place and already persisted when they changed.
+        """
+        sessions = list(sessions) if sessions is not None else self.list_sessions()
+        refresh = getattr(self.docker_manager, "refresh_web_app_readiness", None)
+        if refresh is None:
+            return sessions
+        for session in sessions:
+            if session.live_view != "web":
+                continue
+            try:
+                refresh(session)
+            except Exception as ex:  # pragma: no cover - probing is best effort
+                logger.debug(
+                    "Could not refresh web app readiness of %s: %s", session.id[:8], ex
+                )
+                continue
+            if session.live_ready:
+                try:
+                    self.save_session(session)
+                except Exception as ex:  # pragma: no cover - persistence only
+                    logger.warning(
+                        "Could not persist readiness of %s: %s", session.id[:8], ex
+                    )
+        return sessions
+
     def get_session(self, session_id: str) -> Optional[BrowserSession]:
         """
         Return a single session by ID, or None if not found.

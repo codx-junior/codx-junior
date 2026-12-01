@@ -18,6 +18,7 @@ import pytest
 
 from codx.junior.security.ciso import audit as ciso_audit
 from codx.junior.security.ciso import changes, scanner
+from codx.junior.security.ciso.models import SecurityCategory
 
 
 #: Synthetic AWS-looking credential, assembled so the source has no literal key.
@@ -132,3 +133,82 @@ def test_the_service_and_the_audit_tool_run_full_scans_in_chunks():
     tool_source = (root / "codx/junior/tools/ciso_tools.py").read_text()
     assert "chunk_size=max_files" in tool_source
     assert "max_files=None," in tool_source
+
+
+# ---------------------------------------------------------------------------
+# The diff gate: staged and modified content is chunked, never cut
+# ---------------------------------------------------------------------------
+def _diff_with(lines):
+    """Build a one-file unified diff carrying *lines* as added lines."""
+    body = "\n".join("+" + line for line in lines)
+    return (
+        "diff --git a/config.py b/config.py\n"
+        "--- a/config.py\n"
+        "+++ b/config.py\n"
+        "@@ -0,0 +1,%d @@\n%s\n" % (len(lines), body)
+    )
+
+
+def _added_lines(count, tail):
+    """Return *count* harmless added lines followed by *tail*."""
+    lines = [f"value_{index} = {index}" for index in range(count)]
+    lines.append(tail)
+    return lines
+
+
+def test_a_diff_is_scanned_in_chunks_and_nothing_past_a_chunk_is_lost():
+    """A credential on the last added line is found, however small the chunk."""
+    patch = _diff_with(_added_lines(400, f'key = "{FAKE_KEY}"'))
+
+    verdict = scanner.scan_diff(patch, chunk_size=500)
+
+    assert verdict.truncated is False
+    assert "chunk(s)" in verdict.summary
+    secrets_found = [
+        finding
+        for finding in verdict.findings
+        if finding.category == SecurityCategory.SECRET
+    ]
+    assert secrets_found, "the credential past the first chunk must be reported"
+    assert secrets_found[0].line == 401
+
+
+def test_the_default_chunk_size_never_truncates_the_diff(monkeypatch):
+    """The size limit is a page size: lowering it still covers the whole diff."""
+    monkeypatch.setattr(scanner, "DIFF_CHUNK_CHARS", 200)
+    patch = _diff_with(_added_lines(200, f'key = "{FAKE_KEY}"'))
+
+    verdict = scanner.scan_diff(patch)
+
+    assert verdict.truncated is False
+    assert any(finding.line == 201 for finding in verdict.findings)
+
+
+def test_the_chunk_overlap_does_not_duplicate_findings():
+    """Overlapping chunks report each finding exactly once."""
+    patch = _diff_with(_added_lines(120, f'key = "{FAKE_KEY}"'))
+
+    chunked = scanner.scan_diff(patch, chunk_size=200)
+    single = scanner.scan_diff(patch, chunk_size=10_000_000)
+
+    assert len(chunked.findings) == len(single.findings)
+
+
+def test_a_chunked_diff_scan_stops_when_cancelled():
+    """A long diff is cancellable between chunks."""
+    patch = _diff_with(_added_lines(300, "value = 1"))
+
+    with pytest.raises(scanner.ScanCancelled):
+        scanner.scan_diff(patch, chunk_size=100, should_cancel=lambda: True)
+
+
+def test_the_scan_service_passes_the_diff_through_the_chunked_scanner():
+    """The CISO scan view scans the diff in chunks with progress/cancellation."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "codx/junior/security/ciso/service.py").read_text()
+
+    assert "scanner.scan_diff(" in source
+    assert "chunk_size=record.max_files," in source
+    assert "should_cancel=self._should_cancel," in source

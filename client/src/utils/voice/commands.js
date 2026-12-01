@@ -37,6 +37,15 @@ const END_PATTERNS = [
   /^(?:adios|adiós|bye|goodbye)$/i
 ]
 
+// "Stop the assistant" (never "stop the call": that is the end command).
+// Only a self-contained phrase matches, so a normal instruction such as
+// "stop the docker container" keeps going to the model.
+const STOP_PATTERNS = [
+  /^(?:please\s+)?(?:stop|enough|halt|quiet|silence|shut\s+up|be\s+quiet)(?:\s+(?:it|that|now|please|talking|speaking|the\s+answer|the\s+voice))?$/i,
+  /^(?:please\s+)?stop\s+(?:talking|speaking|the\s+answer|the\s+voice|reading)($|\s+(?:now|please)$)/i,
+  /^(?:por\s+favor\s+)?(?:para|parate|párale|detente|silencio|cállate|callate|basta|ya\s+basta)(?:\s+(?:ya|ahora|por\s+favor|de\s+hablar))?$/i
+]
+
 const NOISE = /[“”"¿?¡!.,;:]+/g
 
 /**
@@ -123,6 +132,23 @@ export function parseEndCommand(transcript) {
 }
 
 /**
+ * Parse a "stop the assistant" command (the call keeps running).
+ *
+ * `parseEndCommand` owns "stop the call" and must be checked first: this one
+ * only matches a bare interruption, so muting/ending are never confused.
+ *
+ * @param {string} transcript
+ * @returns {boolean}
+ */
+export function parseStopCommand(transcript) {
+  const text = normalizeTranscript(transcript)
+    .replace(/\s+(?:please|por favor)$/i, '')
+    .trim()
+  if (!text) return false
+  return STOP_PATTERNS.some(pattern => pattern.test(text))
+}
+
+/**
  * Score a chat against a spoken query. Higher is better; 0 means no match.
  * @param {string} query
  * @param {{id?: string, name?: string}} chat
@@ -174,6 +200,7 @@ export default {
   cleanChatQuery,
   normalizeTranscript,
   parseEndCommand,
+  parseStopCommand,
   parseSwitchCommand,
   resolveChatQuery,
   scoreChatMatch

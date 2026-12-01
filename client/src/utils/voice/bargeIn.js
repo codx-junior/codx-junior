@@ -9,13 +9,16 @@
  * Pure module so the thresholds are unit tested.
  */
 
-export const MIN_BARGE_LEVEL = 9
-export const AMBIENT_MARGIN = 5
-export const MAX_BARGE_LEVEL = 24
-export const BARGE_HOLD_MS = 400
-export const BARGE_WARMUP_MS = 600
-export const STRONG_BARGE_LEVEL = 32
-export const STRONG_BARGE_HOLD_MS = 250
+// Background noise must never cut the conversation: the thresholds sit well
+// above room noise (fan, street, keyboard) and only a real, sustained voice
+// above the learned ambient level interrupts the assistant.
+export const MIN_BARGE_LEVEL = 14
+export const AMBIENT_MARGIN = 9
+export const MAX_BARGE_LEVEL = 34
+export const BARGE_HOLD_MS = 700
+export const BARGE_WARMUP_MS = 1000
+export const STRONG_BARGE_LEVEL = 46
+export const STRONG_BARGE_HOLD_MS = 400
 
 /**
  * Level that counts as a barge-in for a known ambient level.

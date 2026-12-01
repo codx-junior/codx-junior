@@ -9,11 +9,13 @@ reported).  Two behaviours keep that from happening:
 
 * ``live_ready`` is False until the application answers, so the client renders
   the "preparing" state instead of embedding the route;
-* reading the session promotes it to running once the port answers, which is the
-  automatic version of the "retry the start once it finished" message.
+* reading the session promotes it to running once the port answers, which is
+  what the web IDE status line promises: the container is kept and the IDE opens
+  by itself, no retry needed.
 """
 
 import socket
+import urllib.error
 from unittest.mock import Mock
 
 import pytest
@@ -138,7 +140,43 @@ def test_wait_for_web_ready_flags_not_ready_before_probing(tmp_path, monkeypatch
     session = _web_session()
     monkeypatch.setattr(manager, "_container_exists", lambda _name: True)
 
+    def refuse(*args, **kwargs):
+        # No probe may leave the process: a host DNS search domain or an
+        # ``http_proxy`` would answer for a container name that cannot exist.
+        raise urllib.error.URLError("name resolution failed")
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+
     with pytest.raises(TimeoutError):
         manager._wait_for_web_ready(session, "computer_59cce0ff", timeout=0.2)
 
     assert session.live_ready is False
+
+
+def test_the_web_ide_message_does_not_ask_for_a_retry(tmp_path):
+    """A web IDE is promoted by the API, so its status line must not say "retry".
+
+    The card renders only ``status_message``: it used to hardcode a second hint
+    ("the web IDE unpacks its own files on the first start ..."), so the reason
+    for the wait moved into this string.  Asking for a manual retry contradicted
+    both that explanation and ``refresh_web_app_readiness``.
+    """
+    message = _manager(tmp_path)._preparing_message(_web_session())
+
+    assert "preparing itself" in message
+    assert "unpacks its own files" in message
+    assert "kept" in message
+    assert "by itself" in message
+    assert "retry the start" not in message
+
+
+def test_a_desktop_or_a_vm_still_asks_for_the_retry(tmp_path):
+    """Nothing promotes a desktop/VM on its own: there the retry is real."""
+    manager = _manager(tmp_path)
+
+    assert "retry the start" in manager._preparing_message(
+        _web_session(live_view="selkies")
+    )
+    assert "retry the start" in manager._preparing_message(
+        _web_session(kind="windows", live_view=None)
+    )

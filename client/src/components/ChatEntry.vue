@@ -1361,55 +1361,56 @@ export default {
       this.editingImageIndex = -1
       this.editingImageKind = null
     },
-    // Writes the edited picture back where it came from.
+    // Writes the edited picture back where it came from and PERSISTS it.
+    //
+    // The save must not depend on the host wiring `update-attachment`: the
+    // Assistant panel (`Assistant.vue`, `AssistantChat.vue`), the harness views
+    // and a thread render this entry WITHOUT that listener, so an emitted-only
+    // edit was dropped and the original picture came back on the next reload.
+    // The store writes it (one call that re-saves the message) and the backend
+    // announces the change, so every client refreshes.
     async onImageSaved({ src, alt } = {}) {
-      const message = this.displayMessage
+      const message = this.message || this.displayMessage
       const index = this.editingImageIndex
+      const kind = this.editingImageKind === 'attachments' ? 'attachments' : 'images'
       if (!src || !message || index < 0) {
         return this.closeImageViewer()
       }
-      if (this.editingImageKind === 'attachments') {
-        this.saveEditedAttachment({ message, index, src, alt })
-      } else {
-        await this.saveEditedImage({ message, index, src, alt })
-      }
+      const attachment = kind === 'attachments'
+        ? this.buildEditedAttachment({ message, index, src, alt })
+        : { src, alt }
       this.closeImageViewer()
+      try {
+        await this.$service.chat.updateMessageMedia({
+          chat: this.chat,
+          doc_id: message.doc_id,
+          kind,
+          index,
+          attachment
+        })
+        if (kind === 'attachments') {
+          // Hosts that keep their own copy of the message (Chat.vue) patch it
+          // from here. `persisted` stops them writing the same bytes twice.
+          this.$emit('update-attachment', { message, index, attachment, persisted: true })
+        }
+      } catch (ex) {
+        console.error('Failed to save the edited picture', ex)
+        this.$ui?.addNotification?.({ text: 'Failed to save the edited image', type: 'error' })
+      }
     },
-    // Pictures uploaded with the message live in `attachments`: the chat view
-    // owns their persistence (`update-attachment`), the same path the attachment
-    // card uses.
-    saveEditedAttachment({ message, index, src, alt }) {
-      const attachments = message.attachments || []
-      const raw = attachments[index]
+    // The edited picture as a stored attachment: the bytes coming out of the
+    // editor replace the original ones, keeping the file name and upload date.
+    buildEditedAttachment({ message, index, src, alt }) {
+      const raw = (message.attachments || [])[index]
       const current = this.parseAttachment(raw) || {}
       const { mime, base64 } = this.parseDataUrl(src)
-      const updated = {
+      return {
         ...current,
         file_name: alt || current.file_name || 'image.png',
         file_type: mime || current.file_type || 'image/png',
         file_size: Math.round(base64.length * 3 / 4) || current.file_size || 0,
         base64_data: base64,
         uploaded_at: current.uploaded_at || new Date().toISOString()
-      }
-      // Keep the representation the message already uses (JSON string or object)
-      attachments.splice(index, 1, typeof raw === 'string' ? JSON.stringify(updated) : updated)
-      this.$emit('update-attachment', { message, index, attachment: updated })
-    },
-    // `message.images` has no parent handler: the whole list is persisted from
-    // here, in one write, so the stored order is never rebuilt.
-    async saveEditedImage({ message, index, src, alt }) {
-      const images = [...(message.images || [])]
-      images.splice(index, 1, JSON.stringify({ src, alt }))
-      message.images = images
-      try {
-        await this.$service.chat.updateExistingMessage({
-          chat: this.chat,
-          doc_id: message.doc_id,
-          update: { images, updated_at: new Date().toISOString() }
-        })
-      } catch (ex) {
-        console.error('Failed to save the image', ex)
-        this.$ui?.addNotification?.({ text: 'Failed to save the image', type: 'error' })
       }
     },
     // ─────────────────────────────────────────────────────────────

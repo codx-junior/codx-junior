@@ -1534,7 +1534,7 @@ async def api_update_message(request: Request):
 
         if not chat_id or not message_data:
             logger.error("api_update_message: missing chat_id or message")
-            return {"error": "missing chat_id or message"}
+            raise HTTPException(status_code=400, detail="missing chat_id or message")
 
         # Reading the chat and rewriting it are file operations: run them in the
         # worker pool. They used to run ON the event loop, so persisting a big
@@ -1542,7 +1542,7 @@ async def api_update_message(request: Request):
         chat = await run_in_threadpool(chat_manager.find_by_id, chat_id=chat_id)
         if not chat:
             logger.error("api_update_message: chat not found: %s", chat_id)
-            return {"error": f"chat '{chat_id}' not found"}
+            raise HTTPException(status_code=404, detail=f"chat '{chat_id}' not found")
 
         if _is_harness_chat(chat):
             raise HTTPException(
@@ -1562,7 +1562,7 @@ async def api_update_message(request: Request):
         raise
     except Exception as ex:
         logger.error("api_update_message: unexpected error: %s", ex)
-        return {"error": f"Failed to update message: {str(ex)}"}
+        raise HTTPException(status_code=500, detail=f"Failed to update message: {ex}")
 
 
 @router.put("/chats/messages")
@@ -2372,6 +2372,24 @@ def api_delete_kanban(request: Request):
         logger.error("api_delete_kanban: unexpected error: %s", ex)
         return {"error": f"Failed to delete kanban: {str(ex)}"}
 
+def _ack_voice_notifications(session, message, read_by) -> None:
+    """Close the voice feedback loop when the user reads an announcement.
+
+    A task created by the voice assistant announces its result in the call chat
+    as a normal assistant message. ``read_by`` is filled when the user actually
+    sees it, which is the proof the feedback was received: the pending
+    notification is closed so the assistant does not repeat it on the next call.
+    """
+    try:
+        from codx.junior.voice.notifications import acknowledge_message_read
+
+        acknowledge_message_read(
+            getattr(session, "settings", None), message, read_by
+        )
+    except Exception as ex:  # noqa: BLE001 - marking read must never fail
+        logger.debug("api_mark_message_as_seen: voice ack failed: %s", ex)
+
+
 @router.put("/chats/mark-seen/{chat_id}/{message_id}")
 def api_mark_message_as_seen(
     request: Request, 
@@ -2416,6 +2434,7 @@ def api_mark_message_as_seen(
             message=message,
             username=username
         )
+        _ack_voice_notifications(codx_junior_session, message, read_by)
         
         logger.info(
             "api_mark_message_as_seen: chat='%s' message='%s' user='%s' read_by=%s",

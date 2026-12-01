@@ -316,12 +316,18 @@ def _git_diff(project_path: str, staged: bool, scope: str) -> str:
 
 
 def _untracked_files(project_path: str, limit: int) -> List[str]:
-    """Return project-relative untracked files, bounded by *limit*."""
+    """Return project-relative untracked files, bounded by *limit*.
+
+    ``limit <= 0`` lists every untracked file: a scan of the working tree is
+    always complete, the chunking happens in the scanner.
+    """
     ok, stdout, _ = _git(project_path, ["ls-files", "--others", "--exclude-standard", "-z"])
     if not ok or not stdout:
         return []
     files = [item for item in stdout.split("\x00") if item]
-    return files[: max(0, limit)]
+    if not limit or limit <= 0:
+        return files
+    return files[:limit]
 
 
 def _verdict_summary(verdict: SecurityVerdict, files_scanned: int = 0) -> Dict[str, Any]:
@@ -925,25 +931,20 @@ class _ScanRunner:
         """Expand the explicit paths of a ``paths`` scan.
 
         A path may name a folder (the common case in the UI). The scanner reads
-        files, not folders, so directories are expanded through the same bounded
-        walker used by a project scan, and the result is capped by ``max_files``.
+        files, not folders, so directories are expanded through the same walker
+        used by a project scan. There is no cap: a selected folder is scanned
+        completely, in chunks (``max_files`` is the chunk size of a full scan).
         """
         targets: List[str] = []
         for relative in self.record.paths:
             absolute = os.path.join(self.project_path, relative)
             if os.path.isdir(absolute):
                 targets.extend(
-                    scanner.iter_project_files(
-                        absolute,
-                        max_files=max(0, self.record.max_files - len(targets)),
-                        policy=policy,
-                    )
+                    scanner.iter_project_files(absolute, max_files=None, policy=policy)
                 )
             elif os.path.isfile(absolute):
                 targets.append(relative)
-            if len(targets) >= self.record.max_files:
-                break
-        return targets[: self.record.max_files]
+        return targets
 
     def _execute(self, policy: CisoPolicy) -> tuple:
         """Run the scan for the configured scope.
@@ -965,10 +966,11 @@ class _ScanRunner:
                     return clean, 0
             verdict = scanner.scan_project(
                 self.project_path,
-                max_files=record.max_files,
+                max_files=None,
                 domain=domain,
                 policy=policy,
                 paths=paths,
+                chunk_size=record.max_files,
                 progress=self._progress,
                 should_cancel=self._should_cancel,
             )
@@ -978,21 +980,34 @@ class _ScanRunner:
         diff = _git_diff(self.project_path, record.scope == SCOPE_STAGED, record.scope)
         if self._should_cancel():
             raise scanner.ScanCancelled("cancelled before the diff analysis")
+        # The diff is scanned in chunks, never cut: every added line of the
+        # staged/modified content is inspected (a single pass over a 550-file
+        # diff ran past the caller's timeout), and a long change stays
+        # cancellable with a live progress report.
+        record.progress_total = len(diff or "")
         verdicts = [
-            scanner.scan_diff(diff, domain=domain, policy=policy)
+            scanner.scan_diff(
+                diff,
+                domain=domain,
+                policy=policy,
+                chunk_size=record.max_files,
+                progress=self._progress,
+                should_cancel=self._should_cancel,
+            )
         ] if diff.strip() else []
 
         untracked_scanned = 0
         if record.scope == SCOPE_CHANGES:
-            untracked = _untracked_files(self.project_path, record.max_files)
+            untracked = _untracked_files(self.project_path, 0)
             record.progress_total = len(untracked)
             if untracked:
                 untracked_verdict = scanner.scan_project(
                     self.project_path,
-                    max_files=record.max_files,
+                    max_files=None,
                     domain=domain,
                     policy=policy,
                     paths=untracked,
+                    chunk_size=record.max_files,
                     progress=self._progress,
                     should_cancel=self._should_cancel,
                 )

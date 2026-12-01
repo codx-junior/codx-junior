@@ -2,18 +2,42 @@ import { getterTree, mutationTree, actionTree } from 'typed-vuex'
 import { $storex } from '.'
 import { resolveSpeechLanguage } from '@/config/languages'
 import { createMicLevelMonitor } from '@/utils/audioLevel'
-import { BARGE_HOLD_MS, BARGE_WARMUP_MS, STRONG_BARGE_HOLD_MS, isAssistantEcho, isBargeInLevel, isStrongBargeInLevel } from '@/utils/voice/bargeIn'
+import { BARGE_WARMUP_MS, isAssistantEcho } from '@/utils/voice/bargeIn'
+import {
+  createNoiseDucker,
+  isNoiseLevel,
+  micMonitoringAllowed,
+  shouldInterruptFromLevel
+} from '@/utils/voice/ducking'
 import {
   createVoiceCapture,
   detectVoiceSupport
 } from '@/utils/voice/capture'
 import {
   parseEndCommand,
+  parseStopCommand,
   parseSwitchCommand,
   resolveChatQuery
 } from '@/utils/voice/commands'
 import { nextProgressPlan } from '@/utils/voice/progress'
+import { visualRoute } from '@/utils/voice/visual'
+import {
+  createFillerScheduler,
+  defaultFillerSettings,
+  loadFillerSettings,
+  normalizeFillerSettings,
+  pickFiller,
+  pickOpeningPhrase,
+  saveFillerSettings
+} from '@/utils/voice/filler'
 import { speechPreview } from '@/utils/voice/speechText'
+import {
+  callAudioPolicy,
+  createDeferredQueue,
+  isAssistantBusy,
+  mutePlan,
+  utteranceMode
+} from '@/utils/voice/mute'
 import { createVoicePlayer } from '@/utils/voice/player'
 import { createSpeechStream } from '@/utils/voice/streamingSpeech'
 import {
@@ -46,6 +70,12 @@ let progressTimer = null
 let progressState = null
 let progressPlayer = null
 let progressGeneration = 0
+// Conversational fillers ("Okay, dame un segundo"): one short phrase per turn,
+// spoken only when the real answer takes more than ~400 ms.
+let fillerScheduler = null
+// Greeting heard last time: the opening phrase is never repeated back to back,
+// not even between two consecutive calls.
+let lastOpeningPhrase = ''
 // Barge-in: a microphone monitor that runs only while the assistant speaks.
 let bargeMonitor = null
 let bargeStream = null
@@ -56,6 +86,9 @@ let bargeRecognitionTimer = null
 let bargeWatchdog = null
 let bargeLevelStarting = false
 let currentSpeechText = ''
+// Noise never cuts the answer: while the room is loud the assistant lowers its
+// own volume (ducking) and keeps talking. Created lazily per call.
+let noiseDucker = null
 
 // ── Fluent conversation ──────────────────────────────────────────────────
 // The answer is spoken sentence by sentence while the model streams it.
@@ -76,6 +109,10 @@ let pendingBargeSeed = ''
 let pendingBargeSeedTimer = null
 // Aborts the store-subscription watcher of the current streamed reply.
 let replyWatchAbort = null
+// Words the capture had already recognized when the microphone got muted: kept
+// here and delivered when the live turn ends (never dropped, never a barge-in).
+let deferredUtterances = createDeferredQueue()
+let flushingDeferred = false
 
 // Spoken system phrases. The assistant must use the user's language even for
 // the short "I'm listening" confirmations, before the model answers.
@@ -84,12 +121,14 @@ const CALL_PHRASES = {
     listening: "I'm listening.",
     resumed: "I'm listening again.",
     ended: 'Call ended.',
+    stopped: 'Stopped.',
     nothing: 'There is nothing to repeat yet.'
   },
   es: {
     listening: 'Te escucho.',
     resumed: 'Vuelvo a escucharte.',
     ended: 'Llamada finalizada.',
+    stopped: 'De acuerdo, paro.',
     nothing: 'Todavía no hay nada que repetir.'
   }
 }
@@ -124,8 +163,16 @@ export const state = () => ({
   // switching | ended | error
   status: 'idle',
   error: null,
+  // Microphone muted by the user: no listening, no barge-in, no turns. The
+  // assistant keeps thinking, answering and speaking (utils/voice/mute.js).
   muted: false,
-  captions: true,
+  // Utterances already transcribed when the mic got muted: kept, not dropped.
+  deferredCount: 0,
+  // The assistant lowered its own volume because of background noise.
+  ducked: false,
+  // The call starts in voice-only mode: the text messages stay hidden until the
+  // user asks for them from the assistant bar.
+  captions: false,
   interim: '',
   level: 0,
   elapsed: 0,
@@ -154,9 +201,19 @@ export const state = () => ({
   interrupted: false,
   profile: '',
   profileName: '',
+  // Profile that answers the live turn. Visual routing overrides `profile` for
+  // one turn only (see utils/voice/visual.js), so the call never forgets the
+  // role the user chose.
+  turnProfile: '',
+  // What the call is showing instead of telling: { profile, kind, reason }.
+  visualRoute: null,
   spokenText: '',
   narrateProgress: true,
-  progressText: ''
+  progressText: '',
+  // Editable conversational fillers (see utils/voice/filler.js) and the phrase
+  // currently being said, shown in the call bar.
+  fillers: defaultFillerSettings(),
+  fillerText: ''
 })
 
 export const getters = getterTree(state, {
@@ -247,6 +304,14 @@ export const mutations = mutationTree(state, {
   setMuted(state, muted) {
     state.muted = Boolean(muted)
   },
+  // How many kept utterances are waiting to be delivered after the live turn.
+  setDeferredCount(state, count) {
+    state.deferredCount = Math.max(0, Number(count) || 0)
+  },
+  // Noise ducker state: `true` while the assistant speaks at a lower volume.
+  setDucked(state, ducked) {
+    state.ducked = Boolean(ducked)
+  },
   setCaptions(state, captions) {
     state.captions = Boolean(captions)
   },
@@ -305,6 +370,12 @@ export const mutations = mutationTree(state, {
     state.profile = profile || ''
     state.profileName = profile || ''
   },
+  setTurnProfile(state, profile) {
+    state.turnProfile = profile || ''
+  },
+  setVisualRoute(state, route) {
+    state.visualRoute = route || null
+  },
   setSpokenText(state, text) {
     state.spokenText = text || ''
   },
@@ -313,6 +384,12 @@ export const mutations = mutationTree(state, {
   },
   setProgressText(state, value) {
     state.progressText = value || ''
+  },
+  setFillers(state, settings) {
+    state.fillers = normalizeFillerSettings(settings)
+  },
+  setFillerText(state, value) {
+    state.fillerText = value || ''
   }
 })
 
@@ -329,7 +406,7 @@ function clearTimer() {
   timerInterval = null
 }
 
-function stopBargeMonitor() {
+function stopBargeMonitor({ gentle = false } = {}) {
   bargeArmedAt = 0
   if (bargeRecognitionTimer) {
     clearTimeout(bargeRecognitionTimer)
@@ -346,7 +423,11 @@ function stopBargeMonitor() {
       recognition.onresult = null
       recognition.onerror = null
       recognition.onend = null
-      recognition.abort()
+      // `abort()` tears the audio session down and, on some engines (Android
+      // Chrome), also cuts the assistant's own voice. A mute press must never
+      // do that, so it asks for the gentle stop and the recognizer ends alone.
+      if (gentle) recognition.stop()
+      else recognition.abort()
     } catch (error) { /* already stopped */ }
   }
   if (bargeMonitor) {
@@ -358,6 +439,8 @@ function stopBargeMonitor() {
     catch (error) { /* already stopped */ }
     bargeStream = null
   }
+  // The answer is over: the next one starts at the normal volume.
+  if (noiseDucker) noiseDucker.restore()
 }
 
 function stopProgressAudio() {
@@ -365,6 +448,65 @@ function stopProgressAudio() {
   if (progressPlayer) {
     try { progressPlayer.stop() } catch (error) { /* already stopped */ }
   }
+}
+
+/**
+ * Per-turn gate of the conversational fillers: it is created once, then it
+ * decides if the phrase of a moment is heard (see utils/voice/filler.js).
+ */
+function ensureFillerScheduler({ commit, dispatch }) {
+  if (fillerScheduler) return fillerScheduler
+  fillerScheduler = createFillerScheduler({
+    onSpeak: (text, moment) => {
+      commit('setFillerText', text)
+      dispatch('speakFiller', text)
+    }
+  })
+  return fillerScheduler
+}
+
+/**
+ * Speak one standalone short phrase (progress or filler) with the shared
+ * player. It never enters the answer speech queue, so the real answer always
+ * wins the audio channel.
+ */
+async function speakShortPhrase(state, text) {
+  const value = String(text || '').trim()
+  if (!value) return
+  const canSpeak =
+    state.support.speechSynthesis ||
+    state.capabilities?.synthesis?.available
+  if (!canSpeak) return
+  const generation = ++progressGeneration
+  if (!progressPlayer) progressPlayer = createVoicePlayer()
+  const serverAudio =
+    state.useServerVoice && state.capabilities?.synthesis?.available
+      ? async speech => {
+          const blob = await $storex.api.voice.speech({
+            text: speech,
+            language: state.language,
+            speed: 1
+          })
+          return blob
+        }
+      : null
+  try {
+    await progressPlayer.speak(value, {
+      language: state.language,
+      serverAudio
+    })
+  } catch (error) {
+    // Spoken progress/fillers are optional feedback: never break the call.
+    console.warn('[voice] short phrase narration failed', error)
+  } finally {
+    if (generation !== progressGeneration) return
+  }
+}
+
+/** Is the turn currently running a tool call? */
+function hasRunningTool(reply) {
+  const events = Array.isArray(reply?.tool_events) ? reply.tool_events : []
+  return events.some(event => event?.status === 'running')
 }
 
 function disposeCapture() {
@@ -433,7 +575,32 @@ function ensurePlayer() {
     // The store owns the status; speak() restores the listening state itself.
     player = createVoicePlayer()
   }
+  if (noiseDucker) player.setVolume(noiseDucker.volume())
   return player
+}
+
+/**
+ * The noise ducker lowers the assistant's own voice (answer + short progress
+ * phrases) while the room is noisy, and restores it when the room gets quiet.
+ * It never stops playback: that is reserved for real user speech.
+ */
+function ensureNoiseDucker({ commit }) {
+  if (noiseDucker) return noiseDucker
+  noiseDucker = createNoiseDucker({
+    apply: volume => {
+      try { player?.setVolume?.(volume) } catch (error) { /* ignore */ }
+      try { progressPlayer?.setVolume?.(volume) } catch (error) { /* ignore */ }
+      if (commit) commit('setDucked', volume < 1)
+    }
+  })
+  return noiseDucker
+}
+
+/** Drop the ducker and leave every player at the normal volume. */
+function disposeNoiseDucker() {
+  if (!noiseDucker) return
+  try { noiseDucker.reset() } catch (error) { /* ignore */ }
+  noiseDucker = null
 }
 
 /**
@@ -570,7 +737,6 @@ async function startLevelBargeMonitor({ state, commit, dispatch }) {
     }
     bargeStream = stream
     let loudSince = 0
-    let strongSince = 0
     let ambientSum = 0
     let ambientCount = 0
     let ambientLevel = 0
@@ -579,6 +745,9 @@ async function startLevelBargeMonitor({ state, commit, dispatch }) {
       pollMs: 80,
       onLevel: level => {
         if (!armedAt || state.status !== 'speaking' || bargeTriggered) return
+        // A muted microphone is not listening at all: noise cannot cut the
+        // answer or start a turn while the user has muted it.
+        if (!micMonitoringAllowed({ muted: state.muted, sessionStatus: state.session?.status })) return
         const elapsed = Date.now() - armedAt
         if (elapsed < BARGE_WARMUP_MS) {
           ambientSum += level
@@ -586,29 +755,30 @@ async function startLevelBargeMonitor({ state, commit, dispatch }) {
           ambientLevel = ambientCount ? ambientSum / ambientCount : 0
           return
         }
-        if (isStrongBargeInLevel(level)) {
-          if (!strongSince) strongSince = Date.now()
-          if (
-            Date.now() - strongSince >= STRONG_BARGE_HOLD_MS &&
-            !bargeTriggered
-          ) {
-            bargeTriggered = true
-            stopBargeMonitor()
-            dispatch('handleBargeIn')
-            return
-          }
-        } else {
-          strongSince = 0
-        }
-        if (isBargeInLevel(level, ambientLevel)) {
-          if (!loudSince) loudSince = Date.now()
-          else if (Date.now() - loudSince >= BARGE_HOLD_MS && !bargeTriggered) {
-            bargeTriggered = true
-            stopBargeMonitor()
-            dispatch('handleBargeIn')
-          }
-        } else {
+        if (!isNoiseLevel(level, ambientLevel)) {
+          // Quiet again: the ducker restores the volume after its own delay.
           loudSince = 0
+          return
+        }
+        if (!loudSince) loudSince = Date.now()
+        const loudMs = Date.now() - loudSince
+        // Noise is not speech: lower our own voice and keep explaining from
+        // where we were instead of stopping the conversation.
+        ensureNoiseDucker({ commit }).noise(level, ambientLevel)
+        // Only a browser without a speech recognizer can still hand the turn
+        // over from the level alone, and only for a loud sustained signal.
+        if (
+          !bargeTriggered &&
+          shouldInterruptFromLevel({
+            level,
+            ambientLevel,
+            hasRecognition: Boolean(state.support?.speechRecognition),
+            loudMs
+          })
+        ) {
+          bargeTriggered = true
+          stopBargeMonitor()
+          dispatch('handleBargeIn')
         }
       }
     })
@@ -637,6 +807,8 @@ export const actions = actionTree(
       if (initialized) return
       initialized = true
       commit('setSupport', detectVoiceSupport(window, navigator))
+      // Editable filler lists live in the browser, with the defaults as base.
+      commit('setFillers', loadFillerSettings())
       return dispatch('loadCapabilities')
     },
 
@@ -749,6 +921,9 @@ export const actions = actionTree(
 
     /** Start a call in the active / setup chat. */
     async startCall({ state, commit, dispatch }, { chat = null, sessionId = null, announce = true } = {}) {
+      // Requirement (voice bar v2): every call starts with the text messages
+      // hidden, so the minimal bar is what the user sees first.
+      commit('setCaptions', false)
       const target =
         chat ||
         (state.setupChatId && $storex.chats.chats?.[state.setupChatId]) ||
@@ -877,16 +1052,37 @@ export const actions = actionTree(
           state.capabilities?.synthesis?.available
         if ((response?.created || response?.resumed) && canSpeak) {
           // Audible confirmation also unlocks SpeechSynthesis on browsers that
-          // require a user gesture before the first utterance.
-          await dispatch('speak', {
-            text: callPhrase(
+          // require a user gesture before the first utterance. The call is ready
+          // now, so it greets from the editable list — also when it reconnects
+          // after a drop — never the phrase heard the time before, and the
+          // legacy phrase is the fallback when the list is off or empty.
+          dispatch('beginFillerTurn')
+          const openingPhrase = pickOpeningPhrase({
+            language: state.language,
+            settings: state.fillers,
+            lastText: lastOpeningPhrase,
+            resumed: Boolean(response?.resumed)
+          })
+          const openingText =
+            openingPhrase ||
+            callPhrase(
               state.language,
               response?.resumed ? 'resumed' : 'listening'
-            ),
-            force: true,
-            allowBargeIn: false
-          })
+            )
+          if (openingText) {
+            lastOpeningPhrase = openingText
+            if (fillerScheduler) fillerScheduler.remember(openingText)
+            // Fire and forget: the greeting never delays the call becoming
+            // ready, and talking over it cuts it (barge-in) instead of queueing
+            // it in front of the user's own turn.
+            dispatch('speak', {
+              text: openingText,
+              force: true,
+              allowBargeIn: true
+            })
+          }
         }
+
         // A previous assistant-requested switch may still be pending (the page
         // was closed before it was applied): honour it now.
         if (session.pending_switch?.chat_id) {
@@ -1121,27 +1317,52 @@ export const actions = actionTree(
       }
     },
 
-    async stopListening({ state, commit }) {
+    async stopListening({ state, commit }, { flush = false } = {}) {
       if (capture) {
-        try { capture.pause() } catch (error) { /* already paused */ }
+        try { capture.pause({ flush }) } catch (error) { /* already paused */ }
       }
       commit('setInterim', '')
       commit('setLevel', 0)
       if (state.status === 'listening') commit('setStatus', 'idle')
     },
 
+    /**
+     * Mute/unmute the USER's microphone.
+     *
+     * Only the microphone side of the call changes: the capture stops, the
+     * barge-in monitors are never started and no turn comes from voice. The
+     * assistant keeps working — it keeps thinking, it keeps streaming and it
+     * keeps speaking its answer — because the assistant's audio output is not
+     * the microphone. Stopping the assistant is `stopAssistant`.
+     */
     async toggleMute({ state, commit, dispatch }) {
       const muted = !state.muted
+      const plan = mutePlan({
+        muted,
+        status: state.status,
+        sessionStatus: state.session?.status || 'idle'
+      })
       commit('setMuted', muted)
-      if (muted) {
-        stopBargeMonitor()
-        commit('setError', null)
-        await dispatch('stopListening')
-      } else {
-        commit('setError', null)
-        if (state.status === 'speaking') dispatch('startBargeMonitor')
-        await dispatch('startListening', { background: state.status === 'thinking' })
+      commit('setError', null)
+      if (plan.restoreVolume) {
+        // Nothing is listening anymore: leave the output at its normal volume.
+        if (noiseDucker) noiseDucker.restore()
+        commit('setDucked', false)
       }
+      // A mute press NEVER touches the answer: `plan.stopPlayback` and
+      // `plan.cancelTurn` are always false, so the player, the speech queue and
+      // the live turn stay exactly as they are (utils/voice/mute.js).
+      if (plan.pauseCapture) {
+        if (!plan.monitorBargeIn) stopBargeMonitor({ gentle: plan.assistantBusy })
+        // `flush` keeps whatever the capture had already recognized.
+        await dispatch('stopListening', { flush: plan.keepPendingTranscript })
+        if (state.status === 'listening') commit('setStatus', 'idle')
+        return null
+      }
+      if (plan.monitorBargeIn && state.status === 'speaking') dispatch('startBargeMonitor')
+      await dispatch('startListening', { background: state.status === 'thinking' })
+      if (plan.flushDeferred) await dispatch('flushDeferredUtterances')
+      return null
     },
 
     async retryMicrophone({ commit, dispatch }) {
@@ -1171,6 +1392,22 @@ export const actions = actionTree(
       if (!state.session || state.session.status !== 'active') return
       if (['transcribing', 'switching'].includes(state.status)) return
 
+      // Nothing the user already said is ever thrown away. With the microphone
+      // muted the words go to the deferred queue and are delivered when the
+      // live turn is over: a mute press must not cancel the answer nor cut its
+      // audio (utils/voice/mute.js).
+      const mode = flushingDeferred
+        ? 'immediate'
+        : utteranceMode({
+            muted: state.muted,
+            responding: state.responding,
+            status: state.status
+          })
+      if (mode === 'deferred') {
+        commit('setDeferredCount', deferredUtterances.push(value))
+        return null
+      }
+
       // Barge-in: the detector heard the first words before the assistant
       // stopped. Prepend them so the user's sentence is complete.
       const seed = takeBargeSeed()
@@ -1178,6 +1415,11 @@ export const actions = actionTree(
         value = `${seed} ${value}`.trim()
       }
 
+      // "Stop" interrupts the assistant, it does not hang up: the call keeps
+      // running with the microphone the user has.
+      if (parseStopCommand(value)) {
+        return dispatch('stopAssistant')
+      }
       if (parseEndCommand(value)) {
         await dispatch('interruptTurn', {
           reason: 'stopped',
@@ -1199,6 +1441,38 @@ export const actions = actionTree(
         // to the develop branch"), so let the conversation answer it.
       }
       return dispatch('sendTranscript', value)
+    },
+
+    /**
+     * Deliver the utterances kept while the microphone was muted.
+     *
+     * Only runs when no turn is live: the words wait for the end of the answer
+     * instead of cancelling it, which is exactly the contract of a mute press.
+     */
+    async flushDeferredUtterances({ state, commit, dispatch }) {
+      if (flushingDeferred) return null
+      if (!deferredUtterances.size()) return null
+      if (!state.session || state.session.status !== 'active') return null
+      // A live turn keeps the words: flushing now would be a barge-in.
+      if (state.responding || isAssistantBusy(state.status)) return null
+      flushingDeferred = true
+      const items = deferredUtterances.takeAll()
+      commit('setDeferredCount', deferredUtterances.size())
+      const text = items.join(' ').trim()
+      if (!text) {
+        flushingDeferred = false
+        return null
+      }
+      try {
+        return await dispatch('handleFinalTranscript', text)
+      } catch (error) {
+        // Not delivered: keep the text for the next attempt.
+        items.forEach(item => deferredUtterances.push(item))
+        commit('setDeferredCount', deferredUtterances.size())
+        throw error
+      } finally {
+        flushingDeferred = false
+      }
     },
 
     /** Resolve a spoken chat name and switch the call. */
@@ -1303,37 +1577,88 @@ export const actions = actionTree(
 
     /** Speak one short progress phrase without changing the call status. */
     async speakProgress({ state }, text) {
+      if (!state.narrateProgress) return
+      return speakShortPhrase(state, text)
+    },
+
+    /**
+     * New conversational turn of the filler gate: at most one filler from now
+     * on, and the phrase of the previous turn will not be repeated.
+     */
+    async beginFillerTurn({ commit, dispatch }) {
+      const scheduler = ensureFillerScheduler({ commit, dispatch })
+      commit('setFillerText', '')
+      return scheduler.nextTurn()
+    },
+
+    /**
+     * Ask for the phrase of one moment (greeting, thinking, action, resume).
+     *
+     * The gate decides if it is heard: only when the real answer takes longer
+     * than ~400 ms and at most once per turn.
+     */
+    async requestFiller({ state, commit, dispatch }, { moment = 'thinking', turnId = null } = {}) {
+      if (!state.fillers?.enabled) return null
+      const scheduler = ensureFillerScheduler({ commit, dispatch })
+      const phrase = pickFiller({
+        moment,
+        language: state.language,
+        settings: state.fillers,
+        lastText: scheduler.lastText
+      })
+      if (!phrase) return null
+      const scheduled = scheduler.request({
+        moment,
+        phrase,
+        turnId: turnId === null || turnId === undefined ? scheduler.turnId : turnId
+      })
+      return scheduled ? phrase : null
+    },
+
+    /** The real answer arrived: drop a filler that is still waiting. */
+    async fillerAnswerReady({ commit }) {
+      commit('setFillerText', '')
+      if (!fillerScheduler) return false
+      return fillerScheduler.answerReady()
+    },
+
+    /** Barge-in / hang up: cancel the filler immediately, never replay it. */
+    async stopFillers({ commit }) {
+      commit('setFillerText', '')
+      if (!fillerScheduler) return false
+      fillerScheduler.interrupt()
+      return true
+    },
+
+    /**
+     * Speak one short conversational filler.
+     *
+     * It never queues in front of the real answer: when the answer already
+     * started, the phrase is dropped instead of delaying it.
+     */
+    async speakFiller({ state }, text) {
       const value = String(text || '').trim()
       if (!value) return
-      if (!state.narrateProgress) return
-      const canSpeak =
-        state.support.speechSynthesis ||
-        state.capabilities?.synthesis?.available
-      if (!canSpeak) return
-      const generation = ++progressGeneration
-      if (!progressPlayer) progressPlayer = createVoicePlayer()
-      const serverAudio =
-        state.useServerVoice && state.capabilities?.synthesis?.available
-          ? async speech => {
-              const blob = await $storex.api.voice.speech({
-                text: speech,
-                language: state.language,
-                speed: 1
-              })
-              return blob
-            }
-          : null
-      try {
-        await progressPlayer.speak(value, {
-          language: state.language,
-          serverAudio
-        })
-      } catch (error) {
-        // Progress is optional feedback: never break the call for it.
-        console.warn('[voice] progress narration failed', error)
-      } finally {
-        if (generation !== progressGeneration) return
-      }
+      if (!state.fillers?.enabled) return
+      if (state.status === 'speaking' || speechQueue.length || speechWorker) return
+      await speakShortPhrase(state, value)
+    },
+
+    /** Save the editable filler lists (call settings) and apply them now. */
+    async saveFillers({ commit, dispatch }, settings) {
+      const normalized = saveFillerSettings(settings)
+      commit('setFillers', normalized)
+      if (!normalized.enabled) await dispatch('stopFillers')
+      return normalized
+    },
+
+    /** Turn every filler on/off from the call menu. */
+    async toggleFillers({ state, commit, dispatch }) {
+      const current = normalizeFillerSettings(state.fillers)
+      const normalized = saveFillerSettings({ ...current, enabled: !current.enabled })
+      commit('setFillers', normalized)
+      if (!normalized.enabled) await dispatch('stopFillers')
+      return normalized.enabled
     },
 
     /**
@@ -1407,8 +1732,10 @@ export const actions = actionTree(
      * the threshold is a barge-in: stop the answer and start listening again.
      */
     async startBargeMonitor({ state, commit, dispatch }) {
-      if (state.muted || state.status !== 'speaking') return
-      if (!state.session || state.session.status !== 'active') return
+      if (state.status !== 'speaking') return
+      // A muted microphone is never monitored: background noise must not cut or
+      // interrupt the conversation (and must not start a turn).
+      if (!micMonitoringAllowed({ muted: state.muted, sessionStatus: state.session?.status })) return
       const canListen =
         state.support.speechRecognition ||
         (state.support.microphone &&
@@ -1434,6 +1761,8 @@ export const actions = actionTree(
     async handleBargeIn({ state, commit, dispatch }, { heard = '' } = {}) {
       if (state.muted) return
       if (state.status !== 'speaking' && !state.responding) return
+      // Real user speech (not noise): restore the normal volume and hand over.
+      if (noiseDucker) noiseDucker.speech()
       // The detector already heard the beginning of the user's sentence; the
       // capture that starts next completes it.
       setBargeSeed(heard)
@@ -1533,6 +1862,37 @@ export const actions = actionTree(
       }
     },
 
+    /**
+     * Stop the assistant's live turn and keep the call open.
+     *
+     * This is the "stop" intent (voice command or the Stop button): the
+     * in-flight generation is cancelled and the partial answer marked as
+     * interrupted, exactly like a barge-in, but nothing hangs up. Only
+     * `endCall` ends the call.
+     */
+    async stopAssistant({ state, commit, dispatch }) {
+      const wasWorking =
+        state.responding || ['thinking', 'speaking', 'transcribing'].includes(state.status)
+      if (wasWorking) {
+        await dispatch('interruptTurn', { reason: 'stopped', startListening: false })
+      } else {
+        // Nothing generating: make sure no queued sentence or filler survives.
+        speechGeneration++
+        dispatch('stopFillers')
+        await dispatch('stopProgressNarration')
+        disposePlayer()
+        player = null
+      }
+      commit('setInterim', '')
+      if (state.session?.status !== 'active') return true
+      // With the microphone muted the assistant simply parks in idle; it keeps
+      // working as soon as there is a new instruction (typed or spoken).
+      commit('setStatus', state.muted ? 'idle' : 'listening')
+      // One short confirmation; `announce` restores listening on its own.
+      dispatch('announce', callPhrase(state.language, 'stopped'))
+      return true
+    },
+
     async stopSpeaking({ state, commit, dispatch }) {
       // Stopping a live answer is the same intent as barge-in: the server must
       // stop generating and mark the partial message, not only silence it.
@@ -1540,6 +1900,7 @@ export const actions = actionTree(
         return dispatch('interruptTurn', { reason: 'stopped' })
       }
       speechGeneration++
+      dispatch('stopFillers')
       disposePlayer()
       player = null
       if (state.session?.status === 'active' && !state.muted) {
@@ -1582,6 +1943,9 @@ export const actions = actionTree(
       turnSettled = false
       const turn = ++conversationTurn
       currentReplyMessage = null
+      // A turn that starts right after an interruption opens with the short
+      // "coming back" phrase instead of the thinking one.
+      const wasInterrupted = Boolean(state.interrupted)
       commit('setResponding', true)
       commit('setInterrupted', false)
       commit('setSpokenText', '')
@@ -1589,6 +1953,14 @@ export const actions = actionTree(
       commit('setInterim', '')
       commit('setError', null)
       commit('setLevel', 0)
+
+      // One filler per turn, spoken only if the real answer takes longer than
+      // ~400 ms (see utils/voice/filler.js); the answer cancels it.
+      const fillerTurn = await dispatch('beginFillerTurn')
+      await dispatch('requestFiller', {
+        moment: wasInterrupted ? 'resume' : 'thinking',
+        turnId: fillerTurn
+      })
 
       const userMessage = {
         role: 'user',
@@ -1625,12 +1997,17 @@ export const actions = actionTree(
           onUpdate: reply =>
             dispatch('handleStreamingReply', { reply, turn })
         })
+        // Which profile answers this turn: an inherently visual request is
+        // handed to Canvas/Mockups/Slides so the artifact arrives as a message
+        // in the transcript instead of being narrated (utils/voice/visual.js).
+        const turnProfile = await dispatch('routeTurnProfile', { text: value })
+
         const requested = $storex.api.voice
           .reply(state.session.session_id, {
             user_message_id: userMessage.doc_id,
             text: value,
             language: state.language,
-            profile: state.profile || undefined,
+            profile: turnProfile || state.profile || undefined,
             screen_path: window.location?.pathname || '',
             screen_title: document.title || ''
           })
@@ -1679,6 +2056,14 @@ export const actions = actionTree(
       commit('setLastReply', reply)
       if (!speechStream) resetSpeechStream()
       const chunks = speechStream.update(reply.content || '')
+      if (chunks.length) {
+        // The real answer is being spoken: a filler must never get in front.
+        dispatch('fillerAnswerReady')
+      } else if (hasRunningTool(reply)) {
+        // The turn went straight into a long action: use the phrase of that
+        // moment while the tool runs (only if nothing was said yet).
+        dispatch('requestFiller', { moment: 'action' })
+      }
       for (const chunk of chunks) {
         dispatch('enqueueSpeech', chunk)
       }
@@ -1692,7 +2077,10 @@ export const actions = actionTree(
       currentReplyMessage = reply
       turnSettled = true
       commit('setLastReply', reply)
+      // The turn is over: the next one decides its own profile again.
+      commit('setTurnProfile', '')
       commit('setResponding', false)
+      dispatch('fillerAnswerReady')
       if (!speechStream) resetSpeechStream()
       const chunks = speechStream.finish(reply.content || '')
       for (const chunk of chunks) {
@@ -1722,12 +2110,18 @@ export const actions = actionTree(
     enqueueSpeech({ state, commit, dispatch }, text) {
       const value = String(text || '').trim()
       if (!value) return
-      if (!state.session || state.session.status !== 'active') return
-      if (state.muted) return
-      const canSpeak =
+      const canSpeak = Boolean(
         state.support.speechSynthesis ||
         state.capabilities?.synthesis?.available
-      if (!canSpeak) return
+      )
+      // A muted microphone never silences the assistant: `speak` depends on the
+      // session and the speech engine, never on `muted` (utils/voice/mute.js).
+      const policy = callAudioPolicy({
+        muted: state.muted,
+        sessionStatus: state.session?.status,
+        canSpeak
+      })
+      if (!policy.speak) return
       speechQueue.push(value)
       return dispatch('drainSpeechQueue')
     },
@@ -1740,12 +2134,22 @@ export const actions = actionTree(
       if (speechWorker) return
       speechWorker = true
       const generation = speechQueueGeneration
+      const canSpeak = Boolean(
+        state.support.speechSynthesis || state.capabilities?.synthesis?.available
+      )
+      const policy = callAudioPolicy({
+        muted: state.muted,
+        sessionStatus: state.session?.status,
+        canSpeak
+      })
       try {
         if (!speechQueue.length) return
-        if (state.status !== 'speaking' && !state.muted) {
-          await dispatch('stopListening')
+        if (state.status !== 'speaking') {
+          // Speaking is the assistant's own work: muting the microphone never
+          // cancels it, only the barge-in monitor depends on the mic.
+          if (policy.listen) await dispatch('stopListening')
           commit('setStatus', 'speaking')
-          dispatch('startBargeMonitor')
+          if (policy.monitorBargeIn) dispatch('startBargeMonitor')
         }
         while (
           speechQueue.length &&
@@ -1800,6 +2204,8 @@ export const actions = actionTree(
       } else if (state.session?.status === 'active') {
         commit('setStatus', 'idle')
       }
+      // The turn is over: deliver the words kept while the mic was muted.
+      await dispatch('flushDeferredUtterances')
     },
 
     /**
@@ -1823,6 +2229,8 @@ export const actions = actionTree(
       clearSpeechQueue()
       disposePlayer()
       dispatch('stopProgressNarration')
+      // The user cut in: a filler that has not been spoken is dropped now.
+      dispatch('stopFillers')
       commit('setResponding', false)
       if (wasActive) commit('setInterrupted', true)
 
@@ -1838,6 +2246,8 @@ export const actions = actionTree(
           .catch(error => console.warn('[voice] could not mark the interruption', error))
       }
       currentReplyMessage = null
+      // An interrupted turn is over: forget its routed profile.
+      commit('setTurnProfile', '')
 
       if (startListening) {
         commit('setStatus', 'listening')
@@ -1854,6 +2264,31 @@ export const actions = actionTree(
     async setProfile({ commit }, profile) {
       commit('setProfile', profile)
       return true
+    },
+
+    /**
+     * Decide which profile answers the next turn.
+     *
+     * A request that is inherently visual (a deck, a prototype, a board status,
+     * a flow) is answered by `Slides`, `Mockups` or `Canvas`, so the artifact is
+     * rendered as a message in the transcript instead of being narrated. The
+     * choice only happens when that profile exists in the project (the server
+     * rejects an unknown name) and never replaces a role the user pinned for
+     * the call, unless the request itself is explicitly visual.
+     *
+     * @returns {string} profile of this turn, '' to keep the call's profile.
+     */
+    routeTurnProfile({ state, commit }, { text = '' } = {}) {
+      let available = []
+      try {
+        available = $storex.profiles?.profiles || []
+      } catch (error) {
+        available = []
+      }
+      const route = visualRoute({ text, profile: state.profile, available })
+      commit('setTurnProfile', route?.profile || '')
+      commit('setVisualRoute', route || null)
+      return route?.profile || ''
     },
 
     async setLanguage({ commit, state, dispatch }, language) {
@@ -1897,9 +2332,15 @@ export const actions = actionTree(
       commit('setOpen', false)
     },
 
-    async restore({ commit }) {
+    async restore({ state, commit, dispatch }) {
       commit('setMinimized', false)
       commit('setOpen', true)
+      // Coming back to a call that was left in the background: one short
+      // acknowledgement, never the phrase that was said before.
+      if (state.session?.status === 'active' && state.fillers?.enabled) {
+        const turnId = await dispatch('beginFillerTurn')
+        await dispatch('requestFiller', { moment: 'resume', turnId })
+      }
     },
 
     /** Close the panel; an active call keeps running in the floating pill. */
@@ -1939,6 +2380,7 @@ export const actions = actionTree(
       }
       startAttempt++
       await dispatch('stopProgressNarration')
+      await dispatch('stopFillers')
       if (state.responding) {
         await dispatch('interruptTurn', {
           reason: 'stopped',
@@ -1960,9 +2402,13 @@ export const actions = actionTree(
       commit('setStatus', 'ended')
       commit('setLanguageManual', false)
       commit('setMuted', false)
+      deferredUtterances.clear()
+      commit('setDeferredCount', 0)
       commit('setInterim', '')
       commit('setLevel', 0)
       commit('setProfile', '')
+      commit('setTurnProfile', '')
+      commit('setVisualRoute', null)
       let response = null
       try {
         response = await $storex.api.voice.endSession(session.session_id, {

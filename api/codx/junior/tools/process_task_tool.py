@@ -45,6 +45,25 @@ PROCESS_TASK_TOOL_JSON = {
 }
 
 
+def _notify_voice_finished(processing_session, chat, chat_manager) -> None:
+    """Tell the voice assistant the task it created has finished (best effort).
+
+    Mirrors ``project_manager_tools._notify_voice_finished``: the notification is
+    only queued for cards stamped by ``assistant_workspace`` (see
+    :mod:`codx.junior.voice.notifications`) and it never fails the run.
+    """
+    try:
+        from codx.junior.voice.notifications import notify_task_finished
+
+        notify_task_finished(
+            getattr(processing_session, "settings", None),
+            chat,
+            chat_manager=chat_manager,
+        )
+    except Exception as ex:  # noqa: BLE001 - feedback is never worth a failure
+        logger.debug("process_task: voice notification failed: %s", ex)
+
+
 async def process_task(
     chat_id: str,
     wait: bool = True,
@@ -107,7 +126,12 @@ async def process_task(
         # Prepare async processing function
         async def _process():
             """Async wrapper for task processing."""
-            await session.chat_with_project(chat=task)
+            try:
+                await session.chat_with_project(chat=task)
+            finally:
+                # The task may have been created during a voice call: the user
+                # must be told the result even if the call was closed.
+                _notify_voice_finished(session, task, chat_manager)
 
         if not wait:
             # Queue asynchronously. A dedicated thread (with its own event loop)

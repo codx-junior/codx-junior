@@ -437,7 +437,11 @@ async def list_sessions(request: Request):
         session = await get_session_context(request)
         browser_manager = _browser_manager(session)
 
-        sessions = await asyncio.to_thread(browser_manager.list_sessions)
+        # The computer UI polls this list (and the presence heartbeat) and never
+        # GET /browser/{id}, so the web IDEs are promoted here too: a VSCodium
+        # whose first boot outran the readiness budget must leave "starting" on
+        # its own instead of keeping the preparing spinner for ever.
+        sessions = await asyncio.to_thread(browser_manager.refresh_web_app_sessions)
         responses = [BrowserSessionResponse(**s.to_public_dict()) for s in sessions]
         logger.info("list_sessions: returned %d browser sessions", len(sessions))
         return BrowserSessionListResponse(count=len(responses), sessions=responses)

@@ -107,7 +107,6 @@ import ChatAttachment from '@/api/model/ChatAttachment.js'
               :selected-profiles="homeMessage.profiles"
               @send="onHomeSubmit"
               @add-message="onHomeSubmit"
-              @keydown="onHomeKeyDown"
               @paste="onPaste"
               @drop="onHomeDropFiles"
               @profiles-selected="homeMessage.profiles = $event"
@@ -451,12 +450,6 @@ export default {
         this.$refs.homeInputBox?.setEditorText('')
       } finally {
         this.waiting = false
-      }
-    },
-    onHomeKeyDown(event) {
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault()
-        this.onHomeSubmit()
       }
     },
     validateImageSize(file) {

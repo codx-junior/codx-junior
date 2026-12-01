@@ -190,6 +190,13 @@ export default {
       if (this.isWebApp && !this.isWebAppReady) return true
       return this.isRunning && (this.pollFallback || (!this.isVnc && !this.vncEmbedUrl))
     },
+    /**
+     * The wait is explained by the backend: `status_message` already says why the
+     * web IDE is slow (the image prepares the bundled application on the first
+     * boot) and that the window opens by itself.  A second, hardcoded hint here
+     * is how the card ended up telling two stories at once, so this component
+     * owns no copy.
+     */
     preparingText() {
       return (
         this.activeSession?.status_message ||
@@ -686,10 +693,6 @@ export default {
       >
         <span class="loading loading-spinner loading-md"></span>
         <span>{{ preparingText }}</span>
-        <span class="text-xs opacity-60">
-          The web IDE unpacks its own files on the first start; the window opens as
-          soon as it answers, no reload needed.
-        </span>
       </div>
       <iframe
         v-else-if="isLinux && vncEmbedUrl && isRunning"

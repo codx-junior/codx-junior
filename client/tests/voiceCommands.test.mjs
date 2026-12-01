@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import {
   cleanChatQuery,
   parseEndCommand,
+  parseStopCommand,
   parseSwitchCommand,
   resolveChatQuery,
   scoreChatMatch
@@ -91,6 +92,33 @@ await test('parses end-call commands in both languages', () => {
   assert.equal(parseEndCommand('hang up please'), true)
   assert.equal(parseEndCommand('termina la llamada'), true)
   assert.equal(parseEndCommand('what is the status?'), false)
+})
+
+await test('parses stop commands without ending the call', () => {
+  assert.equal(parseStopCommand('stop'), true)
+  assert.equal(parseStopCommand('stop it please'), true)
+  assert.equal(parseStopCommand('please stop talking'), true)
+  assert.equal(parseStopCommand('Be quiet'), true)
+  assert.equal(parseStopCommand('silencio'), true)
+  assert.equal(parseStopCommand('para ya'), true)
+  assert.equal(parseStopCommand('shut up'), true)
+})
+
+await test('a stop command is never an end command and vice versa', () => {
+  // "stop" interrupts the assistant and keeps the call open.
+  assert.equal(parseStopCommand('stop'), true)
+  assert.equal(parseEndCommand('stop'), false)
+  // "stop the call" hangs up and is not a plain interruption.
+  assert.equal(parseEndCommand('stop the call'), true)
+  assert.equal(parseStopCommand('stop the call'), false)
+  assert.equal(parseStopCommand('end the call'), false)
+})
+
+await test('leaves real instructions alone', () => {
+  assert.equal(parseStopCommand('stop the docker container'), false)
+  assert.equal(parseStopCommand('stop the background job and tell me why'), false)
+  assert.equal(parseStopCommand('what is the status?'), false)
+  assert.equal(parseStopCommand(''), false)
 })
 
 await test('scores a chat by id, exact name and substring', () => {

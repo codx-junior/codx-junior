@@ -23,6 +23,7 @@ from codx.junior.model.model import (
     GlobalSettings,
     AISettings,
     AIModel,
+    AIModelType,
     AIProvider,
     OAuthProvider,
 )
@@ -240,6 +241,14 @@ def write_global_settings(global_settings: GlobalSettings) -> None:
         global_settings.secret = ensure_signing_secret(
             settings=global_settings, persist=False
         )
+        # A full save must never persist an empty default chat model while a
+        # chat model exists. An empty ``llm_model`` is what turned every AI turn
+        # into "LLM model not found: " after a settings write left the slot
+        # blank; the first available chat model is the effective default anyway.
+        if not str(global_settings.llm_model or "").strip():
+            fallback_model = default_llm_model(global_settings)
+            if fallback_model:
+                global_settings.llm_model = fallback_model
         # Provider API keys belong to Settings > Secrets: a raw key is moved to
         # the vault here, so the section file only ever holds the handle.
         _hide_provider_api_keys(global_settings.ai_providers)
@@ -586,6 +595,69 @@ def get_model(llm_model: str, global_settings: Optional[GlobalSettings] = None) 
         (m for m in resolved_settings.ai_models if m.name == llm_model or m.ai_model == llm_model),
         None,
     )
+
+
+def default_llm_model(global_settings: Optional[GlobalSettings] = None) -> str:
+    """
+    Return the model an AI turn must use when no model is configured.
+
+    A fresh installation, a settings file written without the model slots, or an
+    in-memory snapshot that lost track of the section file used to leave
+    ``llm_model`` empty and fail every turn with ``LLM model not found:``. A
+    configured model is always preferred; when nothing is configured we pick the
+    first chat model available instead of refusing to answer.
+
+    Only LLM models are considered: an embeddings or image model is not a valid
+    chat target and would fail later with a much less actionable error.
+
+    Args:
+        global_settings: Optional settings override.
+
+    Returns:
+        A configured/default model name, or an empty string when the
+        installation has no chat model at all.
+    """
+    resolved_settings = _current_settings(global_settings)
+
+    # A configured slot wins, but only when it still points at a real model:
+    # a deleted model must not keep every turn failing.
+    for attr in ("llm_model", "rag_model", "wiki_model", "guardrail_model"):
+        candidate = str(getattr(resolved_settings, attr, "") or "").strip()
+        if candidate and get_model(candidate, resolved_settings) is not None:
+            return candidate
+
+    for model in resolved_settings.ai_models or []:
+        model_type = getattr(model, "model_type", None)
+        if model_type not in (AIModelType.llm, AIModelType.llm.value):
+            continue
+        name = str(getattr(model, "name", "") or getattr(model, "ai_model", "") or "").strip()
+        if name:
+            return name
+    return ""
+
+
+def resolve_llm_model(
+    llm_model: Optional[str] = None,
+    global_settings: Optional[GlobalSettings] = None,
+) -> str:
+    """
+    Resolve the model to use for an LLM call.
+
+    An explicitly requested model still wins (even when it does not exist, so
+    the caller gets the actionable ``LLM model not found`` error). Otherwise the
+    configured default is used, falling back to the first available chat model.
+
+    Args:
+        llm_model: Explicit model requested by the caller.
+        global_settings: Optional settings override.
+
+    Returns:
+        The model name to resolve, or an empty string when none is available.
+    """
+    requested = str(llm_model or "").strip()
+    if requested:
+        return requested
+    return default_llm_model(global_settings)
 
 
 def save_model(model: AIModel) -> None:

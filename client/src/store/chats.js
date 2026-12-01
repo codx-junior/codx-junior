@@ -1,6 +1,7 @@
 import { getterTree, mutationTree, actionTree } from 'typed-vuex'
 import store, { $storex } from '.'
 import { ChatSearchRequest } from '@/api/model/ChatSearchRequest'
+import { attachmentsPayload, editedMediaUpdate, imagesPayload } from '@/utils/messageAttachments'
 import { ENTITY_STATUS } from './entityStatuses'
 
 export const namespaced = true
@@ -1191,6 +1192,49 @@ export const actions = actionTree(
         console.error('[chats store] Failed to update message:', error)
         throw error
       }
+    },
+    // Persist ONE picture edited in the message image editor (`ChatEntry`).
+    //
+    // The entry only emitted `update-attachment` and relied on the host to save
+    // it: every surface that renders `ChatEntry` WITHOUT that listener (the
+    // Assistant panel, the harness views, a thread) closed the dialog, dropped
+    // the bytes and showed the original picture again after a reload. Saving is
+    // not a rendering detail, so it lives here: one write, and the compact
+    // response patches the message — the backend also announces the change, so
+    // every other client refreshes.
+    async updateMessageMedia({ state }, { chat, doc_id, kind = 'attachments', index, attachment }) {
+      if (!chat?.id || !doc_id) return null
+
+      const chatState = state.chats[chat.id]
+      const message = [...(chatState?.messages || []), ...(chat?.messages || [])]
+        .find(candidate => messageKey(candidate) === doc_id)
+      if (!message) return null
+
+      const update = editedMediaUpdate({ message, kind, index, attachment })
+      if (!update) return null
+
+      const updated_at = new Date().toISOString()
+      // The whole message is re-saved, so the OTHER media field travels with it:
+      // a legacy JSON string there makes pydantic reject the write and the edit
+      // is lost together with it. Both lists leave normalised.
+      const attachments = attachmentsPayload(message.attachments)
+      const images = imagesPayload(message.images)
+      const outgoing = {
+        ...message,
+        attachments,
+        images,
+        [update.field]: update.value,
+        updated_at
+      }
+
+      // Optimistic: every view reading this message re-renders at once, and a
+      // rejected write is reported instead of silently showing the old picture.
+      message.attachments = attachments
+      message.images = images
+      message[update.field] = update.value
+      message.updated_at = updated_at
+
+      return await $storex.chats.updateMessage({ chat, message: outgoing })
     },
     // Update only the `content` of an existing message (e.g. an edited canva
     // code block), keeping every other field of the message untouched.

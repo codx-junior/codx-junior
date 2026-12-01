@@ -17,7 +17,6 @@ from codx.junior.model.model import CodxUser
 
 from codx.junior.ai.ai import AI
 from codx.junior.settings import CODXJuniorSettings
-from codx.junior.knowledge.knowledge_manager import Knowledge
 from codx.junior.profiling.profiler import profile_function
 from langchain_core.output_parsers.pydantic import PydanticOutputParser
 from pydantic import BaseModel, Field, field_validator
@@ -57,6 +56,12 @@ class AIRAGValidate(BaseModel):
 AI_CODE_VALIDATE_RESPONSE_PARSER = PydanticOutputParser(pydantic_object=AICodeValidateResponse)
 AI_CODE_GENERATOR_PARSER = PydanticOutputParser(pydantic_object=AICodeGenerator)
 AI_RAG_VALIDATE_PARSER = PydanticOutputParser(pydantic_object=AIRAGValidate)
+
+# Imported after the parsers above: ``knowledge_manager`` imports the engine
+# package, whose ``__init__`` imports ``engine.session``, which imports these
+# parsers from this module. Importing it at the top left ``context`` partially
+# initialized and made ``chat_engine`` unimportable depending on module order.
+from codx.junior.knowledge.knowledge_manager import Knowledge
 
 analysis_example = \
 """

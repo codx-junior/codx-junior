@@ -419,23 +419,38 @@ def _annotate_task_activity(chat: Chat, unread_for: Optional[str] = None) -> Cha
 
 def _parse_timestamp(value: Optional[str]) -> datetime:
     """
-    Parse a message timestamp that may be in either historical format.
+    Parse a message timestamp that may be in any of the historical formats.
 
-    Handles both ``datetime.isoformat()`` ("2023-10-01T12:00:00") and
+    Handles ``datetime.isoformat()`` ("2023-10-01T12:00:00"),
     ``str(datetime.now())`` ("2023-10-01 12:00:00") — ``fromisoformat``
-    accepts both separators. Unparseable/missing values sort OLDEST so a
-    real timestamp always wins over a missing one.
+    accepts both separators — and the browser variant with the UTC marker
+    ("2023-10-01T12:00:00.000Z") sent by ``Date.toISOString()``.
+
+    FIXED: a timezone-AWARE value (``Z`` / ``+02:00``) is converted to the
+    naive LOCAL wall clock, the format the rest of the codebase persists with
+    ``datetime.now()``. It used to be returned as-is, so any chat holding a
+    client-generated timestamp raised ``TypeError: can't compare offset-naive
+    and offset-aware datetimes`` on the very next merge — that is what made
+    editing a picture of a just-sent message fail with a 500.
+
+    Unparseable/missing values sort OLDEST (and stay naive) so a real
+    timestamp always wins over a missing one and is always comparable.
 
     :param value: Raw timestamp string (may be None/empty/invalid).
-    :return: Parsed datetime, or ``datetime.min`` when unparseable.
+    :return: Parsed naive local datetime, or ``datetime.min`` when unparseable.
     """
     if not value:
         return datetime.min
     try:
-        return datetime.fromisoformat(str(value))
-    except ValueError:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
         logger.debug("Unparseable message timestamp: '%s'", value)
         return datetime.min
+    if parsed.tzinfo is not None:
+        # Normalise to the naive local wall clock used across the codebase so
+        # aware and naive values can ALWAYS be compared.
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
 
 
 def _extract_id_from_filename(file_path: str) -> Optional[str]:

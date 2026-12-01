@@ -121,6 +121,29 @@ export const voiceModule = (API) => ({
       language,
       speed
     })
+  },
+
+  /**
+   * Feedback the assistant still owes the user, grouped by task chat.
+   *
+   * A task created during a call runs in the background; its result is queued
+   * until the user reads the announcement (`Message.read_by` is the receipt).
+   * The tasks screen renders the "feedback pending" chip from this list.
+   * @param {{limit?: number}} [params]
+   */
+  pendingFeedback({ limit = 50 } = {}) {
+    const qs = limit ? `?limit=${limit}` : ''
+    return API.get(`/api/voice/notifications/pending${qs}`)
+  },
+
+  /**
+   * Tell the pending feedback inside an open call. The announcement is stored as
+   * an assistant message, so its `read_by` later closes the queue.
+   */
+  announceNotifications(sessionId) {
+    return API.post(
+      `/api/voice/sessions/${encodeURIComponent(sessionId)}/notifications`
+    )
   }
 })
 

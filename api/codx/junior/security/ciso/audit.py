@@ -43,13 +43,18 @@ from codx.junior.security.ciso.models import (
 #: entropy heuristic, whose false positives bury everything else.
 DEFAULT_MIN_SEVERITY = SecuritySeverity.HIGH
 
+#: Files read per chunk by a *full* scan. A whole repository is always covered
+#: completely: the chunk only bounds the work done in one pass, so a long audit
+#: stays cancellable, reports progress and never truncates the tree.
+DEFAULT_CHUNK_SIZE = 200
+
 
 def collect_targets(
     paths: Sequence[str],
     project_path: str = ".",
-    max_files: int = 2000,
+    max_files: Optional[int] = None,
 ) -> List[str]:
-    """Expand *paths* (files or folders) into a bounded list of files.
+    """Expand *paths* (files or folders) into a list of files.
 
     Args:
         paths: Project-relative or absolute files/folders.
@@ -60,36 +65,44 @@ def collect_targets(
         List[str]: Absolute file paths.
     """
     policy = ciso_policy.resolve_policy(None)
+    budget = max_files if max_files and max_files > 0 else None
     targets: List[str] = []
     for path in paths:
         absolute = path if os.path.isabs(path) else os.path.join(project_path, path)
         absolute = os.path.abspath(absolute)
         if os.path.isdir(absolute):
             targets.extend(
-                scanner.iter_project_files(absolute, max_files=max_files, policy=policy)
+                scanner.iter_project_files(absolute, max_files=budget, policy=policy)
             )
         elif os.path.isfile(absolute):
             targets.append(absolute)
         else:
             print(f"CISO audit: '{path}' does not exist", file=sys.stderr)
-        if len(targets) >= max_files:
+        if budget and len(targets) >= budget:
             break
-    return targets[:max_files]
+    return targets[:budget] if budget else targets
 
 
 def scan(
     paths: Sequence[str],
     project_path: str = ".",
-    max_files: int = 2000,
+    max_files: Optional[int] = None,
     domain: SecurityDomain = SecurityDomain.FILE_READ,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> Tuple[SecurityVerdict, List[str]]:
     """Scan *paths* once and return the verdict together with the files read.
+
+    A full scan has **no file cap**: the targets are read in chunks of
+    *chunk_size* files, so the whole tree is audited instead of the first page
+    of it.
 
     Args:
         paths: Project-relative folders or files to audit.
         project_path: Project root (findings are reported relative to it).
-        max_files: Global file budget (the scan is bounded on purpose).
+        max_files: Optional file budget (``None``/``0`` = every file).
         domain: Domain recorded in the report.
+        chunk_size: Files read per chunk (a full scan passes through the whole
+            list, chunk by chunk).
 
     Returns:
         Tuple[SecurityVerdict, List[str]]: Aggregated verdict and the scanned
@@ -101,10 +114,11 @@ def scan(
         return SecurityVerdict(domain=domain), targets
     verdict = scanner.scan_project(
         project_path=os.path.abspath(project_path),
-        max_files=max_files,
+        max_files=max_files or None,
         domain=domain,
         policy=policy,
         paths=targets,
+        chunk_size=chunk_size,
     )
     return verdict, targets
 
@@ -112,7 +126,7 @@ def scan(
 def redact_targets(
     paths: Sequence[str],
     project_path: str = ".",
-    max_files: int = 2000,
+    max_files: Optional[int] = None,
     apply: bool = False,
     max_file_bytes: int = 32 * 1024 * 1024,
 ) -> Tuple[List[Tuple[str, int]], int]:
@@ -167,24 +181,30 @@ def redact_targets(
 def audit(
     paths: Sequence[str],
     project_path: str = ".",
-    max_files: int = 2000,
+    max_files: Optional[int] = None,
     domain: SecurityDomain = SecurityDomain.FILE_READ,
     min_severity: Optional[SecuritySeverity] = None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> str:
     """Scan *paths* and return a Markdown report.
 
     Args:
         paths: Project-relative folders or files to audit.
         project_path: Project root (findings are reported relative to it).
-        max_files: Global file budget (the scan is bounded on purpose).
+        max_files: Optional file budget (``None`` = every file).
         domain: Domain recorded in the report.
         min_severity: Optional severity floor for the listed findings.
+        chunk_size: Files read per chunk of the full scan.
 
     Returns:
         str: Markdown report; a single "No finding in" line when clean.
     """
     verdict, targets = scan(
-        paths, project_path=project_path, max_files=max_files, domain=domain
+        paths,
+        project_path=project_path,
+        max_files=max_files,
+        domain=domain,
+        chunk_size=chunk_size,
     )
     scope = ", ".join(f"`{path}`" for path in paths)
 
@@ -222,10 +242,11 @@ def _worst(findings: Sequence[SecurityFinding]) -> Optional[SecuritySeverity]:
 def triage(
     paths: Sequence[str],
     project_path: str = ".",
-    max_files: int = 2000,
+    max_files: Optional[int] = None,
     domain: SecurityDomain = SecurityDomain.FILE_READ,
     min_severity: Optional[SecuritySeverity] = DEFAULT_MIN_SEVERITY,
     max_rows: int = 40,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> Tuple[str, List[SecurityFinding]]:
     """Scan *paths* and return a grouped, severity-filtered triage list.
 
@@ -237,7 +258,7 @@ def triage(
     Args:
         paths: Project-relative folders or files to audit.
         project_path: Project root (findings are reported relative to it).
-        max_files: Global file budget.
+        max_files: Optional file budget (``None`` = every file).
         domain: Domain recorded in the report.
         min_severity: Severity floor for the listed findings.
         max_rows: Maximum rows per table.
@@ -247,7 +268,11 @@ def triage(
         at or above *min_severity* (empty means "nothing to triage").
     """
     verdict, targets = scan(
-        paths, project_path=project_path, max_files=max_files, domain=domain
+        paths,
+        project_path=project_path,
+        max_files=max_files,
+        domain=domain,
+        chunk_size=chunk_size,
     )
     scope = ", ".join(f"`{path}`" for path in paths)
     kept = verdict.findings_at_least(min_severity)
@@ -428,7 +453,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("paths", nargs="+", help="Paths to audit (file or folder).")
     parser.add_argument("--project-path", default=".", help="Project root.")
-    parser.add_argument("--max-files", type=int, default=2000, help="File budget.")
+    parser.add_argument(
+        "--max-files",
+        type=int,
+        default=0,
+        help="Optional file budget (0 = every file; the scan runs in chunks).",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=DEFAULT_CHUNK_SIZE,
+        help="Files read per chunk of a full scan.",
+    )
     parser.add_argument(
         "--min-severity",
         default=DEFAULT_MIN_SEVERITY.value,
@@ -467,8 +503,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         report = audit(
             paths=args.paths,
             project_path=args.project_path,
-            max_files=args.max_files,
+            max_files=args.max_files or None,
             min_severity=floor,
+            chunk_size=args.chunk_size,
         )
         print(report)
         clean = "No finding in" in report or "Nothing to scan" in report
@@ -477,8 +514,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     report, findings = triage(
         paths=args.paths,
         project_path=args.project_path,
-        max_files=args.max_files,
+        max_files=args.max_files or None,
         min_severity=floor,
+        chunk_size=args.chunk_size,
     )
     print(report)
     return 1 if findings else 0

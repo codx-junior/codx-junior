@@ -6,10 +6,17 @@
 //   • MOBILE_TABS      — the persistent bottom tab bar.
 //   • MOBILE_APP_GROUPS — the "Everything" launcher inside the More sheet.
 //
-// The tab bar is deliberately small: Home, Harness, Work overview and More.
-// Everything else is one tap away from the More sheet, which is searchable and
-// grouped the way people think about the product (work, people, build,
-// insights, account).
+// The tab bar is deliberately small: Home, Harness, Assistant (voice), Work
+// overview and More. Everything else is one tap away from the More sheet, which
+// is searchable and grouped the way people think about the product (work,
+// people, build, insights, account).
+//
+// A tab carries either `icon` (a Font Awesome class) or `image` (a file in
+// `public/`, rendered as an <img>); the Assistant tab uses the product logo.
+//
+// The Assistant entry is the only tab without a route: tapping it starts (or
+// resumes) the hands-free voice call, so the voice assistant is reachable in
+// one tap from every phone screen instead of only from the More sheet.
 //
 // Harness mode IS the chat on a phone: a harness session is a normal task chat
 // and the composer is where a ticket (a task) is created, so the old "Chats"
@@ -32,6 +39,18 @@ export const MOBILE_TABS = [
     label: 'Harness',
     icon: 'fa-solid fa-bolt',
     route: { name: 'harness-mode' }
+  },
+  {
+    // Voice assistant in the footer: the same entry the More sheet offers, one
+    // tap away from every screen. No route on purpose — `action: 'voice'`
+    // starts or resumes the call (see MobileTabBar → openVoiceAssistant).
+    // The icon is the product logo (`image`), not a glyph: the footer entry has
+    // to look like the assistant in the top bar, the More sheet and the call
+    // overlay.
+    key: 'assistant',
+    label: 'Assistant',
+    image: '/assistant-icon.png',
+    action: 'voice'
   },
   {
     // Same key (the routes highlight this tab with `meta.mobile.tab: 'tasks'`)

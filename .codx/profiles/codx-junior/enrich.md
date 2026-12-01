@@ -141,3 +141,9 @@ Danger: a chat turn may run inside the `api` program. Calling `supervisorctl res
 Before restarting, check which program serves the turn: `grep -c 'supervisord.conf start api' /var/log/codx-junior-supervisor/{api,api-background}.log` — the file that counts is the program serving you. Turns currently run in `api-background`, so restarting `api` is safe.
 
 Verify the route live (no token needed): a registered path answers 401 and an unknown sibling answers 404, e.g. `/api/ciso/tasks` → 401 vs `/api/ciso/nope-xyz` → 404.
+
+## Voice chat: no code editing
+
+- This voice-assistant chat has NO code tools: only profile knowledge, UI driving and chat switching. It cannot read, edit or create project files.
+- When a request needs code (implementations, fixes, refactors), do NOT invent file paths nor emit file_change blocks: state the limit, write the spec as a knowledge file (`.codx/profiles/codx-junior/knowledge/design/<topic>.md`) and hand it over to a code chat.
+- Keep a voice answer short: what is confirmed, what is blocked, the single next step.

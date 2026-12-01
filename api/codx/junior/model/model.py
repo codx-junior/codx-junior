@@ -287,8 +287,40 @@ class FeaturePresetSettings(BaseModel):
     updated_by: str = Field(default="", description="Username that changed the preset")
 
 
+class ComputerSettings(BaseModel):
+    """
+    Lifecycle policy of the shared computers ("coworking spaces").
+
+    A co-desktop, a web IDE or a VM keeps a container alive for as long as it
+    runs, and nothing used to stop it: a forgotten VSCodium or KDE space held
+    its RAM for days. ``idle_timeout_minutes`` is the installation-wide
+    inactivity budget: when nobody has the live view open (no presence
+    heartbeat) and no AI action happened for that long, the space is put to
+    **sleep** — the container is stopped and the record is kept, so starting it
+    again resumes the same profile and the same disk.
+
+    Attributes:
+        idle_timeout_minutes: Minutes of inactivity before a space sleeps;
+            ``0`` (default) disables the timeout, so spaces never sleep on
+            their own.
+    """
+
+    idle_timeout_minutes: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Minutes without human or AI activity before a coworking space is "
+            "put to sleep; 0 disables the inactivity timeout"
+        ),
+    )
+
+
 class GlobalSettings(BaseModel):
     log_ai: bool = Field(default=True)
+
+    # Inactivity policy of the shared computers (Global Settings -> Computers).
+    # Read by the background sweeper in codx.junior.computer.idle.
+    computer: ComputerSettings = Field(default_factory=ComputerSettings)
     
     embeddings_model: str = Field(default="")
     llm_model: str = Field(default="")

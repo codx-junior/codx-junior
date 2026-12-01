@@ -43,11 +43,12 @@
     <!-- ── Main panel ────────────────────────────────────────────────── -->
     <div
       v-if="$voice.open"
-      class="fixed inset-0 z-[90] flex items-end justify-center bg-base-300/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      class="voice-overlay fixed inset-0 z-[90] flex items-end justify-center bg-base-300/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       @click.self="$voice.close()"
     >
       <section
-        class="flex max-h-full w-full flex-col overflow-hidden rounded-t-3xl border border-base-content/10 bg-base-100 shadow-2xl sm:max-w-2xl sm:rounded-3xl"
+        class="voice-panel flex max-h-full w-full flex-col overflow-hidden rounded-t-3xl border border-base-content/10 bg-base-100 shadow-2xl sm:max-w-2xl sm:rounded-3xl"
+        :class="{ 'voice-panel-fullscreen': $voice.captions }"
         role="dialog"
         aria-modal="true"
         :aria-label="isCallRunning ? 'codx-junior assistant' : 'codx-junior assistant setup'"
@@ -220,23 +221,17 @@
                 <span>·</span>
                 <span class="truncate">{{ callChatName }}</span>
                 <span v-if="$voice.profileName" class="truncate">· {{ $voice.profileName }}</span>
+                <span
+                  v-if="$voice.visualRoute"
+                  class="badge badge-sm badge-outline gap-1 text-[10px]"
+                  data-ui="voice-visual-route"
+                  :title="visualRouteTitle"
+                >
+                  <i class="fa-solid fa-palette"></i>{{ $voice.visualRoute.profile }} · prototype / not live
+                </span>
                 <span v-if="!$voice.isOnCallChat" class="text-warning">· viewing another chat</span>
               </div>
             </div>
-            <button
-              v-if="!$voice.isOnCallChat && $chats.activeChat"
-              class="btn btn-ghost btn-sm btn-circle text-info"
-              title="Move the call to this chat"
-              @click="bringCallHere"
-            >
-              <i class="fa-solid fa-arrow-right-to-bracket"></i>
-            </button>
-            <button class="btn btn-ghost btn-sm btn-circle" title="Open call chat" @click="openCallChat">
-              <i class="fa-regular fa-comments"></i>
-            </button>
-            <button class="btn btn-error btn-sm btn-circle" title="End call" @click="$voice.endCall({ reason: 'ended by user', announce: true })">
-              <i class="fa-solid fa-phone-slash"></i>
-            </button>
           </header>
 
           <div class="relative min-h-0 flex-1 overflow-y-auto">
@@ -276,7 +271,7 @@
                   v-for="index in 9"
                   :key="index"
                   class="w-1 rounded-full bg-current transition-all duration-150"
-                  :class="$voice.level > index * 9 ? 'opacity-90' : 'opacity-20'"
+                  :class="[barsActive ? 'animate-pulse' : '', $voice.level > index * 9 ? 'opacity-90' : 'opacity-20']"
                   :style="{ height: `${6 + Math.min(18, ($voice.level / 100) * 18 + index * 1.2)}px` }"
                 ></span>
               </div>
@@ -315,6 +310,7 @@
               </div>
               <div v-if="!captionMessages.length && !$voice.interim" class="py-3 text-center text-xs text-base-content/50">
                 Talk naturally. If you speak while I am thinking or answering, I stop and listen.
+                Say “stop” to interrupt me, “end the call” to hang up.
               </div>
             </div>
 
@@ -344,49 +340,127 @@
             </div>
           </div>
 
-          <!-- Controls -->
-          <footer class="flex flex-wrap items-center justify-center gap-2 border-t border-base-content/10 px-3 py-3">
+          <!-- Controls — minimal bar.
+               Only two actions stay visible: finish the task (dump the call into
+               the chat) and hang up. Every other control moved into the overflow
+               menu, so the call screen does not fill up with icons on a phone. -->
+          <footer class="relative flex items-center justify-center gap-2 border-t border-base-content/10 px-3 py-3">
+            <!-- Microphone mute. One tap, the state is visible at a glance, and
+                 it is a different control than the speaker: while muted the
+                 room noise cannot cut the answer nor start a turn. -->
             <button
-              class="btn btn-circle btn-sm"
-              :class="$voice.muted ? 'btn-error' : 'btn-success'"
-              :title="$voice.muted ? 'Unmute microphone' : 'Mute microphone'"
+              class="btn btn-sm btn-circle"
+              :class="$voice.muted ? 'btn-error' : 'btn-ghost text-success'"
+              :title="$voice.muted ? 'Microphone muted: background noise cannot interrupt' : 'Mute microphone'"
+              :aria-label="$voice.muted ? 'Unmute microphone' : 'Mute microphone'"
+              :aria-pressed="$voice.muted ? 'true' : 'false'"
+              data-ui="voice-mic-toggle"
               @click="$voice.toggleMute()"
             >
               <i :class="$voice.muted ? 'fa-solid fa-microphone-slash' : 'fa-solid fa-microphone'"></i>
             </button>
+            <span
+              v-if="$voice.muted"
+              class="text-[11px] font-medium text-error"
+              title="Only your microphone is off: the assistant keeps working"
+            >Mic off</span>
+            <!-- The way to stop the assistant: say “stop” or tap this button.
+                 It interrupts the live turn and never ends the call. -->
             <button
-              class="btn btn-circle btn-sm"
-              :class="$voice.status === 'speaking' ? 'btn-info' : 'btn-ghost'"
-              :title="$voice.status === 'speaking' ? 'Stop speaking' : 'Speak last answer again'"
-              @click="speakLast"
+              v-if="assistantBusy"
+              class="btn btn-warning btn-sm gap-2"
+              title="Stop the assistant (you can also say “stop”)"
+              data-ui="voice-stop"
+              @click="$voice.stopAssistant()"
             >
-              <i :class="$voice.status === 'speaking' ? 'fa-solid fa-stop' : 'fa-solid fa-volume-high'"></i>
-            </button>
-            <button class="btn btn-circle btn-sm btn-ghost" title="Captions" @click="$voice.toggleCaptions()">
-              <i :class="$voice.captions ? 'fa-solid fa-closed-captioning' : 'fa-regular fa-closed-captioning'"></i>
-            </button>
-            <button
-              class="btn btn-circle btn-sm btn-ghost"
-              :class="$voice.narrateProgress ? 'text-info' : 'text-base-content/30'"
-              :title="$voice.narrateProgress ? 'Spoken progress on' : 'Spoken progress off'"
-              @click="$voice.toggleNarration()"
-            >
-              <i class="fa-solid fa-bullhorn"></i>
+              <i class="fa-solid fa-stop"></i>
+              <span class="hidden sm:inline">Stop</span>
             </button>
             <button
-              class="btn btn-circle btn-sm btn-ghost text-secondary"
-              :title="`Language: ${currentLanguageLabel}`"
-              @click="showLanguage = true"
+              class="btn btn-sm gap-2"
+              title="Finish the task and continue in the chat"
+              @click="finishTask"
             >
-              <i class="fa-solid fa-language"></i>
+              <i class="fa-solid fa-check"></i>
+              <span class="hidden sm:inline">Finish</span>
             </button>
-            <button class="btn btn-circle btn-sm btn-ghost" title="Switch conversation" @click="showSwitch = true">
-              <i class="fa-solid fa-right-left"></i>
-            </button>
-            <button class="btn btn-error btn-sm gap-2" @click="$voice.endCall({ reason: 'ended by user', announce: true })">
+            <button class="btn btn-error btn-sm gap-2" title="End call" @click="endCall">
               <i class="fa-solid fa-phone-slash"></i>
               <span class="hidden sm:inline">End</span>
             </button>
+            <button
+              class="btn btn-circle btn-sm btn-ghost"
+              :class="showMore ? 'btn-active' : ''"
+              title="More options"
+              aria-haspopup="true"
+              :aria-expanded="showMore"
+              @click="showMore = !showMore"
+            >
+              <i class="fa-solid fa-ellipsis"></i>
+            </button>
+
+            <!-- Secondary menu: the icons that used to crowd the bar. -->
+            <div v-if="showMore" class="fixed inset-0 z-[9]" @click="showMore = false"></div>
+            <div
+              v-if="showMore"
+              class="absolute bottom-full left-2 z-10 mb-2 w-64 overflow-hidden rounded-xl border border-base-content/10 bg-base-100 py-1 shadow-2xl"
+            >
+              <button class="voice-menu-item" @click="toggleMuteFromMenu">
+                <i
+                  class="w-4 text-[11px]"
+                  :class="$voice.muted ? 'fa-solid fa-microphone-slash text-error' : 'fa-solid fa-microphone text-success'"
+                ></i>
+                <span class="min-w-0 flex-1 truncate">{{ $voice.muted ? 'Unmute microphone' : 'Mute microphone' }}</span>
+              </button>
+              <button class="voice-menu-item" @click="toggleCaptionsFromMenu">
+                <i
+                  class="w-4 text-[11px]"
+                  :class="$voice.captions ? 'fa-solid fa-closed-captioning text-info' : 'fa-regular fa-closed-captioning'"
+                ></i>
+                <span class="min-w-0 flex-1 truncate">{{ $voice.captions ? 'Hide text messages' : 'Show text messages' }}</span>
+              </button>
+              <button class="voice-menu-item" @click="speakLastFromMenu">
+                <i
+                  class="w-4 text-[11px]"
+                  :class="$voice.status === 'speaking' ? 'fa-solid fa-stop text-info' : 'fa-solid fa-volume-high'"
+                ></i>
+                <span class="min-w-0 flex-1 truncate">{{ $voice.status === 'speaking' ? 'Stop speaking' : 'Repeat last answer' }}</span>
+              </button>
+              <button class="voice-menu-item" @click="$voice.toggleNarration()">
+                <i
+                  class="w-4 text-[11px]"
+                  :class="$voice.narrateProgress ? 'fa-solid fa-bullhorn text-info' : 'fa-solid fa-bullhorn text-base-content/30'"
+                ></i>
+                <span class="min-w-0 flex-1 truncate">{{ $voice.narrateProgress ? 'Spoken progress on' : 'Spoken progress off' }}</span>
+              </button>
+              <button class="voice-menu-item" @click="openFillersFromMenu">
+                <i
+                  class="w-4 text-[11px]"
+                  :class="$voice.fillers?.enabled ? 'fa-solid fa-comment text-info' : 'fa-regular fa-comment text-base-content/30'"
+                ></i>
+                <span class="min-w-0 flex-1 truncate">Fillers: {{ $voice.fillers?.enabled ? 'on' : 'off' }} · edit phrases</span>
+              </button>
+              <button class="voice-menu-item" @click="openLanguageFromMenu">
+                <i class="w-4 text-[11px] text-secondary fa-solid fa-language"></i>
+                <span class="min-w-0 flex-1 truncate">Language: {{ currentLanguageLabel }}</span>
+              </button>
+              <button class="voice-menu-item" @click="openSwitchFromMenu">
+                <i class="w-4 text-[11px] fa-solid fa-right-left"></i>
+                <span class="min-w-0 flex-1 truncate">Switch conversation</span>
+              </button>
+              <button
+                v-if="!$voice.isOnCallChat && $chats.activeChat"
+                class="voice-menu-item"
+                @click="bringCallHereFromMenu"
+              >
+                <i class="w-4 text-[11px] text-info fa-solid fa-arrow-right-to-bracket"></i>
+                <span class="min-w-0 flex-1 truncate">Move call to this chat</span>
+              </button>
+              <button class="voice-menu-item" @click="openCallChatFromMenu">
+                <i class="w-4 text-[11px] fa-regular fa-comments"></i>
+                <span class="min-w-0 flex-1 truncate">Open chat</span>
+              </button>
+            </div>
           </footer>
         </template>
 
@@ -505,6 +579,53 @@
         </div>
       </div>
     </div>
+
+    <!-- ── Conversation fillers dialog ──────────────────────────────── -->
+    <div
+      v-if="showFillers"
+      class="fixed inset-0 z-[95] flex items-center justify-center bg-base-300/70 p-4 backdrop-blur-sm"
+      @click.self="showFillers = false"
+    >
+      <div class="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-base-content/10 bg-base-100 shadow-2xl">
+        <div class="flex items-center justify-between border-b border-base-content/10 px-4 py-3">
+          <div>
+            <h3 class="text-sm font-semibold">Conversation fillers</h3>
+            <p class="text-[11px] text-base-content/50">
+              Short phrases while the assistant waits: one per turn, only when the answer takes a moment.
+            </p>
+          </div>
+          <button class="btn btn-ghost btn-xs btn-circle" @click="showFillers = false">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div v-if="fillerDraft" class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="fillerDraft.enabled" type="checkbox" class="checkbox checkbox-sm" />
+            <span>Say fillers during the call</span>
+          </label>
+          <div v-for="moment in fillerMoments" :key="moment">
+            <p class="text-[11px] font-semibold uppercase tracking-wide text-base-content/50">
+              {{ fillerMomentLabel(moment) }}
+            </p>
+            <textarea
+              v-model="fillerDraft.moments[moment]"
+              rows="3"
+              class="textarea textarea-bordered mt-1 w-full text-sm"
+              placeholder="One phrase per line"
+              :disabled="!fillerDraft.enabled"
+            ></textarea>
+          </div>
+          <p class="text-[11px] text-base-content/50">
+            One phrase per line, in {{ fillerFamilyLabel }}. The list follows the call language;
+            fillers are never queued in front of a real answer.
+          </p>
+        </div>
+        <div class="flex items-center justify-between gap-2 border-t border-base-content/10 px-4 py-3">
+          <button class="btn btn-ghost btn-sm" @click="resetFillers">Reset defaults</button>
+          <button class="btn btn-primary btn-sm" @click="saveFillers">Save</button>
+        </div>
+      </div>
+    </div>
   </Teleport>
 </template>
 
@@ -515,6 +636,18 @@ import {
   captionScrollTarget,
   captionsSignature
 } from '@/utils/voice/captions'
+import {
+  orbBarsActive,
+  orbMood as resolveOrbMood,
+  orbPulses
+} from '@/utils/voice/orb'
+import {
+  FILLER_MOMENT_LABELS,
+  FILLER_MOMENTS,
+  defaultFillerSettings,
+  fillerLanguage,
+  normalizeFillerSettings
+} from '@/utils/voice/filler'
 
 export default {
   data() {
@@ -522,8 +655,15 @@ export default {
       typedText: '',
       switchSearch: '',
       showSwitch: false,
-      showLanguage: false
+      showLanguage: false,
+      showFillers: false,
+      // Editable copy of the filler lists (one phrase per line, per moment).
+      fillerDraft: null,
+      showMore: false
     }
+  },
+  created() {
+    this.fillerDraft = this.fillerDraftFromSettings()
   },
   computed: {
     isCallRunning() {
@@ -556,6 +696,12 @@ export default {
     currentLanguageLabel() {
       return languageLabel(this.$voice.language) || this.$voice.language
     },
+    fillerMoments() {
+      return FILLER_MOMENTS
+    },
+    fillerFamilyLabel() {
+      return fillerLanguage(this.$voice.language) === 'es' ? 'Spanish' : 'English'
+    },
     captionMessages() {
       // Newest first: the voice window shows the latest exchange at the top and
       // the older ones are reached by scrolling down.
@@ -581,32 +727,57 @@ export default {
       if (tone === 'error') return 'badge-error'
       return 'badge-ghost'
     },
+    // Motion of the assistant orb (utils/voice/orb.js): it pulses when it hears
+    // the user and when it speaks. Muting the mic removes the "hearing" half
+    // only — the assistant keeps working, so it keeps speaking on screen.
+    mood() {
+      return resolveOrbMood({
+        status: this.$voice.status,
+        responding: this.$voice.responding,
+        muted: this.$voice.muted,
+        interim: this.$voice.interim,
+        level: this.$voice.level
+      })
+    },
+    // The assistant is generating or speaking: the Stop control is offered.
+    assistantBusy() {
+      return Boolean(
+        this.$voice.responding ||
+        ['thinking', 'speaking', 'transcribing'].includes(this.$voice.status)
+      )
+    },
+    barsActive() {
+      return orbBarsActive(this.mood)
+    },
     orbClass() {
-      if (this.$voice.status === 'speaking') return 'bg-info/10 text-info voice-orb-speaking'
-      if (this.$voice.status === 'thinking' || this.$voice.status === 'transcribing') return 'bg-warning/10 text-warning voice-orb-thinking'
-      if (this.$voice.status === 'error') return 'bg-error/10 text-error'
-      if (this.$voice.muted) return 'bg-base-content/5 text-base-content/40'
-      return 'bg-success/10 text-success voice-orb-listening'
+      const byMood = {
+        speaking: 'bg-info/10 text-info voice-orb-speaking',
+        working: 'bg-warning/10 text-warning voice-orb-thinking',
+        error: 'bg-error/10 text-error',
+        hearing: 'bg-success/20 text-success voice-orb-hearing',
+        listening: 'bg-success/10 text-success voice-orb-listening',
+        muted: 'bg-base-content/5 text-base-content/40',
+        ready: 'bg-success/10 text-success voice-orb-listening'
+      }
+      return byMood[this.mood] || byMood.ready
     },
     orbPulseClass() {
-      return ['listening', 'speaking', 'thinking'].includes(this.$voice.status)
-        ? 'animate-ping'
-        : ''
+      return orbPulses(this.mood) ? 'animate-ping' : ''
     },
     orbIcon() {
-      if (this.$voice.status === 'speaking') return 'fa-solid fa-volume-high'
-      if (this.$voice.status === 'thinking' || this.$voice.status === 'transcribing') return 'fa-solid fa-spinner fa-spin'
-      if (this.$voice.status === 'error') return 'fa-solid fa-triangle-exclamation'
-      if (this.$voice.muted) return 'fa-solid fa-microphone-slash'
+      if (this.mood === 'speaking') return 'fa-solid fa-volume-high'
+      if (this.mood === 'working') return 'fa-solid fa-spinner fa-spin'
+      if (this.mood === 'error') return 'fa-solid fa-triangle-exclamation'
+      if (this.mood === 'muted') return 'fa-solid fa-microphone-slash'
       return 'fa-solid fa-microphone'
     },
     orbHint() {
-      if (this.$voice.status === 'listening') return this.$voice.interim ? 'hearing you' : 'listening'
-      if (this.$voice.status === 'speaking') return 'speaking'
-      if (this.$voice.status === 'thinking') return 'working'
-      if (this.$voice.status === 'transcribing') return 'transcribing'
-      if (this.$voice.status === 'error') return 'check mic'
-      if (this.$voice.muted) return 'muted'
+      if (this.mood === 'speaking') return 'speaking'
+      if (this.mood === 'working') return this.$voice.interim ? 'hearing you' : 'working'
+      if (this.mood === 'error') return 'check mic'
+      if (this.mood === 'hearing') return this.$voice.interim ? 'hearing you' : 'listening'
+      if (this.mood === 'listening') return 'listening'
+      if (this.mood === 'muted') return 'mic off'
       return 'ready'
     },
     typedPlaceholder() {
@@ -635,6 +806,11 @@ export default {
       } catch (error) {
         return []
       }
+    },
+    visualRouteTitle() {
+      const route = this.$voice.visualRoute
+      if (!route) return ''
+      return `This answer is shown with the ${route.profile} profile (${route.reason}). It is a prototype, not the live product.`
     }
   },
   watch: {
@@ -685,6 +861,14 @@ export default {
       if (event.key !== 'Escape') return
       const tag = String(event.target?.tagName || '').toUpperCase()
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return
+      if (this.showMore) {
+        this.showMore = false
+        return
+      }
+      if (this.showFillers) {
+        this.showFillers = false
+        return
+      }
       if (this.showSwitch) {
         this.showSwitch = false
         return
@@ -714,6 +898,109 @@ export default {
         ? 'Todavía no hay nada que repetir.'
         : 'There is nothing to repeat yet.'
       return this.$voice.speak({ text: last?.content || fallback, force: true })
+    },
+    /** Hang up: the call ends and the conversation stays in the chat. */
+    endCall() {
+      return this.$voice.endCall({ reason: 'ended by user', announce: true })
+    },
+    /**
+     * Finish the task: stop whatever the assistant is still doing, end the call
+     * and land on the chat so the work continues as text.
+     */
+    async finishTask() {
+      this.showMore = false
+      const chatId = this.$voice.session?.chat_id
+      const chatName = this.callChatName
+      try {
+        if (
+          this.$voice.responding ||
+          ['thinking', 'transcribing', 'speaking'].includes(this.$voice.status)
+        ) {
+          await this.$voice.interruptTurn({
+            reason: 'task finished from the voice bar',
+            startListening: false
+          })
+        }
+      } catch (error) {
+        console.warn('[voice] could not interrupt the turn', error)
+      }
+      await this.$voice.endCall({ reason: 'task finished from the voice bar', announce: false })
+      if (chatId) this.$ui.openChat({ id: chatId, name: chatName })
+      return this.$voice.close()
+    },
+    // Overflow-menu helpers: the menu closes before the action runs, so the
+    // dialog or the state change it triggers is fully visible.
+    toggleMuteFromMenu() {
+      this.showMore = false
+      return this.$voice.toggleMute()
+    },
+    toggleCaptionsFromMenu() {
+      this.showMore = false
+      return this.$voice.toggleCaptions()
+    },
+    speakLastFromMenu() {
+      this.showMore = false
+      return this.speakLast()
+    },
+    openLanguageFromMenu() {
+      this.showMore = false
+      this.showLanguage = true
+    },
+    openFillersFromMenu() {
+      this.showMore = false
+      this.fillerDraft = this.fillerDraftFromSettings()
+      this.showFillers = true
+    },
+    fillerMomentLabel(moment) {
+      return FILLER_MOMENT_LABELS[moment] || moment
+    },
+    /** Editable copy of the filler lists of the current call language. */
+    fillerDraftFromSettings() {
+      const settings = normalizeFillerSettings(this.$voice.fillers)
+      const family = fillerLanguage(this.$voice.language)
+      const lists = settings.lists[family] || settings.lists.en
+      const moments = {}
+      for (const moment of FILLER_MOMENTS) {
+        moments[moment] = (lists[moment] || []).join('\n')
+      }
+      return { enabled: settings.enabled, family, moments }
+    },
+    resetFillers() {
+      const defaults = defaultFillerSettings()
+      const family = fillerLanguage(this.$voice.language)
+      const moments = {}
+      for (const moment of FILLER_MOMENTS) {
+        moments[moment] = ((defaults.lists[family] || {})[moment] || []).join('\n')
+      }
+      this.fillerDraft = { enabled: true, family, moments }
+    },
+    async saveFillers() {
+      const draft = this.fillerDraft
+      if (!draft) return
+      const lists = {}
+      for (const moment of FILLER_MOMENTS) {
+        lists[moment] = String(draft.moments[moment] || '')
+          .split('\n')
+          .map(text => text.trim())
+          .filter(Boolean)
+      }
+      this.showFillers = false
+      return this.$voice.saveFillers({
+        enabled: draft.enabled,
+        lists: { [draft.family]: lists }
+      })
+    },
+    openSwitchFromMenu() {
+      this.showMore = false
+      this.showSwitch = true
+    },
+    bringCallHereFromMenu() {
+      this.showMore = false
+      return this.bringCallHere()
+    },
+    openCallChatFromMenu() {
+      this.showMore = false
+      return this.openCallChat()
     },
     bringCallHere() {
       const chat = this.$chats.activeChat
@@ -785,6 +1072,36 @@ export default {
   }
 }
 
+/* Mobile: once the text messages are visible the call takes the whole screen
+   (`100dvh`, no rounded corners, safe area respected) so nothing is clipped and
+   the page behind never scrolls. */
+@media (max-width: 639px) {
+  .voice-overlay {
+    height: 100dvh;
+  }
+  .voice-panel-fullscreen {
+    height: 100dvh;
+    max-height: 100dvh;
+    border-width: 0;
+    border-radius: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+/* Secondary menu rows of the minimal assistant bar. */
+.voice-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font-size: 0.875rem;
+}
+.voice-menu-item:hover {
+  background-color: rgba(127, 127, 127, 0.14);
+}
+
 .voice-orb {
   border: 1px solid currentColor;
   transition: background-color 0.2s ease, color 0.2s ease;
@@ -798,12 +1115,17 @@ export default {
 .voice-orb-thinking {
   animation: voice-breathe 1.8s ease-in-out infinite;
 }
+/* Words are coming in: the fastest breath plus the ping ring of `orbPulses`. */
+.voice-orb-hearing {
+  animation: voice-breathe 0.9s ease-in-out infinite;
+}
 @keyframes voice-breathe {
   0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 currentColor; }
   50% { transform: scale(1.04); box-shadow: 0 0 24px 2px currentColor; }
 }
 @media (prefers-reduced-motion: reduce) {
   .voice-orb,
+  .voice-orb-hearing,
   .voice-orb-listening,
   .voice-orb-speaking,
   .voice-orb-thinking {

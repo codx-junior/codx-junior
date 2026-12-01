@@ -35,6 +35,7 @@ phone is the "call this task" path and keeps the call attached to that chat.
 | Open screens | *“Open the task board”*, *“Open the file explorer”*, *“Open project payments”*, *“Open the next meeting screen”*. |
 | Settings | *“Switch the project model to …”*, *“Turn the voice feature off”* — the assistant reads, proposes and waits for an explicit **yes** before applying. |
 | Support | *“How does barge-in work?”*, *“How do I configure the installer?”* — answers from the bundled docs and the public web. |
+| Reports | *“Hazme el informe de hoy”*, *“Informe de los últimos dos días”* — evolution/daily report of a period (`report`): what was really delivered, what was only written down, what failed and why, and what never started, grouped by project and status. An empty period is answered with “no data”. |
 | Meetings | *“Open a meeting”* opens the Meet screen; meetings are then created/joined with the normal UI. |
 
 The assistant never invents project facts: it calls `assistant_workspace` first,

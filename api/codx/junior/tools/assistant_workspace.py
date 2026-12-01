@@ -42,6 +42,17 @@ the card: it queues the first turn in the background right away
 already running when the answer is spoken; ``start_task`` remains the explicit
 verb for a task that already exists.
 
+Work reports
+------------
+``report`` answers "how did the work evolve?" for a period (today, yesterday,
+the last two days, a week, an explicit range or a number of days). It reads the
+same cross-project rows as the Tasks screen, so the spoken recap and the board
+can never disagree, and it separates what was **really delivered** from what was
+written down or never started: a closed card with no turn behind it is reported
+as closed without evidence, not as work done. Failed turns are listed with their
+reason. An empty period is answered with "no data": the tool never fills the gap
+with invented numbers.
+
 UI navigation while a call is open
 ----------------------------------
 Switching the active project clears the chat store the call is attached to, so
@@ -56,6 +67,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -82,6 +95,7 @@ ASSISTANT_ACTIONS = [
     "open_task",
     "open_screen",
     "support",
+    "report",
 ]
 
 #: Profiles every task created by the voice assistant carries. A spoken turn
@@ -108,7 +122,51 @@ ACTION_ALIASES = {
     "open": "open_screen",
     "help": "support",
     "docs": "support",
+    "informe": "report",
+    "reporte": "report",
+    "daily_report": "report",
+    "evolution": "report",
+    "work_report": "report",
+    "summary": "report",
 }
+
+#: Periods understood by ``report``. A spoken "informe de hoy" has to land on a
+#: real window, so the aliases cover the Spanish and English tokens people use.
+REPORT_PERIOD_ALIASES = {
+    "today": "today",
+    "hoy": "today",
+    "day": "today",
+    "1d": "today",
+    "yesterday": "yesterday",
+    "ayer": "yesterday",
+    "last_2_days": "last_2_days",
+    "last_2d": "last_2_days",
+    "last2days": "last_2_days",
+    "2d": "last_2_days",
+    "dos_dias": "last_2_days",
+    "week": "week",
+    "semana": "week",
+    "7d": "week",
+    "last_7_days": "week",
+}
+
+#: Default report period: the daily report covers today and yesterday.
+REPORT_DEFAULT_PERIOD = "last_2_days"
+REPORT_PERIOD_DAYS = {"today": 1, "yesterday": 1, "last_2_days": 2, "week": 7}
+REPORT_PERIOD_LABELS = {
+    "today": "today",
+    "yesterday": "yesterday",
+    "last_2_days": "the last 2 days",
+    "week": "the last 7 days",
+}
+#: Hard bounds: a spoken report must stay cheap and readable.
+REPORT_MAX_DAYS = 90
+REPORT_MAX_ROWS = 40
+REPORT_MAX_COMMITS = 3
+
+#: Statuses that close a task (mirrors ``task_board.DONE_STATUSES``; duplicated
+#: here to keep the tool importable without the whole read model).
+REPORT_DONE_STATUSES = {"done", "closed", "completed", "released"}
 
 #: Documentation roots searched by ``support``. The first existing folder wins.
 DOCS_ROOTS = (
@@ -152,6 +210,14 @@ ASSISTANT_WORKSPACE_TOOL_JSON = {
             "projects, settings, global-settings, calendar, team, meetings, "
             "infra, logs...).\n"
             "- 'support': search the bundled codx-junior docs for how-to help.\n"
+            "- 'report': evolution/daily work report of a period (`period`: "
+            "'today', 'yesterday', 'last_2_days' (default), 'week', an explicit "
+            "'YYYY-MM-DD..YYYY-MM-DD' range or a single date; `days`: N overrides "
+            "it). Use it for \"hazme el informe de hoy\" or \"informe de los "
+            "últimos dos días\". It returns what was really delivered versus what "
+            "was only written down or never started, the failed turns with their "
+            "reason, per project and per status, plus a 3-5 sentence recap to say "
+            "aloud; when the period has no data it says so instead of inventing.\n"
             "Prefer the active project when `project` is omitted. Never invent "
             "task ids or statuses: call this tool first."
         ),
@@ -194,8 +260,7 @@ ASSISTANT_WORKSPACE_TOOL_JSON = {
                     "minimum": 1,
                     "maximum": 100,
                     "description": "Maximum tasks/projects to return (default 10).",
-                },
-                "name": {
+                },                "name": {
                     "type": "string",
                     "description": "Task name for create_task.",
                 },
@@ -580,6 +645,406 @@ def _project_status(
     return ToolResponse(summary, _json(body))
 
 
+def _report_day(value: Any) -> Optional[date]:
+    """Return the day of an ISO timestamp or of an explicit ``YYYY-MM-DD``."""
+    text = str(value or "").strip()
+    if len(text) < 8:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _report_window_payload(
+    key: str, label: str, since: date, until: date
+) -> Dict[str, Any]:
+    """One report window: the dates used to filter plus the spoken label."""
+    return {
+        "period": key,
+        "label": label,
+        "days": (until - since).days + 1,
+        "since": since,
+        "until": until,
+        "since_iso": since.isoformat(),
+        "until_iso": until.isoformat(),
+    }
+
+
+def _report_window(period: str = "", days: int = 0) -> Dict[str, Any]:
+    """Resolve the spoken period of a report into an inclusive date window.
+
+    The assistant is *talked to*, so the filter accepts what a person says: a
+    number of days, an explicit range (``2026-04-01..2026-04-03``), a single
+    day, or one of the named periods (today, yesterday, last two days, week).
+    An unrecognised value falls back to the daily default instead of silently
+    reporting on an unrelated period.
+    """
+    today = date.today()
+    wanted = str(period or "").strip().lower()
+    try:
+        number_of_days = int(days or 0)
+    except (TypeError, ValueError):
+        number_of_days = 0
+
+    # 1. An explicit number of days wins: "informe de los últimos 5 días".
+    if number_of_days > 0:
+        length = max(1, min(number_of_days, REPORT_MAX_DAYS))
+        return _report_window_payload(
+            "custom",
+            "the last %s day(s)" % length,
+            today - timedelta(days=length - 1),
+            today,
+        )
+
+    if wanted:
+        text = wanted.replace("/", "..")
+        # 2. An explicit range or a single day.
+        if ".." in text:
+            parts = [part.strip() for part in text.split("..") if part.strip()]
+            start = _report_day(parts[0]) if parts else None
+            end = _report_day(parts[-1]) if len(parts) > 1 else start
+            if start is not None and end is not None:
+                if end < start:
+                    start, end = end, start
+                return _report_window_payload(
+                    "custom",
+                    "%s to %s" % (start.isoformat(), end.isoformat()),
+                    start,
+                    end,
+                )
+        single = _report_day(wanted)
+        if single is not None:
+            is_today = single == today
+            return _report_window_payload(
+                "today" if is_today else "custom",
+                "today" if is_today else single.isoformat(),
+                single,
+                single,
+            )
+
+    # 3. A named period.
+    key = REPORT_PERIOD_ALIASES.get(wanted, REPORT_DEFAULT_PERIOD)
+    if key == "yesterday":
+        yesterday = today - timedelta(days=1)
+        return _report_window_payload("yesterday", "yesterday", yesterday, yesterday)
+    length = REPORT_PERIOD_DAYS.get(key, 2)
+    return _report_window_payload(
+        key,
+        REPORT_PERIOD_LABELS.get(key, "the last %s day(s)" % length),
+        today - timedelta(days=length - 1),
+        today,
+    )
+
+
+def _task_board_service(user: Any = None) -> Any:
+    """Cross-project task read model: the same rows the Tasks screen shows."""
+    from codx.junior.task_board import TaskBoardService
+
+    return TaskBoardService(user=user)
+
+
+def _report_evidence(row: Dict[str, Any]) -> str:
+    """Classify what one row *proves*; the report must never inflate the period.
+
+    A closed card is not proof of work and a card that was only talked about is
+    not a delivery. Only observable fields are used:
+
+    * ``failed`` - the turn or the process ended with an error.
+    * ``delivered`` - closed AND at least one finished assistant turn (or 100%).
+    * ``closed_without_evidence`` - closed with no assistant turn and no progress.
+    * ``not_started`` - open, idle, no message and no progress.
+    * ``in_progress`` - anything else that is still open.
+    """
+    status = str(row.get("status") or "").lower()
+    message = row.get("latest_message") or {}
+    error = str(row.get("process_error") or message.get("error") or "").strip()
+    answered = str(message.get("role") or "") == "assistant" and bool(
+        str(message.get("content") or "").strip()
+    )
+    try:
+        progress = int(row.get("progress") or 0)
+    except (TypeError, ValueError):
+        progress = 0
+    if error:
+        return "failed"
+    if status in REPORT_DONE_STATUSES:
+        return "delivered" if (answered or progress >= 100) else "closed_without_evidence"
+    if (
+        not answered
+        and progress == 0
+        and str(row.get("process_state") or "idle") in ("idle", "")
+    ):
+        return "not_started"
+    return "in_progress"
+
+
+def _report_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact, voice-friendly view of one report row."""
+    message = row.get("latest_message") or {}
+    try:
+        progress = int(row.get("progress") or 0)
+    except (TypeError, ValueError):
+        progress = 0
+    return {
+        "id": row.get("id"),
+        "name": row.get("name") or "",
+        "project_id": row.get("project_id") or "",
+        "project_name": row.get("project_name") or "",
+        "board": row.get("board") or "",
+        "column": row.get("column") or "",
+        "status": row.get("status") or "",
+        "priority": row.get("priority") or "",
+        "progress": progress,
+        "process_state": row.get("process_state") or "idle",
+        "process_error": row.get("process_error") or None,
+        "last_activity_at": row.get("last_activity_at") or row.get("updated_at") or "",
+        "latest_message": {
+            "role": message.get("role") or "",
+            "error": message.get("error") or None,
+            "content": str(message.get("content") or "")[:200],
+        },
+    }
+
+
+def _git_activity(project_path: str, since: str, until: str) -> Dict[str, Any]:
+    """Commits of the project inside the period: the verifiable code/docs work.
+
+    This is the honest counterweight of the task list: a closed card with no
+    commit behind it is reported as "no commit recorded" instead of being
+    presented as delivered code. A non-git project reports unavailable.
+    """
+    path = str(project_path or "")
+    if not path or not os.path.isdir(os.path.join(path, ".git")):
+        return {"available": False, "commits": 0, "recent": []}
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                path,
+                "log",
+                "--since=%sT00:00:00" % since,
+                "--until=%sT23:59:59" % until,
+                "--pretty=%h %s",
+                "-n",
+                "50",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as ex:
+        logger.debug("assistant_workspace: git log failed for '%s': %s", path, ex)
+        return {"available": False, "commits": 0, "recent": []}
+    if result.returncode != 0:
+        return {"available": False, "commits": 0, "recent": []}
+    lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+    return {
+        "available": True,
+        "commits": len(lines),
+        "recent": lines[:REPORT_MAX_COMMITS],
+    }
+
+
+def _report_summary(
+    window: Dict[str, Any], totals: Dict[str, Any], body: Dict[str, Any]
+) -> str:
+    """3-5 spoken sentences: what really happened, or that nothing happened."""
+    label = window["label"]
+    if not totals["has_data"]:
+        return (
+            "I have no data for %s: no task moved in that period, so I am not "
+            "going to invent a report. Widen the period and ask me again." % label
+        )
+    sentences = [
+        "In %s %s task(s) moved in %s project(s)."
+        % (label, totals["tasks_in_period"], totals["projects"]),
+        "%s closed: %s with delivered work and %s with no evidence of work."
+        % (
+            totals["closed"],
+            totals["delivered"],
+            totals["closed_without_evidence"],
+        ),
+    ]
+    if totals["in_progress"] or totals["failed"]:
+        sentences.append(
+            "%s still in progress and %s failed or blocked."
+            % (totals["in_progress"], totals["failed"])
+        )
+    if body["failed_tasks"]:
+        first = body["failed_tasks"][0]
+        reason = str(
+            first.get("process_error")
+            or (first.get("latest_message") or {}).get("error")
+            or ""
+        ).strip()
+        sentences.append(
+            "The first failure is \u201c%s\u201d%s"
+            % (
+                first.get("name") or "(unnamed)",
+                ": %s." % reason[:120] if reason else ".",
+            )
+        )
+    if totals["commits"]:
+        sentences.append(
+            "The projects recorded %s commit(s) in that period." % totals["commits"]
+        )
+    else:
+        sentences.append(
+            "No commit was recorded in the period, so check the closed tasks "
+            "before calling them done."
+        )
+    if totals["not_started"]:
+        sentences.append("%s task(s) were never started." % totals["not_started"])
+    return " ".join(sentences[:5])
+
+
+def _report(
+    settings: Any,
+    session: Any,
+    period: str = "",
+    days: int = 0,
+    project_ref: str = "",
+    limit: int = 10,
+) -> ToolResponse:
+    """Daily/evolution report: what was really done in a period, by project.
+
+    The rows come from the cross-project task read model, so the numbers match
+    the Tasks screen. Each row is classified by evidence
+    (:func:`_report_evidence`) and every project contributes its commits in the
+    period, the only way to tell delivered code/docs from a card somebody just
+    moved to *done*.
+    """
+    window = _report_window(period, days)
+    user = getattr(session, "user", None)
+    scope: List[str] = []
+    if str(project_ref or "").strip():
+        project = _resolve_project(project_ref, settings=settings, user=user)
+        if project is None:
+            return ToolResponse(
+                "I could not find a project called \u201c%s\u201d." % project_ref,
+                _json(
+                    {
+                        "ok": False,
+                        "reason": "project_not_found",
+                        "project": project_ref,
+                    }
+                ),
+            )
+        scope = [_project_id(project)]
+
+    try:
+        rows = _task_board_service(user).load_tasks(scope or None) or []
+    except Exception as ex:  # noqa: BLE001 - a report must degrade, not kill the call
+        logger.warning("assistant_workspace: report cannot load tasks: %s", ex)
+        rows = []
+
+    in_window: List[Dict[str, Any]] = []
+    for row in rows:
+        moment = _report_day(
+            row.get("last_activity_at") or row.get("updated_at") or row.get("created_at")
+        )
+        if moment is None or moment < window["since"] or moment > window["until"]:
+            continue
+        in_window.append(row)
+
+    buckets: Dict[str, List[Dict[str, Any]]] = {
+        "delivered": [],
+        "closed_without_evidence": [],
+        "in_progress": [],
+        "failed": [],
+        "not_started": [],
+    }
+    projects: Dict[str, Dict[str, Any]] = {}
+    by_status: Dict[str, int] = {}
+    for row in in_window:
+        evidence = _report_evidence(row)
+        buckets[evidence].append(row)
+        status = str(row.get("status") or "todo").lower()
+        by_status[status] = by_status.get(status, 0) + 1
+        key = str(row.get("project_id") or "")
+        entry = projects.setdefault(
+            key,
+            {
+                "project_id": key,
+                "project_name": row.get("project_name") or key,
+                "tasks": 0,
+                "by_status": {},
+                "by_evidence": {name: 0 for name in buckets},
+                "git": {"available": False, "commits": 0, "recent": []},
+            },
+        )
+        entry["tasks"] += 1
+        entry["by_status"][status] = entry["by_status"].get(status, 0) + 1
+        entry["by_evidence"][evidence] += 1
+
+    catalog = _catalog(user)
+    for entry in projects.values():
+        project_settings = catalog.get(entry["project_id"])
+        if project_settings is None and _project_id(settings) == entry["project_id"]:
+            project_settings = settings
+        entry["git"] = _git_activity(
+            str(getattr(project_settings, "abs_project_path", "") or ""),
+            window["since_iso"],
+            window["until_iso"],
+        )
+
+    closed = buckets["delivered"] + buckets["closed_without_evidence"]
+    totals = {
+        "tasks_in_period": len(in_window),
+        "closed": len(closed),
+        "delivered": len(buckets["delivered"]),
+        "closed_without_evidence": len(buckets["closed_without_evidence"]),
+        "in_progress": len(buckets["in_progress"]),
+        "failed": len(buckets["failed"]),
+        "not_started": len(buckets["not_started"]),
+        "projects": len(projects),
+        "commits": sum(
+            int((entry.get("git") or {}).get("commits") or 0)
+            for entry in projects.values()
+        ),
+        "has_data": bool(in_window),
+    }
+
+    rows_limit = max(1, min(int(limit or 10), REPORT_MAX_ROWS))
+
+    def compact(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        ordered = sorted(
+            items,
+            key=lambda item: str(
+                item.get("last_activity_at") or item.get("updated_at") or ""
+            ),
+            reverse=True,
+        )
+        return [_report_row(item) for item in ordered[:rows_limit]]
+
+    body = {
+        "ok": True,
+        "period": {
+            "key": window["period"],
+            "label": window["label"],
+            "days": window["days"],
+            "since": window["since_iso"],
+            "until": window["until_iso"],
+        },
+        "totals": totals,
+        "by_status": dict(
+            sorted(by_status.items(), key=lambda item: (-item[1], item[0]))
+        ),
+        "projects": sorted(
+            projects.values(),
+            key=lambda entry: (-entry["tasks"], entry["project_name"]),
+        ),
+        "closed_tasks": compact(closed),
+        "in_progress_tasks": compact(buckets["in_progress"]),
+        "failed_tasks": compact(buckets["failed"]),
+        "not_started_tasks": compact(buckets["not_started"]),
+    }
+    return ToolResponse(_report_summary(window, totals, body), _json(body))
+
+
 def _payload_of(raw: Any) -> Dict[str, Any]:
     """Parse a tool ``llm_response`` into a dict, tolerating anything else."""
     try:
@@ -606,6 +1071,24 @@ def _task_failed(result: Any) -> bool:
     return (getattr(result, "user_response", "") or "").startswith("❌") or str(
         getattr(result, "llm_response", "") or ""
     ).lower().startswith("error")
+
+
+def _stamp_notification(project: Any, chat_id: str) -> None:
+    """Mark a task created by voice so its completion reports back.
+
+    The work runs in the task chat, not in the call: without this stamp the
+    assistant would never learn that the task it created has finished. The stamp
+    also records the project that owns the call, so the notification is written
+    where the next call will look for it even for a cross-project task.
+    """
+    if not chat_id:
+        return
+    try:
+        from codx.junior.voice.notifications import stamp_task_notification
+
+        stamp_task_notification(project, chat_id)
+    except Exception as ex:  # noqa: BLE001 - a stamp must never break the call
+        logger.debug("assistant_workspace: notification stamp failed: %s", ex)
 
 
 async def _queue_task_turn(
@@ -755,6 +1238,9 @@ async def _task_action(
         ),
     }
     result = await project_manager(**{k: v for k, v in kwargs.items() if v is not None})
+    if action == "create_task":
+        # The user must hear about it when the background work ends.
+        _stamp_notification(project, _created_task_id(result))
     if action == "create_task" and start:
         # A profile only works when the engine runs: the task is started here so
         # a spoken "create X" never leaves a card nobody works on.
@@ -997,6 +1483,8 @@ async def assistant_workspace(
     status: str = "",
     query: str = "",
     limit: int = 10,
+    period: str = "",
+    days: int = 0,
     name: str = "",
     description: str = "",
     priority: str = "",
@@ -1019,6 +1507,9 @@ async def assistant_workspace(
         status: Task status filter/update.
         query: Free-text task filter, or the support question.
         limit: Maximum items.
+        period: Time filter of `report`: 'today', 'yesterday', 'last_2_days'
+            (default), 'week', 'YYYY-MM-DD..YYYY-MM-DD' or a single day.
+        days: Length of the `report` period in days; overrides `period`.
         name: New/updated task name.
         description: New task description.
         priority: high/medium/low.
@@ -1060,6 +1551,15 @@ async def assistant_workspace(
             return ToolResponse(
                 "Searching the codx-junior documentation.",
                 _json({"ok": True, "support": _support_docs(query or name)}),
+            )
+        if resolved == "report":
+            return _report(
+                active_settings,
+                session,
+                period=period or str(kwargs.get("range") or ""),
+                days=days,
+                project_ref=project,
+                limit=limit,
             )
 
         target_project = _resolve_project(

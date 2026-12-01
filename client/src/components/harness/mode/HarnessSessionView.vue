@@ -297,13 +297,6 @@ function clearComposer() {
   pendingAttachments.value = []
 }
 
-// Enter sends, Shift+Enter adds a newline.
-function onKeyDown(event) {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
-  event.preventDefault()
-  onSend()
-}
-
 function scrollToBottom() {
   nextTick(() => messageList.value?.scrollToBottom?.(true))
 }
@@ -621,7 +614,6 @@ watch(
           :attachment-count="pendingAttachments.length"
           placeholder="Message or run a task…"
           @send="onSend"
-          @keydown="onKeyDown"
           @paste="onPaste"
           @drop="onDrop"
           @upload-files="onUploadFiles"

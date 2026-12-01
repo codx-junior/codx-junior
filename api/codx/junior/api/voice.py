@@ -11,6 +11,9 @@ Routes (all prefixed with ``/api/voice``)::
     POST   /sessions/{id}/turns     record the messages of a completed turn
     POST   /sessions/{id}/reply     fluent conversation: one short, interruptible answer
     POST   /sessions/{id}/interrupt mark a partial answer the user talked over
+    GET    /notifications           feedback the assistant still owes the user
+    GET    /notifications/pending   the same queue, one row per task (UI chips)
+    POST   /sessions/{id}/notifications tell it inside an open call
     POST   /transcribe              audio clip -> text (faster-whisper, optional)
     POST   /speech                  text -> audio (TTS provider, optional)
 
@@ -148,6 +151,58 @@ def list_voice_sessions(
     """List recent voice sessions, most recently updated first."""
     sessions = service.list_sessions(status=status, chat_id=chat_id, limit=limit)
     return {"sessions": sessions, "count": len(sessions)}
+
+
+@router.get("/notifications")
+def list_voice_notifications(
+    include_delivered: bool = False,
+    limit: int = 50,
+    service: VoiceConversationService = Depends(get_voice_service),
+):
+    """Feedback the assistant still owes the user.
+
+    A task created during a call runs in the background, so its result must be
+    delivered later. ``include_delivered=true`` also returns the ones the user
+    already received (``read_by`` filled), which is what closes the loop.
+    """
+    notifications = service.list_notifications(
+        include_delivered=include_delivered, limit=limit
+    )
+    return {"notifications": notifications, "count": len(notifications)}
+
+
+@router.get("/notifications/pending")
+def pending_voice_feedback(
+    limit: int = 50,
+    service: VoiceConversationService = Depends(get_voice_service),
+):
+    """Pending feedback grouped by the task chat it talks about.
+
+    The tasks screen marks the cards whose result the assistant still owes the
+    user: the same queue ``/notifications`` announces, reduced to the identity
+    of each task so a chip can be rendered without the spoken copy.
+    """
+    return service.pending_feedback(limit=limit)
+
+
+@router.post("/sessions/{session_id}/notifications")
+def announce_voice_notifications(
+    session_id: str,
+    service: VoiceConversationService = Depends(get_voice_service),
+):
+    """Tell the pending feedback inside an open call.
+
+    The announcement is persisted as an assistant message (so it stays in the
+    transcript and its ``read_by`` marks it as received) and returned as
+    ``notice`` for the client to speak.
+    """
+    try:
+        return service.announce_session_notifications(session_id)
+    except HTTPException:
+        raise
+    except Exception as ex:  # noqa: BLE001 - translated for the caller
+        logger.warning("Could not announce voice notifications: %s", ex)
+        raise _service_error(ex)
 
 
 @router.post("/sessions")

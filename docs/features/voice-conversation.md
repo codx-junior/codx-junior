@@ -108,10 +108,16 @@ instruction, so adding a fully tuned language only needs a new rule block in
 ## The call panel
 
 - **Orb + status**: listening, transcribing, thinking, speaking, switching or
-  needs attention.
+  needs attention. The orb **pulses** when the user's words are detected and
+  while the assistant speaks; with the microphone muted it keeps showing the
+  assistant working, because mute only affects the user's mic.
 - **Live captions**: the last messages of the call plus the current interim
   transcript.
-- **Microphone**: mute/unmute without ending the call.
+- **Microphone**: mute/unmute without ending the call. Mute is a
+  **microphone-only** action: it stops the capture, the barge-in monitors and the
+  turns that come from voice. The assistant keeps working — it keeps thinking,
+  it answers the typed instructions and it keeps speaking its answer — because
+  its own audio output is not the user's microphone.
 - **Captions**: hide/show the transcript in the call panel (the chat always has
   it).
 - **Language**: the language icon in the call controls switches the language of
@@ -120,6 +126,11 @@ instruction, so adding a fully tuned language only needs a new rule block in
 - **Repeat / stop**: replay the last answer or stop the current playback.
   Stopping a live answer cancels the generation and marks the partial message,
   so the conversation continues from what was actually said.
+- **Stop the assistant**: say *“stop”* (also *“be quiet”*, *“silencio”*,
+  *“para”*) or press the **Stop** button shown while it is thinking or speaking.
+  The live turn is cancelled and marked as interrupted, exactly like a
+  barge-in, but the call stays open. *“Stop the call”* / *“hang up”* still ends
+  it.
 - **Barge-in**: if you start speaking while codx-junior is answering, playback
   stops immediately, the in-flight generation is cancelled and the mic listens
   again. The partial answer stays in the chat with an **interrupted** badge and

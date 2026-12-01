@@ -365,6 +365,17 @@ def start_background_services(stop_event) -> None:
     except Exception as ex:  # pragma: no cover - defensive
         logger.exception("Failed to start the media worker: %s", ex)
 
+    # Coworking spaces: put an unused shared computer to sleep. The budget is
+    # an installation setting (Global Settings -> Computers,
+    # ``computer.idle_timeout_minutes``); 0 disables it and the worker is then a
+    # no-op, so it is safe to start on every installation.
+    try:
+        from codx.junior.computer.idle import start_computer_idle_worker
+
+        start_computer_idle_worker(stop_event=_worker_stop_event())
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Failed to start the computer inactivity worker: %s", ex)
+
     # Keep the critical worker threads alive for the whole life of the process.
     # The event belongs to this module: ``stop_background_services`` sets it so
     # the supervisor and every worker stop together.
@@ -392,6 +403,15 @@ async def stop_background_services() -> None:
         stop_project_check_scheduler()
     except Exception as ex:  # pragma: no cover - defensive
         logger.exception("Failed to stop the project check scheduler: %s", ex)
+
+    # Coworking spaces: stop the inactivity sweeper before the rest shuts down,
+    # so no space is put to sleep while the process is already stopping.
+    try:
+        from codx.junior.computer.idle import stop_computer_idle_worker
+
+        stop_computer_idle_worker()
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Failed to stop the computer inactivity worker: %s", ex)
 
     try:
         from codx.junior.orchestration.worker import stop_orchestration_worker

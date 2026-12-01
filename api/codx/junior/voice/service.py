@@ -34,6 +34,11 @@ from codx.junior.voice.model import (
     VoiceSessionSwitchRequest,
     VoiceTurnRecord,
 )
+from codx.junior.voice.notifications import (
+    VOICE_NOTIFICATION_KEY,
+    VoiceNotificationStore,
+    notifications_text,
+)
 from codx.junior.voice.store import VoiceSessionStore
 
 logger = logging.getLogger(__name__)
@@ -94,6 +99,11 @@ class VoiceConversationService:
         if store is None:
             store = VoiceSessionStore.for_settings(self.settings)
         self.store = store
+        try:
+            self.notifications = VoiceNotificationStore.for_settings(self.settings)
+        except Exception:  # noqa: BLE001 - feedback is best effort, the call is not
+            logger.debug("Voice notifications are unavailable", exc_info=True)
+            self.notifications = None
 
     # ------------------------------------------------------------------ helpers
     def _resolve_session(self, owner_project_id: Optional[str] = None):
@@ -237,6 +247,161 @@ class VoiceConversationService:
             )
             return None
 
+    # ---------------------------------------------------------- notifications
+    def pending_notifications(self, limit: int = 20) -> list:
+        """Undelivered feedback the assistant still owes the user."""
+        if self.notifications is None:
+            return []
+        return [
+            item.model_dump(mode="json")
+            for item in self.notifications.pending(limit=limit)
+        ]
+
+    def list_notifications(
+        self, include_delivered: bool = False, limit: int = 50
+    ) -> list:
+        """Feedback queue of the project (delivered items only when asked)."""
+        if self.notifications is None:
+            return []
+        return [
+            item.model_dump(mode="json")
+            for item in self.notifications.list_notifications(
+                include_delivered=include_delivered, limit=limit
+            )
+        ]
+
+    def pending_feedback(self, limit: int = 50) -> dict:
+        """Pending feedback grouped by the task it talks about.
+
+        This is the same queue the call announces, reduced to the identity of
+        the tasks it refers to, so a board card or a task row can show a
+        "feedback pending" chip without loading the whole spoken copy.
+        """
+        notifications = self.list_notifications(
+            include_delivered=False, limit=limit
+        )
+        chat_ids: List[str] = []
+        tasks = []
+        for item in notifications:
+            chat_id = str(item.get("chat_id") or "")
+            if chat_id and chat_id not in chat_ids:
+                chat_ids.append(chat_id)
+            tasks.append(
+                {
+                    "chat_id": chat_id,
+                    "chat_name": item.get("chat_name") or "",
+                    "status": item.get("status") or "",
+                    "summary": item.get("summary") or "",
+                    "created_at": item.get("created_at") or "",
+                    "announced": bool(item.get("announce_message_id")),
+                }
+            )
+        return {"chat_ids": chat_ids, "tasks": tasks, "count": len(tasks)}
+
+    def _reconcile_notifications(self, chat: Optional[Chat]) -> list:
+        """Close what the user already read and return what is still owed.
+
+        The announcement is a normal assistant message, so the UI fills its
+        ``read_by`` when the user sees it. A non-empty ``read_by`` is the proof
+        the feedback reached the user and closes the notification; a message
+        nobody read is returned so it is told again.
+        """
+        if self.notifications is None:
+            return []
+        messages: Dict[str, Message] = {}
+        if chat is not None:
+            manager = self._manager(chat.owner_project_id or chat.project_id)
+            stored = manager.find_by_id(chat_id=chat.id) or chat
+            messages = {
+                str(message.doc_id): message
+                for message in (stored.messages or [])
+                if message.doc_id
+            }
+        pending = []
+        for item in self.notifications.pending(limit=50):
+            if not item.announced:
+                pending.append(item)
+                continue
+            message = messages.get(str(item.announce_message_id))
+            if message is None:
+                # Announced in another chat (or the message is gone): tell it again.
+                pending.append(item)
+                continue
+            read_by = [str(user) for user in (getattr(message, "read_by", None) or [])]
+            if read_by:
+                self.notifications.mark_delivered(
+                    item.notification_id, read_by=read_by, reason="read_by"
+                )
+                continue
+            pending.append(item)
+        return pending
+
+    def announce_notifications(
+        self, chat: Optional[Chat], session: Optional[VoiceSession] = None
+    ) -> dict:
+        """Tell the user, in ``chat``, everything the assistant still owes them.
+
+        The announcement is persisted as an assistant message carrying the
+        notification ids in its metadata: the client speaks it, the transcript
+        keeps the record and the message's ``read_by`` later closes the loop.
+        """
+        empty = {"notifications": [], "announced": [], "notice": "", "message_id": ""}
+        if chat is None or self.notifications is None:
+            return empty
+        pending = self._reconcile_notifications(chat)
+        if not pending:
+            return empty
+        language = getattr(session, "language", "") or "en"
+        text = notifications_text(pending, language)
+        manager = self._manager(chat.owner_project_id or chat.project_id)
+        stored = manager.find_by_id(chat_id=chat.id) or chat
+        message = Message(
+            role=ROLE_ASSISTANT,
+            content=text,
+            user=VOICE_USER,
+            done=True,
+            meta_data={
+                "voice_session_id": getattr(session, "session_id", "") or "",
+                VOICE_NOTIFICATION_KEY: {
+                    "notification_ids": [item.notification_id for item in pending],
+                },
+            },
+        )
+        payload = {
+            "notifications": [item.model_dump(mode="json") for item in pending],
+            "notice": text,
+            "message_id": "",
+        }
+        try:
+            manager.add_message(chat=stored, message=message)
+        except Exception as ex:  # noqa: BLE001 - the call must survive
+            logger.warning(
+                "Could not announce voice notifications in chat '%s': %s", chat.id, ex
+            )
+            return {**payload, "announced": []}
+        announced = []
+        for item in pending:
+            updated = self.notifications.mark_announced(
+                item.notification_id,
+                chat_id=str(chat.id),
+                message_id=str(message.doc_id or ""),
+            )
+            announced.append(updated.notification_id if updated else item.notification_id)
+        return {
+            **payload,
+            "announced": announced,
+            "message_id": str(message.doc_id or ""),
+        }
+
+    def announce_session_notifications(self, session_id: str) -> dict:
+        """Announce the pending feedback inside an open call."""
+        session, chat = self.get_session_chat(session_id)
+        if chat is None:
+            raise ValueError(f"chat '{session.chat_id}' not found")
+        result = self.announce_notifications(chat, session)
+        result["session"] = session.model_dump(mode="json")
+        return result
+
     @staticmethod
     def serialize_chat(chat: Optional[Chat]) -> Optional[dict]:
         """Return the compact chat summary the voice client needs.
@@ -319,12 +484,29 @@ class VoiceConversationService:
         # Refresh: the notice/meta writes changed the persisted chat.
         chat = self._find_chat(chat.id, required=False) or chat
 
+        # Feedback owed to the user: a task the assistant created finished while
+        # the call was closed. Announcing it here is what makes the assistant
+        # ask the user about it as soon as the call starts again; anything the
+        # user already read (``read_by``) is closed instead of repeated.
+        pending = []
+        if getattr(payload, "announce", True):
+            announced = self.announce_notifications(chat, session)
+            pending = announced.get("notifications") or []
+            if announced.get("notice"):
+                chat = self._find_chat(chat.id, required=False) or chat
+                notice = (
+                    f"{notice} {announced['notice']}".strip()
+                    if notice
+                    else announced["notice"]
+                )
+
         response = {
             "session": session.model_dump(mode="json"),
             "chat": self.serialize_chat(chat),
             "created": created,
             "resumed": resumed,
             "notice": notice,
+            "notifications": pending,
         }
         return response, session, created
 

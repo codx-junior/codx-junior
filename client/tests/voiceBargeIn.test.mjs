@@ -26,32 +26,39 @@ async function test(name, fn) {
   }
 }
 
-await test('uses a low minimum threshold in a quiet room', () => {
-  assert.equal(bargeInThreshold(0), 9)
-  assert.equal(isBargeInLevel(9, 0), true)
-  assert.equal(isBargeInLevel(8, 0), false)
+await test('uses a minimum threshold well above room noise', () => {
+  assert.equal(bargeInThreshold(0), 14)
+  assert.equal(isBargeInLevel(14, 0), true)
+  assert.equal(isBargeInLevel(13, 0), false)
 })
 
 await test('raises the threshold above the ambient level, with a cap', () => {
-  assert.equal(bargeInThreshold(10), 15)
-  assert.equal(isBargeInLevel(14, 10), false)
-  assert.equal(isBargeInLevel(15, 10), true)
+  assert.equal(bargeInThreshold(10), 19)
+  assert.equal(isBargeInLevel(18, 10), false)
+  assert.equal(isBargeInLevel(19, 10), true)
   // A loud speaker must not lock barge-in out forever.
-  assert.equal(bargeInThreshold(80), 24)
+  assert.equal(bargeInThreshold(80), 34)
+})
+
+await test('background noise does not cut the assistant', () => {
+  // Fan, street or keyboard noise stays far below the threshold.
+  assert.equal(isBargeInLevel(12, 8), false)
+  assert.equal(isBargeInLevel(13, 12), false)
+  assert.equal(isStrongBargeInLevel(30), false)
 })
 
 await test('recognises a loud voice regardless of the learned ambient level', () => {
-  assert.equal(isStrongBargeInLevel(32), true)
-  assert.equal(isStrongBargeInLevel(31), false)
+  assert.equal(isStrongBargeInLevel(46), true)
+  assert.equal(isStrongBargeInLevel(45), false)
 })
 
 await test('requires a sustained hold and an arming delay', () => {
-  assert.ok(BARGE_HOLD_MS >= 300)
-  assert.ok(BARGE_WARMUP_MS >= 500)
+  assert.ok(BARGE_HOLD_MS >= 600)
+  assert.ok(BARGE_WARMUP_MS >= 800)
 })
 
 await test('handles missing values as silence', () => {
-  assert.equal(bargeInThreshold(), 9)
+  assert.equal(bargeInThreshold(), 14)
   assert.equal(isBargeInLevel(undefined, 10), false)
 })
 

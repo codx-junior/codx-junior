@@ -3454,6 +3454,20 @@ class ChatEngine:
             # 9.5 ADDED: Record chat session START with initial context
             # ------------------------------------------------------------------
             if iteration == 0:
+                # Analytics is observability: a missing model or an analytics
+                # failure must never abort the turn before the AI is called.
+                analytics_model = chat_model
+                if not analytics_model:
+                    try:
+                        analytics_model = self.settings.get_llm_settings().model
+                    except Exception as ex:
+                        logger.warning(
+                            "Could not resolve the model for chat analytics "
+                            "('%s'): %s",
+                            getattr(chat, "id", "?"),
+                            ex,
+                        )
+                        analytics_model = ""
                 self._record_chat_session_start(
                     chat=chat,
                     mode=chat_mode,
@@ -3461,7 +3475,7 @@ class ChatEngine:
                     files=chat_files,
                     iteration=iteration,
                     max_iterations=max_iterations,
-                    llm_model=chat_model or (self.settings.get_llm_settings().model),
+                    llm_model=analytics_model or "",
                     parent_chat_id=chat.parent_id if parent_chat else None,
                 )
             

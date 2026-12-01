@@ -126,6 +126,28 @@ DOCKER_VM_READY_TIMEOUT = 300
 DOCKER_WEB_READY_TIMEOUT = 600
 #: Seconds between two progress lines while a readiness wait keeps polling.
 READY_PROGRESS_INTERVAL = 20
+#: Status line while a **web IDE** (code-server, VSCodium Web) prepares its own
+#: files.  Nothing is left for the human to do: the readiness wait keeps the
+#: container and :meth:`refresh_web_app_readiness` promotes the session to
+#: ``running`` as soon as the application answers, so a "retry the start"
+#: instruction would contradict the card one poll later.
+#:
+#: This string is the ONLY place the card explains the wait: the client used to
+#: hardcode a second hint below it ("the web IDE unpacks its own files on the
+#: first start ..."), so the reason WHY it is slow lives here now and
+#: ``DesktopViewer.vue`` only renders ``session.status_message``.
+WEB_IDE_PREPARING_MESSAGE = (
+    "The machine is still preparing itself: a web IDE unpacks its own files on"
+    " the first start. The container is kept and the window opens by itself as"
+    " soon as it answers, no retry or reload needed."
+)
+#: Status line for a machine without an HTTP readiness probe (a desktop image
+#: booting X11, a QEMU VM).  Nothing promotes it on its own, so the human really
+#: has to retry once the boot finished.
+MACHINE_PREPARING_MESSAGE = (
+    "The machine is still preparing itself; the container is kept, retry the"
+    " start once it finished."
+)
 
 #: Container root holding the project folders (``/home/<project_name>/...``).
 DEFAULT_HOME_ROOT = "/home"
@@ -672,6 +694,20 @@ class DockerBrowserManager:
                 (session.id or "?")[:8],
                 ex,
             )
+
+    def _preparing_message(self, session: BrowserSession) -> str:
+        """
+        Pick the "still preparing" line that matches the session transport.
+
+        Only a web IDE is promoted automatically once it answers (see
+        :meth:`refresh_web_app_readiness`), so telling its owner to retry the
+        start is wrong: the card leaves the preparing state on its own one poll
+        later.  A desktop or a VM has no HTTP probe, so there the retry
+        instruction is the truth.
+        """
+        if session.kind == "linux" and session.live_view == "web":
+            return WEB_IDE_PREPARING_MESSAGE
+        return MACHINE_PREPARING_MESSAGE
 
     def image_for(self, session: BrowserSession) -> str:
         """Return the Docker image that runs *session*."""
@@ -1241,14 +1277,12 @@ class DockerBrowserManager:
                 # chowns its bundle on the first boot, a desktop image boots
                 # X11.  Removing it would throw away minutes of work and the
                 # next attempt would start from zero, so the machine could never
-                # come up.  Keep it, say where it is and let the caller retry.
+                # come up.  Keep it, say what it is doing and let the caller
+                # decide: a web IDE is promoted automatically once it answers,
+                # a desktop/VM keeps the manual retry instruction.
                 session.status = "starting"
                 session.error = self.describe_error(ex)
-                self._report_progress(
-                    session,
-                    "The machine is still preparing itself; the container is"
-                    " kept, retry the start once it finished.",
-                )
+                self._report_progress(session, self._preparing_message(session))
                 raise
             if session.container_id:
                 # Don't leave a half-broken container behind
@@ -1408,9 +1442,7 @@ class DockerBrowserManager:
                     # call's readiness budget expired.  Keeping the container
                     # is what makes the next retry succeed.
                     session.status = "starting"
-                    self._report_progress(
-                        session, "The machine is still preparing itself…"
-                    )
+                    self._report_progress(session, self._preparing_message(session))
                     raise
                 session.status = "error"
                 raise
@@ -2739,9 +2771,10 @@ class DockerBrowserManager:
 
         The readiness wait gives up after ``web_ready_timeout`` seconds (the
         image chowns its bundled application on the first boot, which is
-        minutes on a slow disk).  The container is kept on purpose; this method
-        is the automatic version of the "retry the start once it finished"
-        message: the first read after the application answers serves the IDE.
+        minutes on a slow disk).  The container is kept on purpose and the card
+        says so (``WEB_IDE_PREPARING_MESSAGE``); this method is what makes that
+        message true: the first read after the application answers promotes the
+        session and serves the IDE, without any retry by the human.
 
         Returns ``True`` when the session was updated.
         """

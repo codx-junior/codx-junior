@@ -83,6 +83,10 @@ export function createVoicePlayer({ onStateChange = () => {} } = {}) {
   let audio = null
   let audioUrl = null
   let audioResolve = null
+  // Output volume multiplier. The noise ducker lowers it while the room is
+  // noisy instead of stopping the answer.
+  let volume = 1
+  let currentUtterance = null
 
   const setState = state => {
     try { onStateChange(state) } catch (error) { /* listener error */ }
@@ -109,6 +113,7 @@ export function createVoicePlayer({ onStateChange = () => {} } = {}) {
       resolve()
     }
     cleanupAudio()
+    currentUtterance = null
     if (synth) {
       try { synth.cancel() } catch (error) { /* ignore */ }
     }
@@ -123,6 +128,7 @@ export function createVoicePlayer({ onStateChange = () => {} } = {}) {
     if (!blob || !blob.size) throw new Error('empty audio')
     audioUrl = URL.createObjectURL(blob)
     audio = new Audio(audioUrl)
+    try { audio.volume = volume } catch (error) { /* ignore */ }
     // Optional sink used by the meeting recorder: it can route the element
     // through Web Audio to capture the profile voice.
     try { onAudioElement?.(audio) } catch (error) { /* listener error */ }
@@ -158,9 +164,18 @@ export function createVoicePlayer({ onStateChange = () => {} } = {}) {
         const utterance = new SpeechSynthesisUtterance(chunk)
         utterance.lang = language || voice?.lang || 'en-US'
         utterance.rate = Number(rate) > 0 ? Number(rate) : 1
+        utterance.volume = volume
         if (voice) utterance.voice = voice
-        utterance.onend = resolve
+        currentUtterance = utterance
+        const settled = () => {
+          if (currentUtterance === utterance) currentUtterance = null
+        }
+        utterance.onend = () => {
+          settled()
+          resolve()
+        }
         utterance.onerror = event => {
+          settled()
           // `canceled`/`interrupted` happen on stop(); not an error.
           const reason = event?.error || ''
           if (reason === 'canceled' || reason === 'interrupted' || isCancelled()) {
@@ -180,6 +195,29 @@ export function createVoicePlayer({ onStateChange = () => {} } = {}) {
     },
     isSpeaking() {
       return speaking
+    },
+    /**
+     * Output volume multiplier used for the neighbourhood (ducking) and for
+     * every utterance that starts afterwards.
+     *
+     * @param {number} level 0.01 - 1
+     * @returns {number} the applied level
+     */
+    setVolume(level) {
+      const next = Math.min(1, Math.max(0.01, Number(level) || 0.01))
+      volume = next
+      if (audio) {
+        try { audio.volume = next } catch (error) { /* ignore */ }
+      }
+      if (currentUtterance) {
+        // Chrome/Firefox apply the new value live; engines that ignore it keep
+        // speaking at the previous volume, which is harmless.
+        try { currentUtterance.volume = next } catch (error) { /* ignore */ }
+      }
+      return next
+    },
+    getVolume() {
+      return volume
     },
     stop,
     /**

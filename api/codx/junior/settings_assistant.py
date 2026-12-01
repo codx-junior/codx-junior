@@ -139,9 +139,9 @@ def is_credential_key(key: Any) -> bool:
 
 
 def _last_path_key(path: Any) -> str:
-    """Last segment of a dotted path (``ai_providers.0.api_key`` → ``api_key``)."""
-    parts = [part for part in str(path or "").split(".") if part]
-    return parts[-1] if parts else ""
+    """Last segment of a path (``ai_providers.0.api_key`` → ``api_key``)."""
+    segments = _path_segments(path)
+    return str(segments[-1][1]) if segments else ""
 
 
 def redact_entry_value(path: Any, value: Any) -> Any:
@@ -205,26 +205,141 @@ def settings_document(settings, scope: Any = SCOPE_GLOBAL) -> dict:
 # Dotted paths
 # ---------------------------------------------------------------------------
 
+#: Marker returned by ``_select_entry`` when no list entry matches.
+_MISSING = object()
+
+#: A ``[ ... ]`` selector inside a settings path.
+_BRACKETS = re.compile(r"\[([^\]]*)\]")
+_CANONICAL_INT = re.compile(r"^-?\d+$")
+
+
+def _split_path(text: str) -> List[str]:
+    """Split a path on ``.``, but never inside ``[ ... ]``.
+
+    A selector value may contain a dot (``ai_models[name=gpt-4.1]``), so a plain
+    ``str.split(".")`` would corrupt it.
+    """
+    chunks: List[str] = []
+    current: List[str] = []
+    depth = 0
+    for char in text:
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        if char == "." and depth == 0:
+            chunks.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    chunks.append("".join(current))
+    return chunks
+
+
+def _path_segments(path: Any) -> List[tuple]:
+    """
+    Turn a settings path into segments the readers below can follow.
+
+    Accepted syntax (all of them address the same value)::
+
+        features.voice                            nested keys
+        ai_models.0.name                          list index, dotted
+        ai_providers[0].price_list                list index, brackets
+        ai_providers[name=Deepseek].price_list    list entry selected by field
+
+    Returns:
+        list: ``("key", name)`` / ``("index", int)`` / ``("select", field, value)``.
+    """
+    text = str(path or "").strip()
+    if not text:
+        return []
+    segments: List[tuple] = []
+    for chunk in _split_path(text):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        match = _BRACKETS.search(chunk)
+        head = (chunk[: match.start()] if match else chunk).strip()
+        if head:
+            segments.append(("key", head.strip("'\"")))
+        for expr in _BRACKETS.findall(chunk):
+            expr = expr.strip()
+            if not expr:
+                continue
+            if _CANONICAL_INT.match(expr):
+                segments.append(("index", int(expr)))
+            elif "=" in expr:
+                field, _, value = expr.partition("=")
+                segments.append(
+                    (
+                        "select",
+                        field.strip().strip("'\""),
+                        value.strip().strip("'\""),
+                    )
+                )
+            else:
+                segments.append(("key", expr.strip("'\"")))
+    return segments
+
+
+def _select_entry(current: Any, field: str, value: Any):
+    """Return the first dict of ``current`` whose ``field`` equals ``value``."""
+    if not isinstance(current, list):
+        return _MISSING
+    for entry in current:
+        if isinstance(entry, dict) and str(entry.get(field)) == str(value):
+            return entry
+    return _MISSING
+
+
+def _list_index(current: Any, key: Any, path: str) -> int:
+    """Turn a path segment into a list index, or explain why it is not one."""
+    try:
+        index = int(key)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "Path '%s' points into a list but '%s' is not an index." % (path, key)
+        )
+    if not -len(current) <= index < len(current):
+        raise IndexError(
+            "Path '%s' points to index %d of a list with %d entries."
+            % (path, index, len(current))
+        )
+    return index
+
+
 def read_path(document: Any, path: Optional[str]):
     """
-    Follow a dotted ``path`` inside ``document``.
+    Follow a settings ``path`` inside ``document``.
 
     Returns:
         tuple: ``(found, value)``. Indexes are accepted for lists
-        (``available_models.0.name``).
+        (``available_models.0.name`` and ``ai_providers[0].price_list``).
     """
     current = document
-    parts = [part for part in str(path or "").split(".") if part]
-    if not parts:
-        return True, current
-    for part in parts:
-        if isinstance(current, dict):
-            if part not in current:
+    for segment in _path_segments(path):
+        kind = segment[0]
+        if kind == "select":
+            current = _select_entry(current, segment[1], segment[2])
+            if current is _MISSING:
                 return False, None
-            current = current[part]
+            continue
+        if kind == "index":
+            if not isinstance(current, list):
+                return False, None
+            index = segment[1]
+            if not -len(current) <= index < len(current):
+                return False, None
+            current = current[index]
+            continue
+        key = segment[1]
+        if isinstance(current, dict):
+            if key not in current:
+                return False, None
+            current = current[key]
         elif isinstance(current, list):
             try:
-                index = int(part)
+                index = int(key)
             except (TypeError, ValueError):
                 return False, None
             if not -len(current) <= index < len(current):
@@ -240,33 +355,81 @@ def write_path(document: dict, path: Optional[str], value: Any) -> dict:
     Set ``value`` at the dotted ``path`` of ``document`` and return the document.
 
     With an empty path the whole document is replaced, which is how a proposal
-    can rewrite the settings object as a block.
+    can rewrite the settings object as a block. List entries are addressed the
+    same way ``read_path`` reads them (``ai_providers[0].price_list``,
+    ``ai_providers[name=Deepseek].price_list``).
+
+    Raises:
+        IndexError: the path selects a list entry that does not exist.
+        ValueError: the path cannot be resolved (wrong container, dead selector).
+            A path that does not address a real field is never written as a
+            phantom key: the settings model would silently drop it on save.
     """
-    parts = [part for part in str(path or "").split(".") if part]
-    if not parts:
+    segments = _path_segments(path)
+    if not segments:
         if not isinstance(value, dict):
             raise ValueError(
                 "A change without a path must carry the whole settings object."
             )
         return copy.deepcopy(value)
 
+    label = str(path or "").strip()
     current = document
-    for part in parts[:-1]:
-        if isinstance(current, list):
-            current = current[int(part)]
-        else:
-            existing = current.get(part)
-            if not isinstance(existing, (dict, list)):
-                existing = {}
-                current[part] = existing
-            current = existing
+    for segment in segments[:-1]:
+        current = _resolve_child(current, segment, label, create=True)
 
-    leaf = parts[-1]
+    leaf = segments[-1]
+    if leaf[0] == "select":
+        if not isinstance(current, list):
+            raise ValueError("Path '%s' selects an entry of something not a list." % label)
+        for index, entry in enumerate(current):
+            if isinstance(entry, dict) and str(entry.get(leaf[1])) == str(leaf[2]):
+                current[index] = value
+                return document
+        raise ValueError(
+            "Path '%s' matches no entry with %s=%s." % (label, leaf[1], leaf[2])
+        )
+    if leaf[0] == "index":
+        if not isinstance(current, list):
+            raise ValueError("Path '%s' indexes something not a list." % label)
+        current[_list_index(current, leaf[1], label)] = value
+        return document
+
+    key = leaf[1]
     if isinstance(current, list):
-        current[int(leaf)] = value
+        current[_list_index(current, key, label)] = value
+    elif isinstance(current, dict):
+        current[key] = value
     else:
-        current[leaf] = value
+        raise ValueError("Path '%s' cannot be set on a %s." % (label, type(current).__name__))
     return document
+
+
+def _resolve_child(current: Any, segment: tuple, path: str, create: bool):
+    """Return the container one segment below ``current`` (see ``_path_segments``)."""
+    kind = segment[0]
+    if kind == "select":
+        entry = _select_entry(current, segment[1], segment[2])
+        if entry is _MISSING:
+            raise ValueError(
+                "Path '%s' matches no entry with %s=%s." % (path, segment[1], segment[2])
+            )
+        return entry
+    if kind == "index":
+        if not isinstance(current, list):
+            raise ValueError("Path '%s' indexes something not a list." % path)
+        return current[_list_index(current, segment[1], path)]
+
+    key = segment[1]
+    if isinstance(current, list):
+        return current[_list_index(current, key, path)]
+    if not isinstance(current, dict):
+        raise ValueError("Path '%s' cannot descend into a %s." % (path, type(current).__name__))
+    if key not in current:
+        if not create:
+            raise KeyError(key)
+        current[key] = {}
+    return current[key]
 
 
 # ---------------------------------------------------------------------------
@@ -744,7 +907,9 @@ def create_change(
 
     for entry in entries:
         path = str(entry.get("path") or "").strip()
-        if normalized == SCOPE_PROJECT and path.split(".")[0] in PROJECT_PROTECTED_KEYS:
+        segments = _path_segments(path)
+        head = segments[0][1] if segments else ""
+        if normalized == SCOPE_PROJECT and str(head) in PROJECT_PROTECTED_KEYS:
             raise ValueError("`%s` cannot be changed by a proposal." % path)
         if "value" not in entry:
             raise ValueError("Change `%s` has no `value`." % (path or "(whole document)"))
@@ -806,18 +971,32 @@ def get_change(settings, change_id: str) -> Optional[dict]:
     return None
 
 
-def _apply_global(document: dict) -> None:
-    """Validate and persist a global settings document."""
+def _apply_global(document: dict) -> dict:
+    """
+    Validate and persist a global settings document.
+
+    Returns:
+        dict: the document the settings model actually holds after saving, so
+        the caller can verify that every approved path landed.
+    """
     from codx.junior.global_settings import write_global_settings
     from codx.junior.model.model import GlobalSettings
 
     # Validation first: an invalid proposal never reaches the settings file.
     candidate = GlobalSettings(**document)
     write_global_settings(candidate)
+    if hasattr(candidate, "model_dump"):
+        return candidate.model_dump()
+    return candidate.dict()
 
 
-def _apply_project(settings, document: dict) -> None:
-    """Validate and persist a project settings document for THIS project."""
+def _apply_project(settings, document: dict) -> dict:
+    """
+    Validate and persist a project settings document for THIS project.
+
+    Returns:
+        dict: the document the settings model actually holds after saving.
+    """
     from codx.junior.settings import CODXJuniorSettings
 
     if settings is None:
@@ -830,8 +1009,42 @@ def _apply_project(settings, document: dict) -> None:
             % (received, expected)
         )
     clean = {k: v for k, v in (document or {}).items() if not str(k).startswith("$")}
-    CODXJuniorSettings.from_json(clean).save_project()
+    candidate = CODXJuniorSettings.from_json(clean)
+    candidate.save_project()
+    data = candidate.model_dump() if hasattr(candidate, "model_dump") else candidate.dict()
+    return {k: v for k, v in (data or {}).items() if not str(k).startswith("$")}
 
+
+def _verify_landed(change: dict, document: Any) -> None:
+    """
+    Fail loudly when an approved entry did not land in the saved settings.
+
+    A path that addresses no real field used to be written as a phantom key and
+    then dropped by the settings model: the panel reported "applied" while the
+    value had never been stored. Comparing the approved value with the saved
+    document turns that silent no-op into an error the panel can show.
+
+    Args:
+        change: the applied proposal.
+        document: the settings document the model holds, or ``None`` when the
+            writer cannot report it (a stubbed writer in a test): skipped.
+    """
+    if not isinstance(document, dict):
+        return
+    missing: List[str] = []
+    for entry in change.get("entries") or []:
+        path = str(entry.get("path") or "").strip()
+        if not path or "after" not in entry:
+            continue
+        found, value = read_path(document, path)
+        if not found or value != entry["after"]:
+            missing.append(path)
+    if missing:
+        raise ValueError(
+            "Proposal %s did not land: %s. The path addresses no settings field "
+            "(check it with settings_schema) or the settings model dropped the "
+            "value during validation." % (change.get("id"), ", ".join(missing))
+        )
 
 def _document_for_apply(settings, change: dict) -> dict:
     """
@@ -890,9 +1103,11 @@ def apply_change(settings, change_id: str, user: Any = None) -> dict:
 
     document = _document_for_apply(settings, change)
     if change.get("scope") == SCOPE_PROJECT:
-        _apply_project(settings, document)
+        applied_document = _apply_project(settings, document)
     else:
-        _apply_global(document)
+        applied_document = _apply_global(document)
+    # Never report "applied" for a value the settings model dropped on save.
+    _verify_landed(change, applied_document)
 
     change["status"] = "applied"
     change["applied_at"] = _now()

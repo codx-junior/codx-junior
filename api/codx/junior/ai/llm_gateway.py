@@ -47,6 +47,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+# The credential-rejection rule is shared with the chat agent and the embeddings
+# client and is stdlib only, so importing it keeps this module loadable on its
+# own (the provider call imports httpx lazily).
+from codx.junior.credential_errors import is_authentication_failure, provider_error_text
+
 logger = logging.getLogger(__name__)
 
 #: ``on``/``off``: when off, browser-use talks to the provider directly (the
@@ -688,6 +693,94 @@ class LlmGateway:
         snapshot = float(run.get("cs") or 0.0)
         return {**run, "cb": budget, "cs": max(snapshot, float(cost or 0.0))}
 
+    async def _forward_chat(
+        self,
+        run: Dict[str, Any],
+        settings: Any,
+        model: str,
+        payload: Dict[str, Any],
+    ) -> Tuple[int, Any, Any]:
+        """
+        Post the completion to the project's provider, healing ONE rejected key.
+
+        The provider credential is materialised through
+        ``read_global_settings()``, which memoises the assembled settings for
+        ``GLOBAL_SETTINGS_CACHE_SECONDS``. A long-lived API worker could
+        therefore forward a key that was rotated after the snapshot was built,
+        and the provider answers ``401 ... your api key: ****wfwe is invalid``:
+        intermittent, and unattributable because only a mask comes back. One
+        retry with a freshly resolved key turns that into a successful request;
+        a genuinely wrong key is NOT retried twice.
+
+        Args:
+            run: Verified run token payload (identifiers only, for the log).
+            settings: Project settings of the run.
+            model: Model name carried by the token.
+            payload: OpenAI-compatible request body.
+
+        Returns:
+            tuple: ``(status, response, llm_settings)`` of the last attempt.
+
+        Raises:
+            LlmGatewayError: No endpoint configured, or provider unreachable.
+        """
+        llm: Any = None
+        api_key = ""
+        status = 0
+        response: Any = None
+        for attempt in (1, 2):
+            llm = settings.get_llm_settings(llm_model=model)
+            api_url = (getattr(llm, "api_url", "") or "").rstrip("/")
+            api_key = getattr(llm, "api_key", "") or ""
+            if not api_url:
+                raise LlmGatewayError(
+                    "The project has no LLM endpoint configured", status=500, code="no_provider"
+                )
+            headers = {"content-type": "application/json"}
+            if api_key:
+                headers["authorization"] = f"Bearer {api_key}"
+            try:
+                status, response = await self._post(
+                    f"{api_url}/chat/completions", headers, payload
+                )
+            except Exception as ex:
+                raise LlmGatewayError(
+                    f"The model provider is unreachable: {ex}",
+                    status=502,
+                    code="provider_unreachable",
+                )
+            if not is_authentication_failure(status, provider_error_text(response)):
+                return status, response, llm
+            if attempt == 2:
+                return status, response, llm
+
+            # The provider rejected the credential: the snapshot the key was
+            # read from may predate a rotation, so re-read it once and retry.
+            from codx.junior.global_settings import invalidate_global_settings_cache
+
+            invalidate_global_settings_cache()
+            fresh_key = getattr(settings.get_llm_settings(llm_model=model), "api_key", "") or ""
+            if fresh_key == api_key:
+                logger.error(
+                    "LLM gateway: provider '%s' rejected the credential and the "
+                    "fresh resolution returned the SAME key (run=%s project=%s "
+                    "key_set=%s). Fix the key in Settings > AI Models or "
+                    "Settings > Secrets.",
+                    getattr(llm, "provider", "") or "?",
+                    run.get("rid"),
+                    run.get("pid"),
+                    bool(api_key),
+                )
+                return status, response, llm
+            logger.warning(
+                "LLM gateway: provider '%s' rejected the credential (run=%s "
+                "project=%s); retrying once with the freshly resolved key",
+                getattr(llm, "provider", "") or "?",
+                run.get("rid"),
+                run.get("pid"),
+            )
+        return status, response, llm
+
     async def chat_completions(
         self,
         body: Dict[str, Any],
@@ -729,36 +822,17 @@ class LlmGateway:
         self.check_limits(run)
 
         model = run.get("m") or getattr(settings, "llm_model", None)
-        llm = settings.get_llm_settings(llm_model=model)
-        api_url = (getattr(llm, "api_url", "") or "").rstrip("/")
-        api_key = getattr(llm, "api_key", "") or ""
-        if not api_url:
-            raise LlmGatewayError(
-                "The project has no LLM endpoint configured", status=500, code="no_provider"
-            )
-
         payload = dict(body)
         payload["model"] = model
-        headers = {"content-type": "application/json"}
-        if api_key:
-            headers["authorization"] = f"Bearer {api_key}"
-        url = f"{api_url}/chat/completions"
 
         started = time.monotonic()
-        try:
-            status, response = await self._post(url, headers, payload)
-        except Exception as ex:
-            raise LlmGatewayError(
-                f"The model provider is unreachable: {ex}", status=502, code="provider_unreachable"
-            )
+        status, response, llm = await self._forward_chat(
+            run=run, settings=settings, model=model, payload=payload
+        )
         duration = time.monotonic() - started
 
         if status >= 400 or not isinstance(response, dict):
-            message = ""
-            if isinstance(response, dict):
-                error = response.get("error")
-                message = error.get("message") if isinstance(error, dict) else str(error or "")
-                message = message or str(response)[:500]
+            message = provider_error_text(response)
             raise LlmGatewayError(
                 message or f"The model provider answered HTTP {status}",
                 status=int(status) if 400 <= status < 600 else 502,

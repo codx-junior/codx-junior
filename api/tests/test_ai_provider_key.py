@@ -59,6 +59,11 @@ def test_real_values_are_not_placeholders(value):
     assert is_placeholder_api_key(value) is False
 
 
+def test_an_unknown_provider_still_raises():
+    with pytest.raises(ValueError, match="LLM AI provider not found"):
+        get_provider_settings("nobody", make_settings("sk-real"))
+
+
 def test_placeholder_is_never_used_as_a_key(monkeypatch):
     for env_name in ("DEEPSEEK_API_KEY", "CODX_JUNIOR_AI_API_KEY"):
         monkeypatch.delenv(env_name, raising=False)
@@ -82,6 +87,21 @@ def test_provider_specific_env_key_wins(monkeypatch):
     provider = get_provider_settings("deepseek", make_settings("null"))
 
     assert provider.api_key == "sk-provider-env"
+
+
+def test_the_provider_name_is_matched_case_insensitively(monkeypatch):
+    """The settings spell it ``Deepseek``, a model/profile may say ``deepseek``.
+
+    A lookup that only matched the exact spelling raised "LLM AI provider not
+    found" and turned the credential self-heal of an intermittent 401 into a
+    no-op, so the turn still died with the raw provider error.
+    """
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    provider = get_provider_settings("Deepseek", make_settings("sk-real"))
+
+    assert provider.name == "deepseek"
+    assert provider.api_key == "sk-real"
 
 
 def test_a_real_key_is_kept(monkeypatch):

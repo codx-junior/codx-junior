@@ -550,7 +550,23 @@ def get_provider_settings(ai_provider: str, global_settings: Optional[GlobalSett
         ValueError: If the provider is not found.
     """
     resolved_settings = _current_settings(global_settings)
-    matching = [p for p in resolved_settings.ai_providers if p.name == ai_provider]
+    requested = str(ai_provider or "").strip()
+    matching = [
+        p for p in resolved_settings.ai_providers
+        if str(p.name or "").strip() == requested
+    ]
+    if not matching:
+        # Provider names are typed by hand in Settings > AI Providers while every
+        # model, profile and agent refers to them by name: ``Deepseek`` in the
+        # settings and ``deepseek`` in the reference used to raise "LLM AI
+        # provider not found", which also made the SmolAgent credential self-heal
+        # a no-op (the fresh resolution failed and the 401 was re-raised). Match
+        # case-insensitively instead of depending on the exact spelling.
+        folded = requested.casefold()
+        matching = [
+            p for p in resolved_settings.ai_providers
+            if str(p.name or "").strip().casefold() == folded
+        ]
     if not matching:
         raise ValueError(f"LLM AI provider not found: {ai_provider}")
 

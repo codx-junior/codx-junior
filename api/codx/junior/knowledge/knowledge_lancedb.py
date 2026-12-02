@@ -90,6 +90,7 @@ from langchain_core.documents import Document
 
 from codx.junior.settings import CODXJuniorSettings
 from codx.junior.ai.utils import is_local_endpoint
+from codx.junior.credential_errors import is_authentication_error
 from codx.junior.knowledge.ciso_gate import screen_documents
 from codx.junior.knowledge.embeddings import (
     DEFAULT_EMBEDDINGS_MODEL,
@@ -168,19 +169,65 @@ class ProviderEmbeddingsModel:
     from the same provider the user configured for chat.
     """
 
-    def __init__(self, ai_settings: Any):
+    def __init__(self, ai_settings: Any, settings: Any = None):
         """
         Build the client lazily from resolved AI settings.
 
         Args:
             ai_settings: Resolved :class:`AISettings` of the embeddings model
                 (``api_url``, ``api_key``, ``model``).
+            settings: Optional project settings the credential was resolved
+                from. They are what makes :meth:`_refresh_credential` possible:
+                without them a rejected key cannot be resolved again.
         """
         self.api_url = (getattr(ai_settings, "api_url", "") or "").strip()
         self.api_key = (getattr(ai_settings, "api_key", "") or "").strip()
         self.model_name = (getattr(ai_settings, "model", "") or "").strip()
+        self._settings = settings
         self._client = None
         self._embedding_dim: Optional[int] = None
+
+    def _refresh_credential(self) -> bool:
+        """
+        Re-resolve the embeddings credential from FRESH settings.
+
+        The key is materialised when the client is built, from a settings
+        snapshot that ``read_global_settings()`` memoises. Knowledge queries run
+        from long-lived indexes, so the stored client can keep sending a key
+        that was rotated a moment ago and the provider answers ``401 ... your
+        api key: ****wfwe is invalid``: intermittent and unattributable (only a
+        mask comes back).
+
+        Returns:
+            True when a DIFFERENT, non-empty key was resolved (the client is
+            rebuilt); False when nothing can be retried.
+        """
+        if self._settings is None:
+            return False
+        try:
+            from codx.junior.global_settings import invalidate_global_settings_cache
+
+            invalidate_global_settings_cache()
+            fresh = self._settings.get_embeddings_settings()
+        except Exception as ex:  # pragma: no cover - settings may be incomplete
+            logger.warning(
+                "Could not re-resolve the embeddings credential: %s", ex
+            )
+            return False
+        fresh_key = (getattr(fresh, "api_key", "") or "").strip()
+        if not fresh_key or fresh_key == self.api_key:
+            logger.error(
+                "The embeddings provider rejected the credential and the fresh "
+                "resolution returned the SAME key (endpoint=%s). Fix the key in "
+                "Settings > AI Models or Settings > Secrets.",
+                self.api_url,
+            )
+            return False
+        self.api_key = fresh_key
+        self.api_url = (getattr(fresh, "api_url", "") or "").strip() or self.api_url
+        self.model_name = (getattr(fresh, "model", "") or "").strip() or self.model_name
+        self._client = None
+        return True
 
     @property
     def is_configured(self) -> bool:
@@ -225,10 +272,25 @@ class ProviderEmbeddingsModel:
         Returns:
             One float vector per input text.
         """
-        response = self.client.embeddings.create(
-            model=self.model_name,
-            input=list(texts),
-        )
+        try:
+            response = self.client.embeddings.create(
+                model=self.model_name,
+                input=list(texts),
+            )
+        except Exception as ex:
+            # A rejected key is the only failure a fresh resolution can heal.
+            if not is_authentication_error(ex) or not self._refresh_credential():
+                raise
+            logger.warning(
+                "Embeddings provider '%s' rejected the credential (model='%s'); "
+                "retrying once with the freshly resolved key",
+                self.api_url,
+                self.model_name,
+            )
+            response = self.client.embeddings.create(
+                model=self.model_name,
+                input=list(texts),
+            )
         # The API returns the vectors with an index: keep the input order.
         ordered = sorted(response.data, key=lambda item: item.index)
         vectors = [list(item.embedding) for item in ordered]
@@ -453,7 +515,7 @@ class KnowledgeDBLanceDB:
             logger.info("No embeddings model configured: %s", ex)
             return None
 
-        provider = ProviderEmbeddingsModel(ai_settings)
+        provider = ProviderEmbeddingsModel(ai_settings, settings=self.settings)
         if not provider.is_configured:
             logger.info(
                 "Embeddings model is not configured for provider '%s' (model='%s')",

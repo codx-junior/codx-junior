@@ -193,6 +193,10 @@ from codx.junior.tools import (
 )
 from codx.junior.atlas.constants import apply_atlas_policy
 from codx.junior.ai.utils import is_local_endpoint, strip_tool_call_markup
+from codx.junior.credential_errors import (
+    AUTHENTICATION_STATUS_CODES,
+    is_authentication_error as _is_authentication_error,
+)
 from codx.junior.utils.utils import clean_string
 
 logger = logging.getLogger(__name__)
@@ -701,6 +705,14 @@ def _format_ai_error(ex: BaseException) -> str:
     return " | ".join(str(part) for part in parts)
 
 
+#: Credential rejection (HTTP 401 / the provider's "your api key: ****wfwe is
+#: invalid" text) is the ONLY failure a fresh resolution of the key can heal.
+#: The rule lives in :mod:`codx.junior.credential_errors` (imported at the top as
+#: ``_is_authentication_error``) so this agent, the run-scoped LLM gateway and
+#: the embeddings client heal the same class of failure instead of three
+#: slightly different guesses.
+
+
 class SmolAgent:
     """
     Async-only streaming chat agent with multi-step tool support.
@@ -791,24 +803,38 @@ class SmolAgent:
             is_placeholder_api_key,
         )
 
-        api_key = str(
-            (user.api_key if user and user.api_key else self.llm_settings.api_key)
-            or ""
+        user_api_key = str(
+            (user.api_key if user and user.api_key else "") or ""
         ).strip()
+        api_key = user_api_key or str(self.llm_settings.api_key or "").strip()
+        #: Which source produced the credential about to be sent. The provider
+        #: only echoes a mask (``****wfwe``), so this is what makes a 401
+        #: actionable: ``user`` (per-user override), ``provider`` (Settings > AI
+        #: Models resolved through the Secrets vault), ``environment`` (a
+        #: *_API_KEY / CODX_JUNIOR_AI_API_KEY variable) or ``none``.
+        api_key_source = "user" if user_api_key else "provider"
         if is_placeholder_api_key(api_key):
             logger.warning(
                 "SmolAgent: provider '%s' (model '%s') has a placeholder API "
-                "key (%r); ignoring it and looking for an environment key",
+                "key (%r) from the %s; ignoring it and looking for a real one",
                 self.llm_settings.provider or "?",
                 self.model,
                 api_key,
+                api_key_source,
             )
             api_key = ""
+            if api_key_source == "user":
+                # A placeholder per-user key must never shadow the provider
+                # credential that Settings > Secrets resolves correctly.
+                api_key = str(self.llm_settings.api_key or "").strip()
+                api_key_source = "provider"
         if not api_key:
             # ``get_provider_settings`` already tried the environment; this
             # covers providers built from a caller-supplied AISettings.
             api_key = resolve_api_key_from_env(self.llm_settings)
+            api_key_source = "environment" if api_key else "none"
         self.api_key: str = api_key
+        self.api_key_source: str = api_key_source
         self.base_url: str = self.llm_settings.api_url
         if not self.api_key and not is_local_endpoint(self.base_url):
             provider = self.llm_settings.provider or "the configured provider"
@@ -2608,13 +2634,14 @@ class SmolAgent:
         details = _format_ai_error(ex)
         logger.error(
             "SmolAgent: AI %s FAILED. model=%s provider=%s base_url=%s "
-            "api_key_set=%s messages=%s tools=%s request_id=%s chat_id=%s "
-            "run=%s | %s",
+            "api_key_set=%s api_key_source=%s messages=%s tools=%s "
+            "request_id=%s chat_id=%s run=%s | %s",
             phase,
             self.model,
             self.llm_settings.provider or "?",
             self.base_url,
             bool(self.api_key),
+            getattr(self, "api_key_source", "?"),
             message_count if message_count is not None else "?",
             tool_count if tool_count is not None else "?",
             request_id,
@@ -2651,7 +2678,8 @@ class SmolAgent:
         return (
             "\n\n> ⚠️ **AI request failed** — "
             f"model `{self.model}`, provider `{self.llm_settings.provider or '?'}`, "
-            f"endpoint `{self.base_url}`\n>\n"
+            f"endpoint `{self.base_url}`, key from "
+            f"`{getattr(self, 'api_key_source', '?')}`\n>\n"
             f"> `{details}`\n\n"
         )
 
@@ -2861,6 +2889,140 @@ class SmolAgent:
         return " ".join(parts)
 
     def _create_completion(
+        self,
+        kwargs: Dict[str, Any],
+        openai_messages: List[Dict[str, Any]],
+        headers: Dict[str, str],
+        request_id: Optional[str] = None,
+        chat_id: Optional[str] = None,
+    ) -> Any:
+        """
+        Create the streaming completion, healing a rejected credential ONCE.
+
+        The provider key is resolved per call (``get_provider_settings`` reads
+        the ``{{secret:<Provider>Key}}`` handle from the Secrets vault through a
+        cached settings snapshot). A rotated secret, a settings write racing the
+        read or a just-replaced placeholder could therefore leave ONE request
+        holding an outdated value while the previous and the next ones are fine:
+        the intermittent ``401 Authentication Fails, Your api key: ****wfwe``
+        that cannot be reproduced on demand.
+
+        On an authentication failure the credential is re-resolved from FRESH
+        settings (cache bypassed, ``refresh=True``) and the request is retried
+        exactly once. When the fresh key is identical to the rejected one the
+        error is re-raised untouched: it is a genuinely invalid credential and
+        the caller keeps its verbose, terminal-error reporting.
+
+        Args:
+            kwargs:          Base OpenAI request kwargs.
+            openai_messages: Conversation to send.
+            headers:         Extra request headers.
+            request_id:      Request identifier (log context).
+            chat_id:         Chat identifier (log context).
+
+        Returns:
+            The streaming response object.
+        """
+        try:
+            return self._create_completion_with_thinking_heal(
+                kwargs, openai_messages, headers, request_id, chat_id
+            )
+        except Exception as ex:
+            if not _is_authentication_error(ex):
+                raise
+            if not self._refresh_credentials(request_id=request_id, chat_id=chat_id):
+                raise
+            logger.warning(
+                "SmolAgent: the provider rejected the credential (model=%s, "
+                "previous source=%s); retrying once with the freshly resolved "
+                "key. request_id=%s chat_id=%s",
+                self.model,
+                getattr(self, "api_key_source", "?"),
+                request_id,
+                chat_id,
+            )
+            return self._create_completion_with_thinking_heal(
+                kwargs, openai_messages, headers, request_id, chat_id
+            )
+
+    def _refresh_credentials(
+        self,
+        request_id: Optional[str] = None,
+        chat_id: Optional[str] = None,
+    ) -> bool:
+        """
+        Re-resolve the provider API key from FRESH settings and rebuild the client.
+
+        ``read_global_settings(refresh=True)`` bypasses the TTL cache and
+        ``get_provider_settings`` resolves the ``{{secret:...}}`` handle against
+        the vault again, so a rotated secret is picked up without a restart.
+
+        Args:
+            request_id: Request identifier (log context).
+            chat_id:    Chat identifier (log context).
+
+        Returns:
+            True when a DIFFERENT, usable key was applied (the request may be
+            retried); False when nothing new could be resolved.
+        """
+        from codx.junior.global_settings import (
+            get_provider_settings,
+            is_placeholder_api_key,
+            read_global_settings,
+            resolve_api_key_from_env,
+        )
+
+        provider_name = str(self.llm_settings.provider or "")
+        fresh_key = ""
+        fresh_source = "none"
+        try:
+            fresh_settings = read_global_settings(refresh=True)
+            fresh_provider = get_provider_settings(provider_name, fresh_settings)
+            fresh_key = str(fresh_provider.api_key or "").strip()
+            fresh_source = "provider"
+        except Exception as ex:  # provider not found / settings unreadable
+            logger.warning(
+                "SmolAgent: could not re-read the credential of provider '%s' "
+                "while recovering from an authentication error: %s",
+                provider_name or "?",
+                ex,
+            )
+        if is_placeholder_api_key(fresh_key):
+            fresh_key = ""
+        if not fresh_key:
+            fresh_key = str(resolve_api_key_from_env(self.llm_settings) or "").strip()
+            fresh_source = "environment" if fresh_key else "none"
+        if not fresh_key or fresh_key == self.api_key:
+            logger.error(
+                "SmolAgent: the provider rejected the credential and the fresh "
+                "resolution returned the SAME unusable key (source=%s, "
+                "endpoint=%s). Fix the key in Settings > AI Models or Settings "
+                "> Secrets. request_id=%s chat_id=%s",
+                getattr(self, "api_key_source", "?"),
+                self.base_url,
+                request_id,
+                chat_id,
+            )
+            return False
+        self.api_key = fresh_key
+        self.api_key_source = fresh_source
+        self.client = OpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.llm_timeout,
+            max_retries=self.llm_max_retries,
+        )
+        logger.info(
+            "SmolAgent: credential refreshed from %s for provider '%s' "
+            "(request_id=%s chat_id=%s)",
+            fresh_source,
+            provider_name or "?",
+            request_id,
+            chat_id,
+        )
+        return True
+
+    def _create_completion_with_thinking_heal(
         self,
         kwargs: Dict[str, Any],
         openai_messages: List[Dict[str, Any]],

@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codx-junior · Estado del proyecto</title>
+<style>
+  :root{
+    --bg:#070b16;
+    --bg-2:#0d1426;
+    --panel:rgba(255,255,255,.045);
+    --panel-strong:rgba(255,255,255,.08);
+    --line:rgba(255,255,255,.12);
+    --txt:#eef2ff;
+    --muted:#9aa8c7;
+    --cyan:#38e8d0;
+    --violet:#8b7dff;
+    --amber:#ffc857;
+    --rose:#ff6b8b;
+    --green:#3ddc97;
+    --r:18px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    background:
+      radial-gradient(1100px 700px at 12% -10%, rgba(139,125,255,.20), transparent 60%),
+      radial-gradient(900px 600px at 105% 110%, rgba(56,232,208,.16), transparent 62%),
+      linear-gradient(160deg, var(--bg), var(--bg-2));
+    color:var(--txt);
+    font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+
+  /* ---------- stage ---------- */
+  #stage{
+    position:fixed; inset:0;
+    display:grid; place-items:center;
+    padding:clamp(12px,2vw,28px);
+  }
+  .slide{
+    width:min(1280px, 100%);
+    aspect-ratio:16/9;
+    max-height:calc(100vh - 96px);
+    background:linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.015));
+    border:1px solid var(--line);
+    border-radius:var(--r);
+    box-shadow:0 40px 90px -40px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.06);
+    padding:clamp(22px,3.4vw,58px) clamp(24px,3.8vw,64px);
+    display:none;
+    flex-direction:column;
+    position:relative;
+    overflow:hidden;
+  }
+  .slide::after{
+    content:"";
+    position:absolute; inset:auto -20% -55% -20%; height:60%;
+    background:radial-gradient(60% 100% at 50% 0%, rgba(139,125,255,.16), transparent 70%);
+    pointer-events:none;
+  }
+  .slide.active{display:flex; animation:fade .34s ease both}
+  @keyframes fade{from{opacity:0; transform:translateY(10px) scale(.995)}to{opacity:1; transform:none}}
+
+  /* ---------- typography ---------- */
+  .eyebrow{
+    font-size:clamp(11px,1vw,13px);
+    letter-spacing:.22em; text-transform:uppercase;
+    color:var(--cyan); font-weight:600; margin:0 0 14px;
+  }
+  h1{
+    font-size:clamp(34px,5.6vw,74px);
+    line-height:1.02; margin:0; letter-spacing:-.03em; font-weight:800;
+  }
+  h2{
+    font-size:clamp(24px,3.1vw,42px);
+    line-height:1.08; margin:0; letter-spacing:-.02em; font-weight:750;
+  }
+  .sub{
+    color:var(--muted);
+    font-size:clamp(14px,1.35vw,19px);
+    line-height:1.5; margin:16px 0 0; max-width:62ch;
+  }
+  .grad{
+    background:linear-gradient(100deg,var(--cyan),var(--violet) 70%);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .body{flex:1; display:flex; flex-direction:column; justify-content:center; gap:clamp(12px,1.6vw,26px); position:relative; z-index:2}
+  .foot{
+    margin-top:auto; padding-top:14px;
+    border-top:1px solid var(--line);
+    display:flex; justify-content:space-between; align-items:center;
+    font-size:clamp(10px,.9vw,12px); color:var(--muted); letter-spacing:.06em;
+    position:relative; z-index:2;
+  }
+  .brand{display:flex; align-items:center; gap:9px; font-weight:700; color:var(--txt); letter-spacing:.02em}
+  .dot-logo{width:9px;height:9px;border-radius:50%;background:linear-gradient(135deg,var(--cyan),var(--violet));box-shadow:0 0 14px rgba(56,232,208,.8)}
+
+  /* ---------- KPI ---------- */
+  .kpis{display:grid; grid-template-columns:repeat(4,1fr); gap:clamp(10px,1.4vw,20px)}
+  .kpi{
+    background:var(--panel); border:1px solid var(--line); border-radius:14px;
+    padding:clamp(14px,1.7vw,26px); position:relative; overflow:hidden;
+  }
+  .kpi::before{content:""; position:absolute; inset:0 auto 0 0; width:3px; background:var(--accent,var(--violet))}
+  .kpi .n{font-size:clamp(26px,3.9vw,52px); font-weight:800; letter-spacing:-.03em; line-height:1}
+  .kpi .l{font-size:clamp(10px,.95vw,13px); color:var(--muted); text-transform:uppercase; letter-spacing:.16em; margin-top:10px}
+
+  /* ---------- bars ---------- */
+  .bars{display:flex; flex-direction:column; gap:clamp(7px,1.1vw,15px)}
+  .bar-row{display:grid; grid-template-columns:clamp(88px,11vw,140px) 1fr clamp(52px,5vw,74px); align-items:center; gap:clamp(8px,1.2vw,18px)}
+  .bar-row .bl{font-size:clamp(11px,1.05vw,15px); color:var(--muted); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .track{height:clamp(12px,1.5vw,22px); background:rgba(255,255,255,.055); border-radius:99px; overflow:hidden}
+  .fill{height:100%; border-radius:99px; width:0; transition:width .8s cubic-bezier(.2,.8,.2,1)}
+  .bar-row .bv{font-size:clamp(11px,1.05vw,15px); font-weight:700; font-variant-numeric:tabular-nums}
+
+  /* ---------- cards ---------- */
+  .cards{display:grid; gap:clamp(10px,1.3vw,18px)}
+  .c3{grid-template-columns:repeat(3,1fr)}
+  .c2{grid-template-columns:repeat(2,1fr)}
+  .card{
+    background:var(--panel); border:1px solid var(--line); border-radius:14px;
+    padding:clamp(13px,1.6vw,24px); display:flex; flex-direction:column; gap:8px;
+  }
+  .card .ct{font-weight:700; font-size:clamp(13px,1.3vw,18px)}
+  .card .cd{color:var(--muted); font-size:clamp(11px,1.05vw,14px); line-height:1.45}
+  .card .big{font-size:clamp(20px,2.4vw,32px); font-weight:800; letter-spacing:-.02em}
+
+  /* ---------- list ---------- */
+  .list{display:flex; flex-direction:column; gap:clamp(7px,.95vw,13px)}
+  .item{
+    display:grid; grid-template-columns:auto 1fr auto; align-items:center;
+    gap:clamp(9px,1.2vw,16px);
+    background:var(--panel); border:1px solid var(--line); border-radius:12px;
+    padding:clamp(9px,1.15vw,16px) clamp(11px,1.4vw,20px);
+  }
+  .item .it{font-size:clamp(12px,1.15vw,16px); font-weight:600}
+  .item .is{grid-column:2; font-size:clamp(10px,.95vw,13px); color:var(--muted)}
+  .ico{
+    width:clamp(20px,2vw,30px); height:clamp(20px,2vw,30px); border-radius:8px;
+    display:grid; place-items:center; font-size:clamp(10px,1vw,14px);
+    background:rgba(139,125,255,.18); color:var(--violet); border:1px solid rgba(139,125,255,.3);
+    font-weight:800;
+  }
+  .chip{
+    font-size:clamp(9px,.85vw,12px); font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+    padding:5px 10px; border-radius:99px; white-space:nowrap;
+    background:rgba(255,255,255,.08); color:var(--muted); border:1px solid var(--line);
+  }
+  .chip.ok{background:rgba(61,220,151,.14); color:var(--green); border-color:rgba(61,220,151,.35)}
+  .chip.wip{background:rgba(255,200,87,.14); color:var(--amber); border-color:rgba(255,200,87,.35)}
+  .chip.bad{background:rgba(255,107,139,.14); color:var(--rose); border-color:rgba(255,107,139,.35)}
+  .chip.plan{background:rgba(139,125,255,.14); color:var(--violet); border-color:rgba(139,125,255,.35)}
+
+  /* ---------- callout ---------- */
+  .callout{
+    border-radius:14px; padding:clamp(13px,1.7vw,24px);
+    border:1px solid rgba(255,107,139,.32);
+    background:linear-gradient(180deg, rgba(255,107,139,.13), rgba(255,107,139,.04));
+    display:flex; gap:14px; align-items:center;
+  }
+  .callout .ct{font-weight:750; font-size:clamp(13px,1.35vw,19px)}
+  .callout .cd{color:var(--muted); font-size:clamp(11px,1.05vw,14px); margin-top:5px; line-height:1.45}
+
+  .arrow-mark{font-size:clamp(18px,2vw,26px); color:var(--violet)}
+
+  /* ---------- HUD ---------- */
+  #hud{
+    position:fixed; left:0; right:0; bottom:0; height:56px;
+    display:flex; align-items:center; justify-content:center; gap:16px;
+    z-index:20; pointer-events:none;
+  }
+  #progress{width:min(560px,56vw); height:3px; background:rgba(255,255,255,.1); border-radius:99px; overflow:hidden}
+  #progress > i{display:block; height:100%; width:0; background:linear-gradient(90deg,var(--cyan),var(--violet)); transition:width .3s ease}
+  #counter{font-size:12px; letter-spacing:.14em; color:var(--muted); font-variant-numeric:tabular-nums}
+  #dots{position:fixed; right:18px; bottom:50%; transform:translateY(50%); display:flex; flex-direction:column; gap:7px; z-index:20}
+  #dots button{
+    width:8px;height:8px;border-radius:50%;border:0;padding:0;cursor:pointer;
+    background:rgba(255,255,255,.22); transition:all .2s;
+  }
+  #dots button.on{background:var(--cyan); box-shadow:0 0 10px rgba(56,232,208,.8); transform:scale(1.35)}
+  #hint{
+    position:fixed; left:18px; bottom:16px; z-index:20;
+    font-size:11px; color:rgba(154,168,199,.65); letter-spacing:.06em;
+  }
+  @media (max-width:760px){
+    #hint{display:none}
+    #dots{right:8px}
+    #dots button{width:6px;height:6px}
+    .slide{max-height:calc(100vh - 72px); padding:20px 18px}
+    .kpis{grid-template-columns:repeat(2,1fr)}
+    .c3{grid-template-columns:1fr}
+    .c2{grid-template-columns:1fr}
+    .bar-row{grid-template-columns:74px 1fr 46px}
+  }
+
+  /* ---------- print ---------- */
+  @page{ size:1280px 720px; margin:0 }
+  @media print{
+    html,body{overflow:visible; background:#070b16 !important; -webkit-print-color-adjust:exact; print-color-adjust:exact}
+    #hud,#dots,#hint{display:none !important}
+    #stage{position:static; display:block; padding:0}
+    .slide{
+      display:flex !important;
+      width:1280px; height:720px; max-height:none;
+      border-radius:0; border:0; box-shadow:none;
+      page-break-after:always; break-after:page;
+      animation:none !important;
+    }
+    .slide:last-of-type{page-break-after:auto; break-after:auto}
+    .fill{transition:none}
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+
+  <!-- 1 · PORTADA -->
+  <section class="slide" data-title="Portada">
+    <div class="body">
+      <p class="eyebrow">codx-junior · plataforma de agentes</p>
+      <h1>Estado del <span class="grad">proyecto</span></h1>
+      <p class="sub">Instantánea del tablero: volumen de trabajo, salud de la ejecución y focos abiertos.
+        Datos del snapshot más reciente del proyecto.</p>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:6px">
+        <span class="chip plan">2.033 tareas</span>
+        <span class="chip ok">239 terminadas</span>
+        <span class="chip wip">52 en marcha</span>
+        <span class="chip bad">101 con error</span>
+      </div>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>Informe de estado</span></div>
+  </section>
+
+  <!-- 2 · KPI -->
+  <section class="slide" data-title="KPI">
+    <div class="body">
+      <p class="eyebrow">01 · Resumen ejecutivo</p>
+      <h2>Cuatro números para entenderlo todo</h2>
+      <div class="kpis">
+        <div class="kpi" style="--accent:var(--violet)">
+          <div class="n">2.033</div><div class="l">Tareas totales</div>
+        </div>
+        <div class="kpi" style="--accent:var(--green)">
+          <div class="n" style="color:var(--green)">239</div><div class="l">Completadas</div>
+        </div>
+        <div class="kpi" style="--accent:var(--amber)">
+          <div class="n" style="color:var(--amber)">52</div><div class="l">En marcha</div>
+        </div>
+        <div class="kpi" style="--accent:var(--rose)">
+          <div class="n" style="color:var(--rose)">101</div><div class="l">Con error</div>
+        </div>
+      </div>
+      <p class="sub" style="margin-top:0">La mayoría de los errores no son fallos de producto: son <b>shifts automáticos de
+        agentes</b> que no arrancan por configuración de credenciales.</p>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>2 / 9</span></div>
+  </section>
+
+  <!-- 3 · DISTRIBUCIÓN -->
+  <section class="slide" data-title="Distribución por columna">
+    <div class="body">
+      <p class="eyebrow">02 · Distribución</p>
+      <h2>Trabajo por columna</h2>
+      <div class="bars" id="bars">
+        <div class="bar-row"><span class="bl">To Do</span><span class="track"><i class="fill" data-v="293" style="background:linear-gradient(90deg,#8b7dff,#a99bff)"></i></span><span class="bv">293</span></div>
+        <div class="bar-row"><span class="bl">Done</span><span class="track"><i class="fill" data-v="239" style="background:linear-gradient(90deg,#3ddc97,#7bf0bd)"></i></span><span class="bv">239</span></div>
+        <div class="bar-row"><span class="bl">Backlog</span><span class="track"><i class="fill" data-v="125" style="background:linear-gradient(90deg,#5f7cff,#8fb0ff)"></i></span><span class="bv">125</span></div>
+        <div class="bar-row"><span class="bl">Con error</span><span class="track"><i class="fill" data-v="101" style="background:linear-gradient(90deg,#ff6b8b,#ff9db2)"></i></span><span class="bv">101</span></div>
+        <div class="bar-row"><span class="bl">Diseño</span><span class="track"><i class="fill" data-v="73" style="background:linear-gradient(90deg,#38e8d0,#8ef5e7)"></i></span><span class="bv">73</span></div>
+        <div class="bar-row"><span class="bl">En marcha</span><span class="track"><i class="fill" data-v="52" style="background:linear-gradient(90deg,#ffc857,#ffe4a3)"></i></span><span class="bv">52</span></div>
+        <div class="bar-row"><span class="bl">Bloqueadas</span><span class="track"><i class="fill" data-v="30" style="background:linear-gradient(90deg,#ff8a5c,#ffc0a3)"></i></span><span class="bv">30</span></div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>3 / 9 · columnas principales del snapshot</span></div>
+  </section>
+
+  <!-- 4 · TABLEROS -->
+  <section class="slide" data-title="Tableros principales">
+    <div class="body">
+      <p class="eyebrow">03 · Dónde vive el trabajo</p>
+      <h2>Tres tableros cargan con casi todo</h2>
+      <div class="cards c3">
+        <div class="card">
+          <div class="ct">kanban</div>
+          <div class="big" style="color:var(--violet)">Principal</div>
+          <div class="cd">Backlog, To Do, Doing y Done del producto. Es donde entra el trabajo del día a día y
+            donde vive el grueso de las 293 tareas en To Do.</div>
+        </div>
+        <div class="card">
+          <div class="ct">maintenance</div>
+          <div class="big" style="color:var(--cyan)">Recurrente</div>
+          <div class="cd">Tickets de mantenimiento y seguimiento generados por los agentes: limpieza,
+            revisiones, deuda técnica y hallazgos de seguridad.</div>
+        </div>
+        <div class="card">
+          <div class="ct">agentes</div>
+          <div class="big" style="color:var(--rose)">Ruidoso</div>
+          <div class="cd">Shifts automáticos de los perfiles autónomos. Concentra la mayor parte de las
+            101 tareas con error del snapshot.</div>
+        </div>
+      </div>
+      <p class="sub" style="margin-top:0">El volumen está sano; el ruido viene de la capa de automatización, no del producto.</p>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>4 / 9</span></div>
+  </section>
+
+  <!-- 5 · SALUD DE EJECUCIÓN -->
+  <section class="slide" data-title="Salud de la ejecución">
+    <div class="body">
+      <p class="eyebrow">04 · Salud de la ejecución</p>
+      <h2>El 90% de los fallos es una credencial</h2>
+      <div class="callout">
+        <span class="arrow-mark">!</span>
+        <div>
+          <div class="ct">Clave de API inválida en los turnos automáticos</div>
+          <div class="cd">Los shifts de los agentes terminan en error antes de empezar: credencial caducada y,
+            en algunos casos, modelo no encontrado. No es un fallo de código ni de producto.</div>
+        </div>
+      </div>
+      <div class="cards c2">
+        <div class="card">
+          <div class="ct" style="color:var(--rose)">101 con error</div>
+          <div class="cd">Concentradas en el tablero de agentes. Se limpian al reparar la credencial y
+            relanzar los shifts.</div>
+        </div>
+        <div class="card">
+          <div class="ct" style="color:var(--amber)">30 bloqueadas</div>
+          <div class="cd">Dependencias entre tareas y decisiones pendientes. Requieren revisión manual,
+            no reintento automático.</div>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>5 / 9</span></div>
+  </section>
+
+  <!-- 6 · FOCO VOZ -->
+  <section class="slide" data-title="Foco: asistente de voz">
+    <div class="body">
+      <p class="eyebrow">05 · Foco actual</p>
+      <h2>Asistente de voz</h2>
+      <div class="list">
+        <div class="item"><span class="ico">1</span><span class="it">Saludo al arrancar</span><span class="chip ok">Hecho</span>
+          <span class="is">Frases de bienvenida variadas para que el usuario sepa que el asistente ya escucha.</span></div>
+        <div class="item"><span class="ico">2</span><span class="it">Mute del micro con atenuación</span><span class="chip ok">Hecho</span>
+          <span class="is">El mute silencia solo la entrada; la conversación sigue y lo ya detectado se guarda siempre.</span></div>
+        <div class="item"><span class="ico">3</span><span class="it">Stop e interrupción al hablar encima</span><span class="chip wip">En marcha</span>
+          <span class="is">Botón de stop siempre disponible y corte inmediato cuando el usuario habla.</span></div>
+        <div class="item"><span class="ico">4</span><span class="it">Barra del asistente simplificada</span><span class="chip plan">Planificada</span>
+          <span class="is">Menos iconos, textos ocultos al iniciar, pantalla completa en móvil y filtro de ruido más tolerante.</span></div>
+        <div class="item"><span class="ico">5</span><span class="it">Frases de acompañamiento</span><span class="chip wip">En marcha</span>
+          <span class="is">“Dame un segundo”, “lo miro”: solo si la respuesta tarda y cancelables si el usuario interrumpe.</span></div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>6 / 9</span></div>
+  </section>
+
+  <!-- 7 · FOCO MÓVIL -->
+  <section class="slide" data-title="Foco: móvil y editor del chat">
+    <div class="body">
+      <p class="eyebrow">06 · Foco actual</p>
+      <h2>Experiencia móvil y editor del chat</h2>
+      <div class="cards c2">
+        <div class="card">
+          <div class="ct">Iconos siempre visibles en móvil</div>
+          <div class="cd">Los iconos que dependen del hover no existen en pantalla táctil: pasan a mostrarse
+            de forma permanente en móvil.</div>
+          <div><span class="chip wip">En marcha</span></div>
+        </div>
+        <div class="card">
+          <div class="ct">Editor compacto en el chat de harness</div>
+          <div class="cd">La caja de nuevo mensaje reduce su altura para devolver espacio de lectura al
+            historial de la conversación.</div>
+          <div><span class="chip wip">En marcha</span></div>
+        </div>
+        <div class="card">
+          <div class="ct">Splash adaptativo</div>
+          <div class="cd">El splash se desbordaba en móvil: debe encajar en la pantalla sin recortes ni scroll.</div>
+          <div><span class="chip wip">En marcha</span></div>
+        </div>
+        <div class="card">
+          <div class="ct">Asistente a pantalla completa</div>
+          <div class="cd">Con los textos visibles, el asistente ocupa toda la pantalla en móvil y mantiene
+            los dos botones: colgar y finalizar.</div>
+          <div><span class="chip plan">Planificada</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>7 / 9</span></div>
+  </section>
+
+  <!-- 8 · RIESGOS -->
+  <section class="slide" data-title="Riesgos y bloqueos">
+    <div class="body">
+      <p class="eyebrow">07 · Riesgos</p>
+      <h2>Lo que frena la entrega</h2>
+      <div class="list">
+        <div class="item"><span class="ico" style="background:rgba(255,107,139,.18);color:var(--rose);border-color:rgba(255,107,139,.35)">A</span>
+          <span class="it">Credencial de API caducada</span><span class="chip bad">Alto</span>
+          <span class="is">Bloquea todos los turnos automáticos: mientras no se renueve, los agentes no producen.</span></div>
+        <div class="item"><span class="ico" style="background:rgba(255,200,87,.18);color:var(--amber);border-color:rgba(255,200,87,.35)">B</span>
+          <span class="it">30 tareas bloqueadas</span><span class="chip wip">Medio</span>
+          <span class="is">Dependencias y decisiones pendientes que ningún reintento automático resuelve.</span></div>
+        <div class="item"><span class="ico" style="background:rgba(255,200,87,.18);color:var(--amber);border-color:rgba(255,200,87,.35)">C</span>
+          <span class="it">Ruido en la conversación de voz</span><span class="chip wip">Medio</span>
+          <span class="is">Los sonidos de fondo cortaban el diálogo: se ataca con gate más alto y detección multi-frame.</span></div>
+        <div class="item"><span class="ico" style="background:rgba(139,125,255,.18);color:var(--violet);border-color:rgba(139,125,255,.35)">D</span>
+          <span class="it">Commit y push desde la plataforma</span><span class="chip plan">Bajo</span>
+          <span class="is">Cada intento debe registrarse con su resultado y ejecutarse en segundo plano sin bloquear.</span></div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>8 / 9</span></div>
+  </section>
+
+  <!-- 9 · PRÓXIMOS PASOS -->
+  <section class="slide" data-title="Próximos pasos">
+    <div class="body">
+      <p class="eyebrow">08 · Próximos pasos</p>
+      <h2>Qué desbloquea más valor, en este orden</h2>
+      <div class="cards c2">
+        <div class="card">
+          <div class="ct" style="color:var(--rose)">1 · Renovar la credencial de IA</div>
+          <div class="cd">Un solo cambio apaga la mayor parte de los 101 errores y devuelve la vida a los agentes.</div>
+        </div>
+        <div class="card">
+          <div class="ct" style="color:var(--amber)">2 · Cerrar los focos de voz</div>
+          <div class="cd">Stop e interrupción, barra simplificada y filtro de ruido: la conversación pasa a ser usable.</div>
+        </div>
+        <div class="card">
+          <div class="ct" style="color:var(--cyan)">3 · Terminar la capa móvil</div>
+          <div class="cd">Splash, iconos visibles, editor compacto y asistente a pantalla completa.</div>
+        </div>
+        <div class="card">
+          <div class="ct" style="color:var(--green)">4 · Vaciar bloqueadas al Backlog</div>
+          <div class="cd">Revisar las 30 bloqueadas una a una y devolver al flujo las que ya se pueden trabajar.</div>
+        </div>
+      </div>
+      <p class="sub" style="margin-top:0"><b>La lectura de una línea:</b> el producto avanza;
+        lo que hay que arreglar es la capa automática que lo mueve.</p>
+    </div>
+    <div class="foot"><span class="brand"><span class="dot-logo"></span>codx-junior</span><span>9 / 9 · fin</span></div>
+  </section>
+
+</div>
+
+<div id="hud">
+  <div id="progress"><i></i></div>
+  <div id="counter">1 / 9</div>
+</div>
+<div id="dots" aria-label="Ir a slide"></div>
+<div id="hint">← → · Espacio · Inicio / Fin · P para imprimir</div>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var total  = slides.length;
+  var fills  = Array.prototype.slice.call(document.querySelectorAll('.fill'));
+  var maxBar = fills.reduce(function (m, el) { return Math.max(m, +el.dataset.v || 0); }, 1);
+
+  var progress = document.querySelector('#progress > i');
+  var counter  = document.querySelector('#counter');
+  var dotsBox  = document.getElementById('dots');
+  var current  = 0;
+
+  // dots
+  slides.forEach(function (s, i) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.title = (i + 1) + ' · ' + (s.dataset.title || '');
+    b.addEventListener('click', function () { go(i); });
+    dotsBox.appendChild(b);
+  });
+  var dots = Array.prototype.slice.call(dotsBox.children);
+
+  function animateBars() {
+    fills.forEach(function (el) {
+      var pct = Math.max(2, (+el.dataset.v / maxBar) * 100);
+      el.style.width = '0%';
+      requestAnimationFrame(function () {
+        setTimeout(function () { el.style.width = pct + '%'; }, 40);
+      });
+    });
+  }
+
+  function render() {
+    slides.forEach(function (s, i) { s.classList.toggle('active', i === current); });
+    dots.forEach(function (d, i) { d.classList.toggle('on', i === current); });
+    counter.textContent = (current + 1) + ' / ' + total;
+    progress.style.width = ((current + 1) / total * 100) + '%';
+    if (slides[current].querySelector('.fill')) animateBars();
+  }
+
+  function go(i, push) {
+    i = Math.max(0, Math.min(total - 1, i));
+    if (i === current && push !== true) { render(); return; }
+    current = i;
+    if (push !== false) {
+      var h = '#/' + (current + 1);
+      if (location.hash !== h) history.replaceState(null, '', h);
+    }
+    render();
+  }
+
+  function fromHash() {
+    var m = /^#\/(\d+)/.exec(location.hash || '');
+    var n = m ? parseInt(m[1], 10) - 1 : 0;
+    if (n < 0 || n >= total || isNaN(n)) n = 0;
+    current = n;
+    render();
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var k = e.key;
+    if (k === 'ArrowRight' || k === 'ArrowDown' || k === ' ' || k === 'PageDown' || k === 'Enter') {
+      e.preventDefault(); go(current + 1);
+    } else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp' || k === 'Backspace') {
+      e.preventDefault(); go(current - 1);
+    } else if (k === 'Home') { e.preventDefault(); go(0); }
+    else if (k === 'End')  { e.preventDefault(); go(total - 1); }
+    else if (k === 'p' || k === 'P') { window.print(); }
+    else if (k === 'f' || k === 'F') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+    }
+  });
+
+  // swipe
+  var x0 = null, y0 = null;
+  document.addEventListener('touchstart', function (e) {
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (x0 === null) return;
+    var dx = e.changedTouches[0].clientX - x0;
+    var dy = e.changedTouches[0].clientY - y0;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) go(current + (dx < 0 ? 1 : -1));
+    x0 = y0 = null;
+  }, { passive: true });
+
+  // click on the right/left thirds
+  document.getElementById('stage').addEventListener('click', function (e) {
+    if (e.target.closest('button')) return;
+    go(current + (e.clientX > window.innerWidth / 2 ? 1 : -1));
+  });
+
+  window.addEventListener('hashchange', fromHash);
+  fromHash();
+})();
+</script>
+</body>
+</html>

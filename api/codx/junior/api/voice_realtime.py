@@ -30,7 +30,6 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from codx.junior.api import get_current_session
 from codx.junior.api.voice import get_voice_service
 from codx.junior.voice.model import VoiceSessionCreateRequest
 from codx.junior.voice.realtime import (
@@ -80,8 +79,18 @@ def get_project_scope(request: Request) -> Dict[str, str]:
 
     A ticket names the project it belongs to, so the WebSocket does not need the
     project in its own URL and cannot be pointed at another one.
+
+    An unauthenticated call is answered with ``401``: the request state carries
+    the session, and letting the missing attribute escape would turn a plain
+    "log in first" into a 500 for every external engine that probes the route
+    before configuring its credentials.
     """
-    session = get_current_session(request)
+    session = getattr(request.state, "codx_junior_session", None)
+    if session is None:
+        raise HTTPException(
+            status_code=401,
+            detail="authentication required to open a realtime voice session",
+        )
     codx_path = str(getattr(session, "codx_path", "") or "")
     if not codx_path:
         raise HTTPException(
@@ -188,7 +197,7 @@ def create_realtime_session(
         logger.exception("Could not issue a realtime voice ticket")
         raise HTTPException(status_code=500, detail=f"realtime ticket failed: {ex}")
 
-    ticket_query = f"?{ 'ticket' }={ticket.value}"
+    ticket_query = f"?ticket={ticket.value}"
     logger.info(
         "Realtime voice ticket issued: user=%s project=%s session=%s",
         scope.get("username") or "-",
@@ -218,8 +227,7 @@ async def realtime_websocket(
     frame goes through one lock: the turn task and the receiver both write to the
     same socket.
     """
-    for_client = ticket
-    data = realtime_tickets.consume(for_client)
+    data = realtime_tickets.consume(ticket)
     if data is None:
         # Close before accept: no unauthenticated WebSocket is ever upgraded.
         await websocket.close(code=4401, reason="Invalid or expired realtime ticket")

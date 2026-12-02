@@ -201,3 +201,46 @@ html.mobile-sheet-open {
     scroll-snap-align: start;
   }
 }
+
+/* ───────────────────────────────────────────────────────────────────────────
+   HOVER-ONLY ACTIONS ARE UNREACHABLE ON TOUCH
+   Rows reveal their action icons with `group-hover:*` (message headers, chat
+   tree nodes, harness session nodes, project rows...). Tailwind v4 compiles
+   every `hover:`/`group-hover:` variant inside `@media (hover: hover)`, so on
+   a phone or tablet those elements stay at their BASE state: `opacity-0` or
+   `hidden` — invisible and untappable, with no way to reveal them.
+
+   On a device without hover the actions are therefore always visible, with a
+   tap target a thumb can hit. Popups/tooltips that are `pointer-events-none`
+   are excluded on purpose: they are not actions, they do not need a tap and
+   they would cover the content they describe.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+@media (hover: none), (pointer: coarse) {
+  /* Revealed by a group hover: `opacity-0 group-hover:opacity-100` */
+  [class~="opacity-0"][class*="group-hover"]:not([class*="pointer-events-none"]),
+  [class~="opacity-40"][class*="group-hover"]:not([class*="pointer-events-none"]),
+  [class~="opacity-30"][class*="group-hover"]:not([class*="pointer-events-none"]) {
+    opacity: 1 !important;
+  }
+
+  /* Revealed by a group hover: `hidden group-hover:flex` */
+  [class~="hidden"][class*="group-hover:flex"]:not([class*="pointer-events-none"]) {
+    display: flex !important;
+  }
+
+  [class~="hidden"][class*="group-hover:inline-flex"]:not([class*="pointer-events-none"]) {
+    display: inline-flex !important;
+  }
+
+  /* Revealed by a group hover: `invisible group-hover:visible` */
+  [class~="invisible"][class*="group-hover"]:not([class*="pointer-events-none"]) {
+    visibility: visible !important;
+  }
+
+  /* Touch ergonomics: the revealed icon buttons are 24-28px today. */
+  [class*="group-hover"][class*="btn-xs"] {
+    min-height: 2rem !important;
+    min-width: 2rem !important;
+  }
+}

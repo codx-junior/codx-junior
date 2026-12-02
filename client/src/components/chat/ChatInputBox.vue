@@ -73,9 +73,9 @@ import FindReplaceBox from './FindReplaceBox.vue'
         <textarea
           ref="editor"
           data-ui="chat-input"
-          rows="3"
+          :rows="isMobile ? 2 : 3"
           :title="shortcutHint"
-          class="w-full bg-transparent resize-none outline-none text-sm md:text-base text-base-content placeholder:text-base-content/30 leading-relaxed"
+          class="w-full bg-transparent resize-none outline-none text-sm md:text-base text-base-content placeholder:text-base-content/30 leading-relaxed max-h-[40vh]"
           :placeholder="isEditing ? 'Edit your message...' : (placeholder || 'Write something, or @ to mention a file...')"
           @keydown="onKeyDown"
           @paste="$emit('paste', $event)"
@@ -466,7 +466,11 @@ export default {
       const el = this.$refs.editor
       if (!el) return
       el.style.height = 'auto'
-      el.style.height = Math.min(el.scrollHeight, 320) + 'px'
+      // Small screens: the composer starts at 2 rows and never grows past ~40%
+      // of the viewport, so the conversation keeps the reading area. The editor
+      // still expands, but only as far as the draft needs on a phone.
+      const maxHeight = this.isMobile ? 160 : 320
+      el.style.height = Math.min(el.scrollHeight, maxHeight) + 'px'
     },
     getCaretWordInfo() {
       const textarea = this.$refs.editor

@@ -138,7 +138,7 @@ RUN python -m venv "${CODX_JUNIOR_API_VENV}" \
     && "${CODX_JUNIOR_API_VENV}/bin/pip" install --upgrade pip \
     && "${CODX_JUNIOR_API_VENV}/bin/pip" install \
         --index-url https://download.pytorch.org/whl/cpu torch \
-    && "${CODX_JUNIOR_API_VENV}/bin/pip" install "./api[local-models,browser]" \
+    && "${CODX_JUNIOR_API_VENV}/bin/pip" install "./api[local-models,browser,voice]" \
     && "${CODX_JUNIOR_API_VENV}/bin/python" -m playwright install --with-deps chromium \
     && python -m venv /opt/browser-use \
     && /opt/browser-use/bin/pip install --upgrade pip \

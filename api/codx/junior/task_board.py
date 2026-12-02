@@ -227,10 +227,15 @@ class TaskBoardService:
 
     Args:
         user: Authenticated user. Non-admins only see their projects.
+        settings: Project context. When present the read model is confined to
+            that project's isolation scope (itself + descendants + linked
+            projects), so a Tasks screen opened from a project can never show
+            another project's cards.
     """
 
-    def __init__(self, user: Any = None):
+    def __init__(self, user: Any = None, settings: Any = None):
         self.user = user
+        self.settings = settings
         self._projects: Optional[List[Any]] = None
         self._company_teams: Optional[Dict[str, Dict[str, Any]]] = None
         self._project_teams: Optional[Dict[str, str]] = None
@@ -249,6 +254,9 @@ class TaskBoardService:
         if self._projects is not None:
             return self._projects
         cache_key = f"projects::{_scope_key(self.user)}"
+        if self.settings is not None:
+            # A scoped instance must never reuse the cross-project cache.
+            cache_key = f"{cache_key}::isolation::{_scope_key(self.settings)}"
         cached = _cache_get(cache_key)
         if cached is not None:
             self._projects = cached
@@ -273,6 +281,12 @@ class TaskBoardService:
             settings for settings in projects
             if getattr(settings, "codx_path", None) and getattr(settings, "project_id", None)
         ]
+        if self.settings is not None:
+            # Project isolation: a turn/screen working on one project only ever
+            # sees that project, its descendants and the projects linked to it.
+            from codx.junior.project.project_discover import scope_to_isolation_scope
+
+            self._projects = scope_to_isolation_scope(self.settings, self._projects)
         return _cache_put(cache_key, self._projects)
 
     def project_dicts(self) -> List[Dict[str, Any]]:

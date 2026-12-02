@@ -219,7 +219,7 @@ async function finish() {
     const slug = company?.slug
     const projectName = selected.value?.project_name
     const target = slug && projectName
-      ? `/${slug}/workspace/${encodeURIComponent(projectName)}`
+      ? `/${encodeURIComponent(projectName)}/workspace`
       : '/projects'
     window.location.assign(target)
   } catch (ex) {

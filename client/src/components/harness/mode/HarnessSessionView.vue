@@ -20,7 +20,7 @@
  * Only the harness extras stay local: the effort selector, the changed-files
  * block, the optional orchestration run and the session audit log.
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ChatMessageList from '@/components/chat/ChatMessageList.vue'
 import ChatInputBox from '@/components/chat/ChatInputBox.vue'
 import ChatAttachmentPreview from '@/components/chat/ChatAttachmentPreview.vue'
@@ -71,6 +71,21 @@ const emit = defineEmits([
 
 const messageList = ref(null)
 const composer = ref(null)
+
+// ── Composer height on small screens ───────────────────────────────────────
+// Reading intent: on a phone the composer starts COLLAPSED — only its pill is
+// rendered — so the transcript owns the screen; tapping the pill expands it
+// again (and focuses the editor). This is the contract every other chat has
+// (Chat.vue `inputCollapsed`); the harness session view was the only chat that
+// kept a three-row editor pinned at the bottom of a phone screen.
+const composerCollapsed = ref($storex.ui.isMobile)
+
+function toggleComposerCollapsed() {
+  composerCollapsed.value = !composerCollapsed.value
+  if (!composerCollapsed.value) {
+    nextTick(() => composer.value?.focusEditor?.())
+  }
+}
 
 // ── Waiting messages ───────────────────────────────────────────────────────
 // A message written while the session is working is QUEUED: the backend runner
@@ -155,14 +170,71 @@ const workspaceLabelText = computed(() =>
 const reviewBranch = computed(() => props.detail?.workspace?.branch || '')
 
 const phase = computed(() => String(summary.value?.phase || '').toLowerCase())
-const live = computed(() => {
-  if (phase.value === 'running') return true
-  const last = messages.value[messages.value.length - 1] || null
-  // A just-sent ticket/follow-up is pending until its assistant turn starts; a
-  // streaming assistant is live; an archived/old unfinished message is not.
-  if (last?.role === 'user') return phase.value !== 'failed'
-  return last?.role === 'assistant' && last.done === false
+const lastMessage = computed(() => messages.value[messages.value.length - 1] || null)
+
+// ── "Working" must mean a turn is really running ────────────────────────────
+// The session used to read a trailing USER message as work in progress forever:
+// a message queued when the background turn never started (or a stop nobody
+// closed) left the header on "Working" while nothing executed, and the stop
+// button cancelled a turn that did not exist — it looked dead. The newest
+// unanswered message only counts as running for a short grace window; after that
+// the session is `stalled` and the header offers Reset, which closes the stuck
+// turn so a new message starts a fresh one.
+const STOP_GRACE_MS = 120000
+const clock = ref(Date.now())
+let clockTimer = null
+onMounted(() => {
+  clockTimer = setInterval(() => { clock.value = Date.now() }, 15000)
 })
+onUnmounted(() => {
+  if (clockTimer) clearInterval(clockTimer)
+  clockTimer = null
+})
+
+/** Age of a message in ms (0 when it carries no usable timestamp). */
+function messageAge(message) {
+  const stamp = message?.updated_at || message?.created_at || ''
+  const at = stamp ? new Date(stamp).getTime() : 0
+  if (!at || Number.isNaN(at)) return 0
+  return Math.max(0, clock.value - at)
+}
+
+const live = computed(() => {
+  // The backend is authoritative: a real turn in progress is always live.
+  if (phase.value === 'running') return true
+  const last = lastMessage.value
+  if (!last) return false
+  if (last.role === 'assistant') return last.done === false && phase.value !== 'failed'
+  if (last.role !== 'user' || phase.value === 'failed') return false
+  // A just-sent ticket/follow-up is pending until its assistant turn starts.
+  const age = messageAge(last)
+  return age > 0 && age < STOP_GRACE_MS
+})
+
+/** An unanswered message left behind by a turn that never ran. */
+const stalled = computed(() => !live.value && lastMessage.value?.role === 'user')
+
+/** Stop is offered whenever there is something to stop OR to reset. */
+const canStop = computed(() => (
+  live.value || stalled.value || phase.value === 'running' || phase.value === 'failed'
+))
+const stopTitle = computed(() => (
+  live.value
+    ? 'Stop the running turn'
+    : 'Reset this task: close the stuck turn so a new message can restart it'
+))
+
+// ── Header metadata ────────────────────────────────────────────────────────
+// The mobile pass pushed effort/branch/model behind `hidden sm:inline`, so the
+// phone header ended up with nothing but the project name. Effort and branch are
+// what the header is read for, so they are rendered on every screen; the verbose
+// facts (model, profiles, tools) stay desktop only.
+const effortTier = computed(() => (
+  HARNESS_TIERS.find(tier => tier.id === props.mode) || HARNESS_TIERS[0] || null
+))
+const effortLabel = computed(() => effortTier.value?.shortLabel || props.mode || 'standard')
+const branchLabel = computed(() => sessionBranch.value || workspaceLabelText.value)
+
 const processing = computed(() => props.busy || live.value)
 
 const status = computed(() => {
@@ -174,6 +246,9 @@ const status = computed(() => {
   }
   if (phase.value === 'done') {
     return { label: 'Completed', icon: 'fa-solid fa-circle-check', badge: 'badge-success' }
+  }
+  if (stalled.value) {
+    return { label: 'Stalled', icon: 'fa-solid fa-circle-pause', badge: 'badge-warning' }
   }
   return { label: 'Ready', icon: 'fa-regular fa-clock', badge: 'badge-ghost' }
 })
@@ -344,8 +419,10 @@ watch(
             {{ status.label }}
           </span>
         </div>
-        <!-- Phone: project · duration · tokens on ONE clipped line. Desktop:
-             the complete metadata set, wrapping freely. -->
+        <!-- Phone: project · duration · tokens · effort · branch on ONE
+             clipped line; desktop: the complete metadata set, wrapping freely.
+             Effort and branch are NEVER hidden: they are what the header is read
+             for, and the mobile pass had dropped them entirely. -->
         <div class="flex items-center gap-2 text-[11px] text-base-content/40 mt-0.5 flex-nowrap overflow-hidden whitespace-nowrap sm:flex-wrap sm:overflow-visible sm:whitespace-normal">
           <button
             v-if="projectName"
@@ -359,18 +436,24 @@ watch(
           <span v-if="tokenLabel" class="shrink-0">· {{ tokenLabel }}</span>
           <span v-if="toolCount" class="hidden shrink-0 sm:inline">· {{ toolCount }} tools</span>
           <span v-if="summary?.profiles?.length" class="hidden shrink-0 font-mono sm:inline">· {{ summary.profiles.join(', ') }}</span>
-          <span class="hidden shrink-0 font-mono sm:inline">· effort {{ tierHint(mode) }}</span>
-          <span class="hidden shrink-0 items-center gap-1 sm:inline-flex">
+          <!-- Effort: the tier the NEXT turn runs with. -->
+          <span class="shrink-0 inline-flex items-center gap-1" :title="`Effort: ${tierHint(mode)}`">
+            · <i :class="effortTier?.icon" class="text-[9px]"></i> {{ effortLabel }}
+          </span>
+          <!-- Branch / workspace: the worktree task branch, or the branch a
+               `current` session runs in. -->
+          <span
+            v-if="branchLabel"
+            class="shrink-0 inline-flex min-w-0 items-center gap-1 max-w-44"
+            :title="branchLabel"
+          >
             · <i
               :class="workspaceMode === 'worktree' ? 'fa-solid fa-code-fork' : 'fa-solid fa-code-branch'"
               class="text-[9px]"
             ></i>
-            {{ workspaceLabelText }}
+            <span class="truncate">{{ branchLabel }}</span>
           </span>
           <span v-if="summary?.model" class="hidden shrink-0 truncate font-mono max-w-40 sm:inline" :title="summary.model">· {{ summary.model }}</span>
-          <span v-if="sessionBranch" class="hidden shrink-0 truncate font-mono max-w-56 sm:inline" :title="sessionBranch">
-            · {{ sessionBranch }}
-          </span>
         </div>
       </div>
 
@@ -393,16 +476,16 @@ watch(
           </button>
         </div>
         <button
-          v-if="live"
+          v-if="canStop"
           type="button"
-          class="btn btn-xs btn-error btn-outline gap-1"
-          :disabled="busy"
-          title="Stop the running turn"
+          class="btn btn-xs gap-1"
+          :class="live ? 'btn-error btn-outline' : 'btn-warning btn-outline'"
+          :title="stopTitle"
           @click="emit('stop')"
         >
           <span v-if="busy" class="loading loading-spinner loading-xs"></span>
-          <i v-else class="fa-solid fa-stop text-[9px]"></i>
-          Stop
+          <i v-else :class="live ? 'fa-solid fa-stop text-[9px]' : 'fa-solid fa-rotate-left text-[9px]'"></i>
+          {{ live ? 'Stop' : 'Reset' }}
         </button>
         <button
           v-if="chat"
@@ -448,17 +531,21 @@ watch(
       <!-- Phone: only Stop stays inline (it must be one tap away); everything
            else is in the overflow menu, so the bar never wraps. -->
       <div class="flex items-center gap-1 shrink-0 sm:hidden">
+        <!-- Stop / Reset is ONE tap away and is never disabled: it is the only
+             control that rescues a session stuck on "Working" with no turn
+             running, and disabling it while a send is in flight made the button
+             look dead on a phone. -->
         <button
-          v-if="live"
+          v-if="canStop"
           type="button"
-          class="btn btn-error btn-outline btn-xs btn-square"
-          :disabled="busy"
-          title="Stop the running turn"
-          aria-label="Stop the running turn"
+          class="btn btn-xs btn-square"
+          :class="live ? 'btn-error btn-outline' : 'btn-warning btn-outline'"
+          :title="stopTitle"
+          :aria-label="stopTitle"
           @click="emit('stop')"
         >
           <span v-if="busy" class="loading loading-spinner loading-xs"></span>
-          <i v-else class="fa-solid fa-stop text-[9px]"></i>
+          <i v-else :class="live ? 'fa-solid fa-stop text-[9px]' : 'fa-solid fa-rotate-left text-[9px]'"></i>
         </button>
         <details ref="overflowMenu" class="dropdown dropdown-end">
           <summary
@@ -611,9 +698,11 @@ watch(
           :selected-model="followModel"
           :project="null"
           :chat-project="null"
+          :collapsed="composerCollapsed"
           :attachment-count="pendingAttachments.length"
           placeholder="Message or run a task…"
           @send="onSend"
+          @toggle-collapsed="toggleComposerCollapsed"
           @paste="onPaste"
           @drop="onDrop"
           @upload-files="onUploadFiles"

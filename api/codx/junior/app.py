@@ -113,6 +113,15 @@ from codx.junior.utils.utils import (
 
 from codx.junior.background import start_background_services, stop_background_services
 
+# Collection events keep every client list in sync. `api_save_settings` uses
+# these names: without this import they raised NameError AFTER the settings
+# were written, so every save answered 500 ("Error saving project settings").
+from codx.junior.events.collection_events import (
+    ACTION_UPSERTED,
+    COLLECTION_PROJECTS,
+    emit_collection_event,
+)
+
 
 CODX_JUNIOR_STATIC_FOLDER=os.environ.get("CODX_JUNIOR_STATIC_FOLDER")
 os.makedirs(f"{CODX_JUNIOR_STATIC_FOLDER}/uploads", exist_ok=True)
@@ -745,8 +754,30 @@ def api_settings_check(request: Request):
 
 @app.put("/api/settings")
 async def api_save_settings(request: Request):
-    settings = await request.json()
-    settings = CODXJuniorSettings.from_json(settings).save_project()
+    from pydantic import ValidationError
+
+    raw_settings = await request.json()
+    try:
+        settings = CODXJuniorSettings.from_json(raw_settings).save_project()
+    except ValidationError as ex:
+        # A rejected payload is a client error. Report the offending field(s)
+        # instead of the bare 500 a raw pydantic error used to produce, which
+        # the UI could only show as "Request failed with status code 500".
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in error.get('loc', ()))}: {error.get('msg')}"
+            for error in ex.errors()
+        )
+        logger.warning("Rejected project settings payload: %s", details)
+        raise HTTPException(
+            status_code=422, detail=f"Invalid project settings: {details}"
+        ) from ex
+    except (KeyError, TypeError, AttributeError) as ex:
+        # Malformed payload (a list where a string is expected, a missing
+        # field, an unreadable project.json): still a client error.
+        logger.warning("Rejected project settings payload: %s", ex)
+        raise HTTPException(
+            status_code=422, detail=f"Invalid project settings: {ex}"
+        ) from ex
     # Linked projects are resolved once and cached by the atlas: a settings
     # save may add/remove a link, so drop that cache before the next tool call.
     try:
@@ -757,21 +788,27 @@ async def api_save_settings(request: Request):
         logger.warning("Cannot clear the atlas related-projects cache: %s", ex)
     # Discovery walks the filesystem: never run it inline on the event loop,
     # one blocked loop freezes every other client of the platform.
-    await asyncio.to_thread(find_all_projects)
+    try:
+        await asyncio.to_thread(find_all_projects)
+    except Exception as ex:  # the settings are already persisted
+        logger.warning("Cannot refresh the project catalogue after a settings save: %s", ex)
     # The saved settings ARE the catalogue item of the project (name, icon,
     # repo…): announce it so every client refreshes its project list. This
     # endpoint runs without a project session, so the event is built from the
     # saved settings. Best effort: the settings are already persisted.
-    emit_collection_event(
-        COLLECTION_PROJECTS,
-        ACTION_UPSERTED,
-        {
-            "project_id": settings.project_id,
-            "project_name": settings.project_name,
-        },
-        settings=settings,
-        source="api_save_settings",
-    )
+    try:
+        emit_collection_event(
+            COLLECTION_PROJECTS,
+            ACTION_UPSERTED,
+            {
+                "project_id": settings.project_id,
+                "project_name": settings.project_name,
+            },
+            settings=settings,
+            source="api_save_settings",
+        )
+    except Exception as ex:  # the settings are already persisted
+        logger.warning("Cannot announce the saved project settings: %s", ex)
     # Keep the Traefik project-rules snapshot in sync immediately; otherwise the
     # HTTP provider would only see the new rules after the next discovery scan.
     try:
@@ -779,7 +816,18 @@ async def api_save_settings(request: Request):
         update_project_rules(settings)
     except Exception as ex:  # never break a settings save because of the cache
         logger.warning("Cannot update Traefik project-rules cache: %s", ex)
-    return api_settings_check(request)
+    # Read the settings back through the session so the client gets the exact
+    # view it will render. The write already succeeded: a failure here (a
+    # project-less request, a knowledge loader that cannot start) must never
+    # answer 500 to a save that is on disk, or the UI shows "could not be
+    # displayed" and the user believes the change was lost.
+    try:
+        return api_settings_check(request)
+    except HTTPException:
+        return settings
+    except Exception as ex:
+        logger.warning("Settings saved but the read-back failed: %s", ex)
+        return settings
 
 @app.get("/api/profiles")
 def api_list_profile(request: Request):
@@ -863,7 +911,22 @@ def api_project_watch(request: Request):
 
 @app.get("/api/projects")
 def api_find_all_projects(request: Request, user: CodxUser = Depends(get_authenticated_user)):
-    projects = [p for p in list(find_all_user_projects(user)) if is_project_visible(p)]
+    visible = [p for p in list(find_all_user_projects(user)) if is_project_visible(p)]
+    # PROJECT ISOLATION: a request that carries a project context (``codx_path``)
+    # only gets that project, its descendants and the projects linked to it. The
+    # whole instance is the catalogue ONLY for a project-less request
+    # (bootstrap / project picker) or when the caller asks for ``?scope=all``.
+    session = getattr(request.state, "codx_junior_session", None)
+    active_settings = getattr(session, "settings", None)
+    scope_param = str(request.query_params.get("scope") or "").strip().lower()
+    scope_project_ids = []
+    projects = visible
+    if active_settings is not None:
+        scope_project_ids = active_settings.get_isolation_project_ids()
+        if scope_param != "all":
+            from codx.junior.project.project_discover import scope_to_isolation_scope
+
+            projects = scope_to_isolation_scope(active_settings, visible)
     workspaces = read_global_settings().workspaces
 
     user_role = user.role
@@ -891,7 +954,9 @@ def api_find_all_projects(request: Request, user: CodxUser = Depends(get_authent
 
     return {
         "projects": projects,
-        "workspaces": user_workspaces
+        "workspaces": user_workspaces,
+        "scope_project_id": getattr(active_settings, "project_id", None),
+        "scope_project_ids": scope_project_ids,
     }
 
 @app.get("/api/projects/metrics")

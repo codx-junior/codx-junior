@@ -23,15 +23,22 @@ under ``/api``), so ``OPENAI_BASE_URL=http://<host>/api/v1`` and
 from __future__ import annotations
 
 import base64
+import hmac
 import logging
+import os
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from codx.junior.api.voice import get_speech_to_text, get_synthesizer
+from codx.junior.security.pat import (
+    SCOPE_CHAT,
+    extract_pat_token,
+    get_pat_principal,
+)
 from codx.junior.voice.speech import (
     MAX_AUDIO_BYTES,
     SpeechSynthesizer,
@@ -69,6 +76,95 @@ class OpenAISpeechRequest(BaseModel):
     response_format: str = Field(default="mp3", description="mp3|opus|aac|flac|wav|pcm")
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     language: Optional[str] = Field(default=None, description="Language hint")
+
+
+#: Shared key for machine clients (``speech_to_speech``, an OpenAI SDK, a
+#: gateway). Empty means "not configured": the routes stay as open as the rest
+#: of ``/api`` and the deployment's proxy middleware is the gate.
+VOICE_API_KEY_ENV = "CODX_JUNIOR_VOICE_API_KEY"
+
+#: Authentication modes reported by ``GET /v1/audio/models``.
+AUTH_OPEN = "open"
+AUTH_API_KEY = "api_key"
+AUTH_PAT = "pat"
+
+
+def voice_api_key() -> str:
+    """Return the configured shared speech key, or ``""`` when unset."""
+    return (os.environ.get(VOICE_API_KEY_ENV) or "").strip()
+
+
+def speech_auth_mode() -> str:
+    """Return the mode ``/v1/audio/*`` enforces on this deployment."""
+    return AUTH_API_KEY if voice_api_key() else AUTH_OPEN
+
+
+def _auth_error(message: str, code: str) -> HTTPException:
+    """Build a ``401`` in the OpenAI error envelope."""
+    return HTTPException(
+        status_code=401,
+        detail={
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "param": None,
+                "code": code,
+            }
+        },
+    )
+
+
+def _provided_token(request: Request) -> str:
+    """Return the bearer (or ``x-api-key``) value the caller sent, or ``""``."""
+    value = str(request.headers.get("authorization") or "").strip()
+    if value.lower().startswith("bearer "):
+        return value[7:].strip()
+    if value:
+        return value
+    return str(request.headers.get("x-api-key") or "").strip()
+
+
+def require_speech_auth(request: Request) -> str:
+    """Authorize an OpenAI-compatible speech call.
+
+    Resolution order, so both kinds of machine client work without a shim:
+
+    1. a personal access token (``cxj_pat_...``) in ``Authorization`` or
+       ``x-api-key`` is validated by the platform itself (scope ``chat:write``);
+    2. a configured shared key (:data:`VOICE_API_KEY_ENV`) is compared in
+       constant time;
+    3. nothing configured: the routes stay open and the mode is reported as
+       ``open``, so an operator can see that the proxy is the only gate.
+
+    Returns:
+        The mode used for the call (``pat``, ``api_key`` or ``open``).
+
+    Raises:
+        HTTPException: 401 when a credential is required and missing or wrong,
+            and whatever ``get_pat_principal`` raises for an invalid token.
+    """
+    if extract_pat_token(request):
+        try:
+            get_pat_principal(request, required_scopes=[SCOPE_CHAT])
+        except HTTPException as ex:
+            detail = ex.detail if isinstance(ex.detail, dict) else {}
+            raise _auth_error(
+                str(detail.get("message") or ex.detail or "Invalid token."),
+                str(detail.get("code") or "invalid_credentials"),
+            )
+        return AUTH_PAT
+
+    expected = voice_api_key()
+    if not expected:
+        return AUTH_OPEN
+    provided = _provided_token(request)
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise _auth_error(
+            "A speech API key is required: send 'Authorization: Bearer <key>' "
+            f"or 'x-api-key: <key>' (configured via {VOICE_API_KEY_ENV}).",
+            "invalid_api_key",
+        )
+    return AUTH_API_KEY
 
 
 def _speech_error(ex: Exception) -> HTTPException:
@@ -134,6 +230,7 @@ async def openai_transcriptions(
     language: Optional[str] = Form(default=None),
     response_format: str = Form(default="json", description="json|text|verbose_json"),
     stt: SpeechToText = Depends(get_speech_to_text),
+    auth: str = Depends(require_speech_auth),
 ):
     """Transcribe a clip with the configured server backend."""
     chunks = []
@@ -189,6 +286,7 @@ async def openai_transcriptions(
 def openai_speech(
     payload: OpenAISpeechRequest,
     synthesizer: SpeechSynthesizer = Depends(get_synthesizer),
+    auth: str = Depends(require_speech_auth),
 ):
     """Synthesize ``input`` with the configured TTS provider."""
     mime, extension = AUDIO_FORMATS.get(
@@ -238,7 +336,11 @@ def openai_speech_models(
                     "object": "model",
                 }
             )
-    return {"object": "list", "data": models}
+    return {
+        "object": "list",
+        "data": models,
+        "auth": {"mode": speech_auth_mode(), "header": "Authorization: Bearer <key>"},
+    }
 
 
 def _unused_base64_helper() -> str:  # pragma: no cover - keeps the import honest

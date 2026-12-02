@@ -532,6 +532,62 @@ def harness_session_run_now(
     }
 
 
+class HarnessSessionStopRequest(BaseModel):
+    """Body of ``POST /api/harness/sessions/{session_id}/stop``."""
+
+    reason: Optional[str] = Field(
+        default=None,
+        description=(
+            "Error text stamped on the messages the stop closes "
+            "(default: 'The turn was stopped by the user')."
+        ),
+    )
+
+
+@router.post("/harness/sessions/{session_id}/stop")
+def harness_session_stop(
+    request: Request,
+    session_id: str,
+    payload: Optional[HarnessSessionStopRequest] = None,
+) -> Dict[str, Any]:
+    """
+    Stop a harness session and RESET it.
+
+    Stopping cancels the running turn AND closes everything that keeps the
+    session in phase ``running``: a message queued when the background turn
+    could not start, a response left ``done=False`` by an interrupted turn or by
+    a process that died holding it. Cancelling alone did nothing for those
+    sessions — there is no turn to cancel — so the row kept saying "Working"
+    while nothing executed and the stop button looked dead.
+
+    The chat is kept: the next message starts a fresh turn.
+
+    Returns:
+        The session detail plus ``{stopped, stopped_turns, closed_messages}``.
+    """
+    from codx.junior.harness.sessions import HarnessSessionError
+
+    service = _harness_session_service(request)
+    try:
+        detail = service.stop(
+            session_id, reason=getattr(payload, "reason", "") or ""
+        )
+    except HarnessSessionError as ex:
+        raise HTTPException(status_code=404, detail=str(ex)) from ex
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Harness session stop failed: %s", ex)
+        raise HTTPException(status_code=500, detail=str(ex)) from ex
+
+    # The process-local runner must not queue another turn for a stopped
+    # session: without this the queued message would start as soon as the
+    # current turn finished, undoing the stop.
+    runner = _SESSION_RUNNERS.get(session_id)
+    if isinstance(runner, dict):
+        runner["pending"] = False
+        runner["stopped"] = True
+    return detail
+
+
 class HarnessSessionMergeRequest(BaseModel):
     """Body of ``POST /api/harness/sessions/{session_id}/merge``."""
 

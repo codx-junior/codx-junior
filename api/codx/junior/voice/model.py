@@ -199,6 +199,15 @@ class VoiceConversationRequest(BaseModel):
             "starting a new line of thought"
         ),
     )
+    client_stt_ms: Optional[float] = Field(
+        default=None,
+        ge=0,
+        le=600000,
+        description=(
+            "How long the client spent transcribing the utterance before this "
+            "turn, reported in the turn latency record"
+        ),
+    )
 
 
 class VoiceInterruptRequest(BaseModel):
@@ -269,6 +278,36 @@ class VoiceTurnRecord(BaseModel):
     user_text: str = Field(default="", max_length=20000)
     assistant_text: str = Field(default="", max_length=40000)
     at: Optional[str] = Field(default=None, description="Turn instant (defaults to now)")
+
+
+class VoiceLatencyReport(BaseModel):
+    """Payload for ``POST /api/voice/sessions/{id}/latency``.
+
+    The client reports what only the browser can measure: when the first audio
+    frame was heard. The server stores it next to the turn it generated, so a
+    single record answers how long the whole exchange took.
+    """
+
+    message_id: Optional[str] = Field(
+        default=None, description="Assistant message of the turn"
+    )
+    tts_ttfa_ms: Optional[float] = Field(
+        default=None,
+        ge=0,
+        le=600000,
+        description="Speak request to the first audio frame the user heard",
+    )
+    e2e_ms: Optional[float] = Field(
+        default=None,
+        ge=0,
+        le=600000,
+        description="Utterance end to first audio, from the user's point of view",
+    )
+    playback_ms: Optional[float] = Field(
+        default=None, ge=0, le=3600000, description="How long the answer took to say"
+    )
+    interrupted: bool = Field(default=False)
+    note: str = Field(default="", max_length=200)
 
 
 class SpeechRequest(BaseModel):

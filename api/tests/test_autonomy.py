@@ -557,3 +557,184 @@ def test_chat_engine_applies_the_board_only_allowlist():
     ) == ["project_manager"]
     assert ChatEngine._apply_tool_allowlist(collected, None) == collected
     assert ChatEngine._apply_tool_allowlist(collected, set()) == []
+
+
+# -- the team of a shift ---------------------------------------------------
+#
+# A shift used to know only its own boards, so "a team of agents" existed in
+# the catalogue and nowhere the model could act on it. These tests lock the two
+# halves of the missing piece: the runtime builds the roster and the prompt
+# carries it together with the hand-off protocol.
+
+
+def _teammate(
+    name: str,
+    boards: str = "",
+    role: str = "",
+    team: str = "",
+    responsibility: str = "",
+) -> Dict[str, str]:
+    """Build one roster entry shaped like ``ActorService.teammates`` returns."""
+    return {
+        "name": name,
+        "role": role,
+        "boards": boards,
+        "team": team,
+        "responsibility": responsibility,
+    }
+
+
+def test_shift_prompt_lists_the_teammates_and_their_boards():
+    """A shift knows who else is on duty and which board addresses them."""
+    from codx.junior.autonomy import prompts
+
+    system = prompts.build_shift_system(
+        actor="qa",
+        board="Agent: QA",
+        boards=["QA"],
+        role=C.ROLE_COWORKER,
+        instructions="Check the board.",
+        teammates=[
+            _teammate(
+                "ciso",
+                boards="**Security**",
+                role="security",
+                team="Platform",
+                responsibility="CVEs",
+            ),
+            _teammate("maintainer", boards="**Maintenance**"),
+        ],
+    )
+
+    assert "## Your team" in system
+    assert "@ciso" in system
+    assert "**Security**" in system
+    assert "owns: CVEs" in system
+    assert "team Platform" in system
+    assert "@maintainer" in system
+    # The hand-off speaks the vocabulary the model already uses: a dated task on
+    # a board the teammate owns, plus the other routes when a card is not right.
+    assert 'project_manager(action="create_task"' in system
+    assert 'wake_at="+2h"' in system
+    assert 'project_manager(action="request_changes"' in system
+    assert "ticket_create" in system
+
+
+def test_shift_alone_still_teaches_the_hand_off_to_a_human():
+    """An actor with no teammates must still know how to escalate."""
+    from codx.junior.autonomy import prompts
+
+    system = prompts.build_shift_system(
+        actor="solo",
+        board="Agent: Solo",
+        boards=["Solo"],
+        role=C.ROLE_COWORKER,
+        teammates=[],
+    )
+
+    assert prompts.TEAM_ROSTER_EMPTY in system
+    assert "How to reach a teammate" in system
+    assert "A human decision" in system
+
+
+def test_roster_is_capped_and_counts_the_rest():
+    """The roster is context: past the cap the model is pointed at the tool."""
+    from codx.junior.autonomy import prompts
+
+    teammates = [
+        _teammate(f"actor{i}", boards=f"**Board{i}**")
+        for i in range(C.MAX_PROMPT_TEAMMATES + 3)
+    ]
+    roster = prompts.describe_teammates(teammates)
+
+    assert roster.count("- **@actor") == C.MAX_PROMPT_TEAMMATES
+    assert "and 3 more" in roster
+
+
+def test_dry_run_keeps_the_team_section_out():
+    """A dry run cannot contact anybody, so it is not offered the protocol."""
+    from codx.junior.autonomy import prompts
+
+    system = prompts.build_shift_system(
+        actor="qa",
+        board="Agent: QA",
+        boards=["QA"],
+        dry_run=True,
+        teammates=[_teammate("ciso", boards="**Security**")],
+    )
+
+    assert "## Your team" not in system
+    assert "dry run" in system
+
+
+def test_teammates_merges_the_team_roster_with_the_actor_catalogue(monkeypatch):
+    """Team role/responsibility plus the boards of the actor catalogue."""
+    from codx.junior.model.team import Team, TeamMember
+
+    service = _service()
+    actors = {
+        "me": (_profile("me"), _execute_config(boards=["Mine"], board="Agent: Me")),
+        "ciso": (
+            _profile("ciso"),
+            _execute_config(boards=["Security"], board="Agent: CISO"),
+        ),
+        "qa": (_profile("qa"), _execute_config(boards=["QA"], board="Agent: QA")),
+    }
+    monkeypatch.setattr(service, "actors", lambda *a, **k: actors)
+    team = Team(
+        name="Platform",
+        lead="ciso",
+        members=[
+            TeamMember(profile="ciso", role="security", responsibility="CVEs", order=0),
+            TeamMember(profile="me", role="lead", order=1),
+            TeamMember(profile="analyst", role="analyst", responsibility="Research", order=2),
+        ],
+    )
+
+    class _FakeTeams:
+        def __init__(self, settings=None, **kwargs):
+            pass
+
+        def teams_linking_profile(self, profile_name, exclude=None):
+            return ["Platform"]
+
+        def read_team(self, name):
+            return team
+
+    monkeypatch.setattr("codx.junior.teams.team_manager.TeamManager", _FakeTeams)
+
+    roster = service.teammates("@me")
+    by_name = {item["name"]: item for item in roster}
+
+    assert [item["name"] for item in roster] == ["analyst", "ciso", "qa"]
+    assert "me" not in by_name
+    # What a human wrote in the roster survives into the shift.
+    assert by_name["ciso"]["role"] == "security"
+    assert by_name["ciso"]["responsibility"] == "CVEs"
+    assert by_name["ciso"]["team"] == "Platform"
+    # The boards are the hand-off address, so they are render ready.
+    assert "**Security**" in by_name["ciso"]["boards"]
+    assert "**Agent: CISO**" in by_name["ciso"]["boards"]
+    # A team member that is not an actor has no board to hand work to yet.
+    assert by_name["analyst"]["boards"] == ""
+    assert "**QA**" in by_name["qa"]["boards"]
+
+
+def test_teammates_survives_a_broken_team_file(monkeypatch):
+    """A broken team degrades to the catalogue; it never fails the shift."""
+    service = _service()
+    actors = {
+        "me": (_profile("me"), _execute_config(boards=["Mine"])),
+        "qa": (_profile("qa"), _execute_config(boards=["QA"])),
+    }
+    monkeypatch.setattr(service, "actors", lambda *a, **k: actors)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("bad team file")
+
+    monkeypatch.setattr("codx.junior.teams.team_manager.TeamManager", _boom)
+
+    roster = service.teammates("me")
+
+    assert [item["name"] for item in roster] == ["qa"]
+    assert roster[0]["team"] == ""

@@ -127,6 +127,25 @@ export const harnessModule = (API) => ({
   },
 
   /**
+   * Stop a session and RESET it.
+   *
+   * Cancels the running turn AND closes everything that keeps the session in
+   * phase `running` (a message queued while no background turn could start, a
+   * response left open by an interrupted turn). Without the reset the row keeps
+   * saying "Working" while nothing executes and the stop does nothing, because
+   * there is no turn left to cancel.
+   *
+   * @param {string} sessionId - Session (= task chat) id.
+   * @param {object} [payload] - { reason } error text stamped on the closed turn.
+   */
+  stopSession(sessionId, payload = {}) {
+    return API.post(
+      `/api/harness/sessions/${encodeURIComponent(sessionId)}/stop`,
+      { reason: payload.reason || undefined }
+    )
+  },
+
+  /**
    * Merge the session worktree into its base branch and remove the worktree.
    *
    * Only the worktree is merged and removed (`worktree` workspace sessions):

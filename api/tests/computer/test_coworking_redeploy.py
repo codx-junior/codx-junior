@@ -309,6 +309,10 @@ def test_a_failed_run_retries_with_the_resolved_network(tmp_path, monkeypatch):
     calls = []
 
     def fake_run(cmd, **kwargs):
+        if "image" in cmd[:2]:
+            # The warmed-image lookup (codx.junior.computer.warm) is one
+            # ``docker image inspect``, not a run: answer it as "present".
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
         calls.append(list(cmd))
         if len(calls) == 1:
             listed["networks"] = ["codx-junior-internal"]

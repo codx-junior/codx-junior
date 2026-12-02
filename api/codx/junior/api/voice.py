@@ -44,6 +44,7 @@ from codx.junior.voice.model import (
     VoiceConversationRequest,
     VoiceInterruptRequest,
     VoiceLanguageRequest,
+    VoiceLatencyReport,
     VoiceSessionCreateRequest,
     VoiceSessionEndRequest,
     VoiceSessionSwitchRequest,
@@ -57,7 +58,15 @@ from codx.junior.voice.speech import (
     SpeechUnavailable,
     capabilities,
 )
+from codx.junior.voice.latency import VoiceLatencyStore, latency_capabilities
+from codx.junior.voice.realtime import realtime_capabilities
 from codx.junior.voice.store import VoiceSessionNotFound
+from codx.junior.voice.vad import (
+    VoiceActivityDetector,
+    decode_audio,
+    server_vad_enabled,
+    vad_capabilities,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +142,11 @@ def voice_capabilities(
     """
     result = capabilities(speech_to_text=stt, synthesizer=synthesizer)
     result["conversation"] = conversation_capabilities()
+    result["vad"] = vad_capabilities()
+    result["latency"] = latency_capabilities()
+    # The OpenAI Realtime adapter: an external engine can attach to this
+    # deployment instead of reimplementing the assistant.
+    result["realtime"] = realtime_capabilities()
     return result
 
 
@@ -416,3 +430,91 @@ def speak_text(
         media_type=result.get("mime") or "audio/mpeg",
         headers=headers,
     )
+
+
+# ---------------------------------------------------------------------------
+# Server VAD, turn metrics and client playback timing
+# ---------------------------------------------------------------------------
+
+
+def get_latency_store(request: Request) -> VoiceLatencyStore:
+    """Return the project's turn-latency log."""
+    session = get_current_session(request)
+    return VoiceLatencyStore.for_settings(getattr(session, "settings", None))
+
+
+@router.get("/metrics")
+def voice_turn_metrics(
+    limit: int = 200,
+    store: VoiceLatencyStore = Depends(get_latency_store),
+):
+    """Aggregate the measured latency of the last voice turns (p50/p95)."""
+    return store.summarize(limit=max(1, min(2000, int(limit))))
+
+
+@router.post("/vad")
+async def analyze_voice_activity(
+    file: UploadFile = File(..., description="PCM 16-bit or WAV utterance"),
+    aggressiveness: int = Form(default=2),
+    sample_rate: Optional[int] = Form(default=None),
+):
+    """Detect the speech segments of a clip and how much silence it carries.
+
+    This is the server half of turn detection: the client can stream a clip and
+    let the server decide where the words are, instead of guessing from a level
+    meter. Compressed containers are rejected with a clear message - send PCM
+    16-bit or a WAV payload.
+    """
+    if not server_vad_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "server VAD is disabled", "capability": "vad"},
+        )
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_AUDIO_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"audio is too large (max {MAX_AUDIO_BYTES // (1024 * 1024)} MB)",
+            )
+        chunks.append(chunk)
+    try:
+        samples, rate = decode_audio(
+            b"".join(chunks),
+            sample_rate=sample_rate,
+            content_type=file.content_type,
+            filename=file.filename,
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=422, detail=str(ex))
+    engine = VoiceActivityDetector(
+        sample_rate=rate, aggressiveness=max(0, min(3, int(aggressiveness or 0)))
+    )
+    segments = engine.detect(samples)
+    trimmed, _ = engine.trim(samples)
+    return {
+        "has_speech": bool(segments),
+        "backend": "energy",
+        "sample_rate": rate,
+        "duration_ms": int(round(len(samples) * 1000 / rate)),
+        "speech_ms": sum(segment["duration_ms"] for segment in segments),
+        "trimmed_ms": int(round(len(trimmed) * 1000 / rate)),
+        "segments": segments,
+    }
+
+
+@router.post("/sessions/{session_id}/latency")
+def record_client_latency(
+    session_id: str,
+    payload: VoiceLatencyReport,
+    store: VoiceLatencyStore = Depends(get_latency_store),
+):
+    """Store what only the browser can measure (time to the first heard audio)."""
+    report = payload.model_dump(mode="json")
+    report.update({"source": "client", "session_id": session_id})
+    return {"recorded": True, "report": store.record(report)}

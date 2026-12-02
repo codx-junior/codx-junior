@@ -48,11 +48,10 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from codx.junior.voice.vad import (
     AGGRESSIVENESS_FACTOR,
-    DEFAULT_SAMPLE_RATE,
     FRAME_MS,
     MIN_SPEECH_LEVEL,
     VoiceActivityDetector,
@@ -192,11 +191,9 @@ class StreamingPcmVad:
             frame = self._pending[: self.frame_bytes]
             self._pending = self._pending[self.frame_bytes :]
             level = self.frame_level(pcm16_to_samples(frame))
-            if self._consume_frame(level):
-                started = True
-            if self.speaking is False and self.spoke and self.speech_started_ms is not None:
-                if self._silence_ms >= self.silence_ms and not self.speaking:
-                    stopped = True
+            frame_started, frame_stopped = self._consume_frame(level)
+            started = started or frame_started
+            stopped = stopped or frame_stopped
         return {
             "speech_started": started,
             "speech_stopped": stopped,
@@ -210,8 +207,12 @@ class StreamingPcmVad:
             "sample_rate": self.sample_rate,
         }
 
-    def _consume_frame(self, level: float) -> bool:
-        """Update the state machine with one frame; True when speech starts."""
+    def _consume_frame(self, level: float) -> tuple:
+        """Update the state machine with one frame.
+
+        Returns ``(speech_started, speech_stopped)`` for the boundaries this
+        frame crossed, so a caller never sees the same boundary twice.
+        """
         self.frames += 1
         self.elapsed_ms += FRAME_MS
         if self.noise_floor is None:
@@ -223,7 +224,7 @@ class StreamingPcmVad:
                 self.frames
             )
             self.threshold = self.threshold_for(self.noise_floor)
-            return False
+            return (False, False)
         self.threshold = self.threshold_for(self.noise_floor)
         voiced = level >= self.threshold
         if not self.speaking:
@@ -236,21 +237,22 @@ class StreamingPcmVad:
                     self.speech_started_ms = self.elapsed_ms - self._voiced_ms
                     self._silence_ms = 0
                     self._voiced_ms = 0
-                    return True
+                    return (True, False)
             else:
                 self._voiced_ms = 0
                 # Only a frame that is not speech teaches the floor.
                 self.noise_floor = self.noise_floor * 0.95 + level * 0.05
-            return False
+            return (False, False)
         if voiced:
             self._silence_ms = 0
             self.last_voiced_ms = self.elapsed_ms
-            return False
+            return (False, False)
         self._silence_ms += FRAME_MS
         if self._silence_ms >= self.silence_ms:
             self.speaking = False
             self._voiced_ms = 0
-        return False
+            return (False, True)
+        return (False, False)
 
     def info(self) -> Dict[str, Any]:
         """Describe the detector (sent inside ``session.updated``)."""

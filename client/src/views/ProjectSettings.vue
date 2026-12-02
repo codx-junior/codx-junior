@@ -3,6 +3,7 @@ import ModelSelector from '@/components/ai_settings/ModelSelector.vue'
 import MCPServerListEditor from '@/components/project_settings/MCPServerListEditor.vue'
 import TraefikRulesPanel from '@/components/traefik/TraefikRulesPanel.vue'
 import ProjectDependenciesEditor from '@/components/project_settings/ProjectDependenciesEditor.vue'
+import SettingsDocsPanel from '@/components/project_settings/SettingsDocsPanel.vue'
 import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
 </script>
 
@@ -114,6 +115,10 @@ import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
           <p class="text-sm text-base-content/60 mt-1">{{ getActiveDescription() }}</p>
         </div>
 
+        <!-- Settings form + its in-screen documentation. The panel explains every
+             field and its special behaviour (the dependency lists above all) so a
+             setting can be understood without leaving the screen. -->
+        <div class="flex-1 flex overflow-hidden min-w-0">
         <div class="flex-1 overflow-y-auto p-4 sm:p-8">
           <div v-if="activeTab === 'general'">
             <div class="font-bold mb-4 text-lg">Project</div>
@@ -638,6 +643,8 @@ import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
               </button>
             </div>
           </div>
+        </div>
+        <SettingsDocsPanel :tab="activeTab" />
         </div>
       </main>
     </div>

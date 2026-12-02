@@ -26,18 +26,38 @@ def require_admin(user: CodxUser = Depends(get_authenticated_user)) -> CodxUser:
 
 def get_current_session(request: Request) -> CODXJuniorSession:
     """
-    Extract the active CODXJuniorSession from the incoming request state.
+    Extract (or build) the ``CODXJuniorSession`` of the incoming request.
 
-    This mirrors the pattern used in the wiki router where the session is
-    injected into ``request.state`` by middleware before reaching the endpoint.
+    The session is normally injected into ``request.state`` by the middleware.
+    It is absent in two legitimate situations: a request that carried no
+    ``codx_path`` (the middleware stays fast on purpose) and a probe from a
+    machine client that only knows the instance URL.
+
+    Those two cases used to escape as ``AttributeError``, so every
+    project-scoped route answered ``500`` to an unauthenticated caller and an
+    external client read it as "the server is broken". They now go through
+    :func:`codx.junior.app.require_project_session`, the same write path used by
+    ``POST /api/chats/tasks``: the default project is resolved when there is
+    one, otherwise the caller gets an actionable ``422``.
 
     Args:
         request: The incoming HTTP request.
 
     Returns:
-        The active ``CODXJuniorSession`` attached to the request state.
+        The request's ``CODXJuniorSession``.
+
+    Raises:
+        HTTPException: 422 when no project can be resolved for the request.
     """
-    return request.state.codx_junior_session
+    session = getattr(request.state, "codx_junior_session", None)
+    if session is not None:
+        return session
+
+    # Imported lazily: ``app`` imports this package for router discovery, so a
+    # module level import would be circular.
+    from codx.junior.app import require_project_session
+
+    return require_project_session(request)
 
 
 def discover_routers() -> List[dict]:

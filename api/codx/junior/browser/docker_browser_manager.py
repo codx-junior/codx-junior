@@ -1142,6 +1142,22 @@ class DockerBrowserManager:
             # canonicalise it back to the upstream base image.
             self._apply_image_profile(session)
         image = self.image_for(session)
+        # LinuxServer re-owns its whole /app on every start (``lsiown -R``),
+        # which is the entire boot on this storage: 17 minutes for VSCodium.
+        # A warmed derivative (ownership baked at build time, the recursive
+        # chown replaced by a check) starts in seconds.  It never blocks: when
+        # the derivative does not exist yet the original image is used and the
+        # build runs in background (see codx.junior.computer.warm).
+        warm_image = None
+        try:
+            from codx.junior.computer.warm import warm_image_for
+
+            warm_image = warm_image_for(image)
+        except Exception as ex:  # pragma: no cover - warming never blocks a start
+            logger.warning("Cannot resolve the warmed image for %s: %s", image, ex)
+        if warm_image and warm_image != image:
+            logger.info("Using the warmed image %s for %s", warm_image, image)
+            image = warm_image
 
         self._report_progress(
             session,

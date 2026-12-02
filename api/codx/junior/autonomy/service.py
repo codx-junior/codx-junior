@@ -76,14 +76,40 @@ MAX_MESSAGE_CHARS = 1000
 TurnRunner = Callable[..., Any]
 
 
+def _watched_text(config: Any) -> str:
+    """
+    Render the boards an actor is responsible for, prompt ready.
+
+    The boards are the *address* of an actor inside the project: a task created
+    on one of them becomes part of its agenda. They are rendered bold because
+    the model copies the name into ``project_manager(board=...)`` when it hands
+    work over.
+
+    Args:
+        config: The :class:`ActorConfig` of the teammate.
+
+    Returns:
+        Comma separated ``**Board**`` names, empty when the actor has none.
+    """
+    names: List[str] = []
+    try:
+        candidates = list(getattr(config, "watched_boards", []) or [])
+    except Exception:  # pragma: no cover - defensive
+        candidates = []
+    candidates.append(getattr(config, "desk_board", ""))
+    for board in candidates:
+        text = str(board or "").strip()
+        if text and text not in names:
+            names.append(text)
+    return ", ".join(f"**{name}**" for name in names)
+
+
 def _clip(value: Any, max_chars: int) -> str:
     """Clip a value to *max_chars*."""
     text = ("" if value is None else str(value)).strip()
     if len(text) <= max_chars:
         return text
     return text[:max_chars].rstrip() + "…"
-
-
 class EphemeralProfile:
     """
     Minimal profile-like object for actors declared outside the catalogue.
@@ -269,6 +295,90 @@ class ActorService:
     def resolve_agent(self, agent: str) -> Tuple[str, Any, ActorConfig]:
         """Legacy alias of :meth:`resolve_actor`."""
         return self.resolve_actor(agent)
+
+    def teammates(self, actor: str) -> List[Dict[str, str]]:
+        """
+        Describe the other agents of this project that *actor* can contact.
+
+        A shift used to be blind to its own team: the prompt knew the actor and
+        its boards, never who else was on duty, so "a team of autonomous
+        agents" existed in the catalogue and nowhere the model could act on.
+        The roster below is merged from two sources and de-duplicated:
+
+        * the **teams** that link this profile (:class:`TeamManager`), so the
+          role and the responsibility a human wrote in the roster survive;
+        * the **other actors** of the project and the boards they own, so a team
+          nobody formalised still yields usable hand-off targets.
+
+        Never raises: a broken team file must not make a shift fail. Board names
+        are returned render-ready, because they are the addresses the model uses
+        to hand work over.
+
+        Args:
+            actor: Profile name of the actor on duty (``@`` prefix tolerated).
+
+        Returns:
+            ``{name, role, boards, team, responsibility}`` dicts, sorted by name
+            and with the actor itself excluded.
+        """
+        name = str(actor or "").strip().lstrip("@")
+        if not name:
+            return []
+        wanted = name.lower()
+        try:
+            actors = self.actors()
+        except Exception as ex:  # pragma: no cover - defensive
+            logger.warning("actors: cannot list actors for the roster: %s", ex)
+            actors = {}
+        # {lowercase name: (display name, render-ready boards)}
+        catalogue: Dict[str, Tuple[str, str]] = {}
+        for actor_name, (_profile, config) in actors.items():
+            display = str(actor_name or "").strip()
+            if display:
+                catalogue[display.lower()] = (display, _watched_text(config))
+
+        entries: Dict[str, Dict[str, str]] = {}
+        try:
+            from codx.junior.teams.team_manager import TeamManager
+
+            manager = TeamManager(settings=self.settings)
+            for team_name in manager.teams_linking_profile(name):
+                team = manager.read_team(team_name)
+                if not team:
+                    continue
+                for member in team.members or []:
+                    member_name = str(getattr(member, "profile", "") or "").strip()
+                    if not member_name or member_name.lower() == wanted:
+                        continue
+                    display, boards = catalogue.get(
+                        member_name.lower(), (member_name, "")
+                    )
+                    entries.setdefault(
+                        member_name.lower(),
+                        {
+                            "name": display,
+                            "role": str(getattr(member, "role", "") or "").strip(),
+                            "boards": boards,
+                            "team": str(getattr(team, "name", "") or "").strip(),
+                            "responsibility": str(
+                                getattr(member, "responsibility", "") or ""
+                            ).strip(),
+                        },
+                    )
+        except Exception as ex:  # pragma: no cover - optional context
+            logger.warning("actors: cannot read the teams of %s: %s", name, ex)
+
+        for key, (display, boards) in catalogue.items():
+            if key == wanted or key in entries:
+                continue
+            entries[key] = {
+                "name": display,
+                "role": C.ROLE_COWORKER,
+                "boards": boards,
+                "team": "",
+                "responsibility": "",
+            }
+        return sorted(entries.values(), key=lambda item: item["name"].lower())
 
     # -- boards -----------------------------------------------------------
 
@@ -864,6 +974,7 @@ class ActorService:
             ]
 
             instructions = self._instructions(profile, config)
+            teammates = self.teammates(name)
             system = prompts.build_shift_system(
                 actor=name,
                 board=desk,
@@ -876,6 +987,7 @@ class ActorService:
                 minutes=config.max_runtime_minutes,
                 schedule=config.schedule.describe(),
                 dry_run=dry_run,
+                teammates=teammates,
             )
             prompt = prompts.build_shift_prompt(
                 actor=name,

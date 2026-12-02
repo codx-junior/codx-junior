@@ -330,25 +330,77 @@ def _project_id(settings: Any) -> str:
     return str(getattr(settings, "project_id", "") or "")
 
 
-def _catalog(user: Any = None) -> Dict[str, Any]:
+def _catalog(user: Any = None, settings: Any = None) -> Dict[str, Any]:
     """Projects the user can see, keyed by project id.
 
     The voice assistant runs with the signed-in user's identity, so a member
     must not be able to talk about a project they cannot open in the UI.
     Admins resolve every project through the same permission walk.
+
+    When the turn runs inside a project (*settings*) the catalogue is narrowed
+    to that project's isolation scope: itself, its descendants and the projects
+    linked to it. Anything else is invisible here even for an admin, because
+    the rule protects the PROJECT, not the user — a voice turn in
+    ``codx-junior-it`` must never report on an unrelated project.
     """
     try:
         if user is not None:
             from codx.junior.project.project_discover import find_all_user_projects
 
-            return {
+            catalog = {
                 _project_id(project): project
                 for project in find_all_user_projects(user)
             }
-        return dict(find_all_projects() or {})
+        else:
+            catalog = dict(find_all_projects() or {})
+        return _narrow_to_isolation_scope(catalog, settings)
     except Exception as ex:  # noqa: BLE001 - discovery is best effort
         logger.warning("assistant_workspace: project discovery failed: %s", ex)
         return {}
+
+
+def _isolation_project_ids(settings: Any) -> List[str]:
+    """Ids of the projects the active project may see (its isolation scope).
+
+    Empty when there is no project context, so a project-less turn keeps the
+    previous behaviour instead of silently reporting on nothing.
+    """
+    if settings is None:
+        return []
+    getter = getattr(settings, "get_isolation_project_ids", None)
+    if callable(getter):
+        try:
+            ids = getter()
+            if ids:
+                return [str(value) for value in ids]
+        except Exception as ex:  # noqa: BLE001 - never break a report
+            logger.warning("assistant_workspace: isolation ids failed: %s", ex)
+    project_id = _project_id(settings)
+    return [project_id] if project_id else []
+
+
+def _narrow_to_isolation_scope(
+    catalog: Dict[str, Any], settings: Any = None
+) -> Dict[str, Any]:
+    """Keep the projects inside *settings*' isolation scope.
+
+    The active project is always present in the result, so a turn never loses
+    its own context when discovery lags behind (a project created seconds ago).
+    """
+    if settings is None:
+        return dict(catalog)
+    try:
+        from codx.junior.project.project_discover import scope_to_isolation_scope
+
+        scoped = scope_to_isolation_scope(settings, list(catalog.values()))
+    except Exception as ex:  # noqa: BLE001 - fail closed on the active project
+        logger.warning("assistant_workspace: isolation scope failed: %s", ex)
+        scoped = []
+    narrowed = {_project_id(project): project for project in scoped}
+    active_id = _project_id(settings)
+    if active_id and active_id not in narrowed:
+        narrowed[active_id] = settings
+    return narrowed
 
 
 def _resolve_project(
@@ -367,7 +419,7 @@ def _resolve_project(
         return current
     # Only the visible catalogue is considered: a project the user cannot open
     # in the UI is not a valid voice destination either.
-    for project in _catalog(user).values():
+    for project in _catalog(user, settings).values():
         values = {
             _project_id(project).lower(),
             _project_name(project).lower(),
@@ -575,7 +627,7 @@ def _emit_ui(payload: Dict[str, Any]) -> None:
 
 def _overview(settings: Any, session: Any, limit: int) -> ToolResponse:
     user = getattr(session, "user", None)
-    catalog = _catalog(user)
+    catalog = _catalog(user, settings)
     active = settings or next(iter(catalog.values()), None)
     projects = [
         _project_ref(project, active)
@@ -592,6 +644,7 @@ def _overview(settings: Any, session: Any, limit: int) -> ToolResponse:
         "active_tasks": _task_counts(active_tasks),
         "recent_tasks": _recent_tasks(active_tasks, limit=6),
         "voice_call_active": _voice_call_active(active) if active is not None else False,
+        "scope_project_ids": _isolation_project_ids(settings),
         "user": getattr(getattr(session, "user", None), "username", None),
     }
     summary = (
@@ -603,7 +656,7 @@ def _overview(settings: Any, session: Any, limit: int) -> ToolResponse:
 
 
 def _list_projects(settings: Any, limit: int, session: Any = None) -> ToolResponse:
-    catalog = _catalog(getattr(session, "user", None))
+    catalog = _catalog(getattr(session, "user", None), settings)
     if settings is not None and _project_id(settings) not in catalog:
         catalog[_project_id(settings)] = settings
     projects = [
@@ -612,11 +665,18 @@ def _list_projects(settings: Any, limit: int, session: Any = None) -> ToolRespon
             catalog.values(), key=lambda item: _project_name(item).lower()
         )[: max(1, min(int(limit or 50), 100))]
     ]
-    body = {"ok": True, "count": len(catalog), "projects": projects}
+    body = {
+        "ok": True,
+        "count": len(catalog),
+        "projects": projects,
+        "scope_project_ids": _isolation_project_ids(settings),
+    }
+    scope_note = ""
+    if settings is not None:
+        scope_note = " in the scope of “%s”" % _project_name(settings)
     return ToolResponse(
-        f"I can see {len(catalog)} project(s).", _json(body)
+        f"I can see {len(catalog)} project(s){scope_note}.", _json(body)
     )
-
 
 def _project_status(
     settings: Any, project_ref: str, limit: int, session: Any = None
@@ -737,11 +797,15 @@ def _report_window(period: str = "", days: int = 0) -> Dict[str, Any]:
     )
 
 
-def _task_board_service(user: Any = None) -> Any:
-    """Cross-project task read model: the same rows the Tasks screen shows."""
+def _task_board_service(user: Any = None, settings: Any = None) -> Any:
+    """Task read model: the rows the Tasks screen shows, project-scoped.
+
+    *settings* is the turn's project context: the service then never leaves
+    that project's isolation scope.
+    """
     from codx.junior.task_board import TaskBoardService
 
-    return TaskBoardService(user=user)
+    return TaskBoardService(user=user, settings=settings)
 
 
 def _report_evidence(row: Dict[str, Any]) -> str:
@@ -935,8 +999,15 @@ def _report(
             )
         scope = [_project_id(project)]
 
+    if not scope:
+        # No explicit project: the report is scoped to the project this turn
+        # runs in (itself + descendants + linked projects), never to every
+        # project of the installation. An empty settings means there is no
+        # project context at all, and the previous behaviour is kept.
+        scope = _isolation_project_ids(settings)
+
     try:
-        rows = _task_board_service(user).load_tasks(scope or None) or []
+        rows = _task_board_service(user, settings).load_tasks(scope or None) or []
     except Exception as ex:  # noqa: BLE001 - a report must degrade, not kill the call
         logger.warning("assistant_workspace: report cannot load tasks: %s", ex)
         rows = []

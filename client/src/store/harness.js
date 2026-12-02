@@ -327,6 +327,29 @@ export const actions = actionTree(
     },
 
     /**
+     * Stop a session and RESET it so a new message can restart the work.
+     *
+     * A session only LOOKS busy when a message was queued and its background
+     * turn never started, or when a turn was interrupted with its response left
+     * open: the phase stays `running` and the header says "Working" while
+     * nothing executes. The endpoint closes that stuck turn (and its durable
+     * record), so the row returns to an idle phase and the next message starts a
+     * fresh turn.
+     *
+     * @param {object} payload
+     * @param {string} payload.id - Session/chat id.
+     */
+    async stopSession({ state, commit }, { id, reason = '' } = {}) {
+      if (!id) return null
+      const api = apiForProjectId(projectIdOfSession(state, id))
+      if (!api?.harness?.stopSession) throw new Error('Harness API is not available')
+      const detail = await api.harness.stopSession(id, { reason })
+      commit('setError', null)
+      if (detail?.session?.session_id) commit('setDetail', detail)
+      return detail
+    },
+
+    /**
      * Append a follow-up message to a session, then start the turn.
      *
      * @returns {Promise<object| null>} The updated detail.

@@ -234,7 +234,13 @@ def default_image_registry() -> ProviderRegistry:
     ``LocalCoverProvider`` always works offline (Pillow) and wins resolution by
     being the only available provider; ``ComfyUICoverProvider`` is the optional
     real target and is only picked when it is reachable.
+
+    ``LocalAnimationProvider`` is registered here too, under its own
+    ``animation`` capability: the registry is capability keyed, so the ``image``
+    resolution order is untouched while the animated channel rides along with
+    the same offline Pillow stack.
     """
+    from codx.junior.media.providers.animation_local import LocalAnimationProvider
     from codx.junior.media.providers.image_local import (
         ComfyUICoverProvider,
         LocalCoverProvider,
@@ -243,6 +249,7 @@ def default_image_registry() -> ProviderRegistry:
     registry = ProviderRegistry()
     registry.register(LocalCoverProvider())
     registry.register(ComfyUICoverProvider())
+    registry.register(LocalAnimationProvider())
     return registry
 
 

@@ -68,6 +68,7 @@ export default defineConfig({
             { text: 'codx-junior assistant (voice)', link: '/features/voice-assistant' },
             { text: 'Voice conversation', link: '/features/voice-conversation' },
             { text: 'Autonomous agents', link: '/features/autonomous-agents' },
+            { text: 'Autonomous teams', link: '/features/autonomous-teams' },
             { text: 'Autonomous tickets', link: '/features/autonomous-tickets' },
             { text: 'Company assistant', link: '/features/company-assistant' },
             { text: 'Company tickets', link: '/features/company-tickets' },

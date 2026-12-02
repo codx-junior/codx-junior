@@ -227,3 +227,15 @@ def test_create_and_prompt_announce_their_write():
         'self._emit_session(SESSION_ACTION_UPDATED, session=detail.get("session"))'
         in source
     )
+
+
+def test_merge_announces_the_worktree_change():
+    # A merge drops the task worktree, so the row of every open tab changes.
+    merge_source = inspect.getsource(HarnessSessionService.merge)
+
+    assert (
+        merge_source.count(
+            "self._emit_session(SESSION_ACTION_UPDATED, session_id=session_id)"
+        )
+        == 2
+    )

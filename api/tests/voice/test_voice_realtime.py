@@ -395,3 +395,21 @@ def test_capabilities_describe_the_protocol():
     assert caps["path"] == "/api/v1/realtime"
     assert "response.audio.delta" in caps["events_out"]
     assert caps["turn_detection"] == ["server_vad", "none"]
+
+
+def test_ticket_route_answers_401_without_a_project_session():
+    """An unauthenticated probe is a 401, not a 500 from a missing attribute.
+
+    External engines ask for a ticket before they are configured, so this route
+    is the first thing they touch; a 500 there reads as "the server is broken".
+    """
+    app = FastAPI()
+    app.include_router(voice_realtime.router, prefix="/api")
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/realtime/session", json={"voice_session_id": "vs-1"}
+    )
+
+    assert response.status_code == 401, response.text
+    assert "authentication required" in response.text

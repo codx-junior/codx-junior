@@ -1476,6 +1476,90 @@ class CODXJuniorSettings(BaseModel):
             related.append(project)
         return related
 
+    def get_isolation_scope(self) -> List["CODXJuniorSettings"]:
+        """
+        The project-isolation boundary: this project, its descendants and the
+        projects linked to it.
+
+        While a project is the ACTIVE context nothing outside this list may be
+        read, listed, reported or shown: a project the user is working in must
+        never leak data from an unrelated project of the same instance.
+
+        The scope is deliberately *independent* from `search_related_projects`:
+        that flag is a search/RAG preference, never a security switch. It is
+        also wider than :meth:`get_related_projects` (which honours the flag)
+        because the UI needs the same boundary whether or not the project takes
+        part in a joint search.
+
+        Returns:
+            List[CODXJuniorSettings]: `[self]` + descendants + linked projects,
+            deduplicated by `codx_path` and ordered by project path.
+        """
+        scope: List["CODXJuniorSettings"] = [self]
+        seen = {getattr(self, "codx_path", "") or ""}
+        candidates: List["CODXJuniorSettings"] = []
+        try:
+            candidates.extend(self.get_sub_projects() or [])
+        except Exception as ex:  # noqa: BLE001 - isolation must never explode
+            logger.warning(
+                "Project '%s': cannot list descendants: %s", self.project_name, ex
+            )
+        try:
+            candidates.extend(self.get_dependency_projects() or [])
+        except Exception as ex:  # noqa: BLE001 - isolation must never explode
+            logger.warning(
+                "Project '%s': cannot list linked projects: %s", self.project_name, ex
+            )
+        for project in candidates:
+            codx_path = getattr(project, "codx_path", "") or ""
+            if not codx_path or codx_path in seen:
+                continue
+            seen.add(codx_path)
+            scope.append(project)
+        return scope
+
+    def get_isolation_project_ids(self) -> List[str]:
+        """Ids of the projects inside :meth:`get_isolation_scope`."""
+        ids: List[str] = []
+        for project in self.get_isolation_scope():
+            project_id = str(getattr(project, "project_id", "") or "")
+            if project_id and project_id not in ids:
+                ids.append(project_id)
+        return ids
+
+    def is_in_isolation_scope(self, reference: Any) -> bool:
+        """
+        True when *reference* names a project of this project's scope.
+
+        The reference may be a project id, a project name, an absolute path or
+        another settings object. Matching is exact (case-insensitive) on those
+        four values, so a name that merely *contains* the active project name
+        (``codx-junior`` vs ``codx-junior-it``) is never accepted by accident.
+        """
+        if reference is None:
+            return False
+        if isinstance(reference, str):
+            wanted = reference.strip().lower()
+            if not wanted:
+                return False
+            for project in self.get_isolation_scope():
+                values = {
+                    str(getattr(project, "project_id", "") or "").lower(),
+                    str(getattr(project, "project_name", "") or "").lower(),
+                    str(getattr(project, "abs_project_path", "") or "").lower(),
+                    str(getattr(project, "codx_path", "") or "").lower(),
+                }
+                if wanted in values:
+                    return True
+            return False
+        candidate = str(getattr(reference, "project_id", "") or "")
+        if candidate:
+            return candidate in self.get_isolation_project_ids()
+        candidate_path = str(getattr(reference, "codx_path", "") or "")
+        return bool(candidate_path) and candidate_path in {
+            getattr(project, "codx_path", "") for project in self.get_isolation_scope()
+        }
+
     def get_log_ai(self):
         return get_global_settings().log_ai
 

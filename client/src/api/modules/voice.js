@@ -12,6 +12,31 @@ export const voiceModule = (API) => ({
     return API.get('/api/voice/capabilities')
   },
 
+  /**
+   * Measured turn latency of the last voice turns (p50/p95 per stage).
+   *
+   * Aggregates the server records and the ones the browser reports with
+   * `reportLatency`, so one call answers "how fast is the voice turn".
+   * @param {number} [limit] How many turns to look at (default 200).
+   */
+  metrics(limit = 200) {
+    return API.get(`/api/voice/metrics?limit=${Number(limit) || 200}`)
+  },
+
+  /**
+   * Report what only the browser can measure: the instant the first audio frame
+   * was heard (see `utils/voice/turnTiming.js`).
+   * @param {string} sessionId
+   * @param {{message_id?: string, e2e_ms?: number, tts_ttfa_ms?: number,
+   *          playback_ms?: number, interrupted?: boolean}} payload
+   */
+  reportLatency(sessionId, payload) {
+    return API.post(
+      `/api/voice/sessions/${encodeURIComponent(sessionId)}/latency`,
+      payload
+    )
+  },
+
   /** Recent calls, newest first. */
   listSessions({ status, chatId, limit = 20 } = {}) {
     const params = new URLSearchParams()

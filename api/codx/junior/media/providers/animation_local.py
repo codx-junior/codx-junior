@@ -170,7 +170,8 @@ def frame_plan(params: Dict[str, Any]) -> Dict[str, int]:
     frames = len(steps) * step_frames + step_frames
 
     if frames > MAX_FRAMES:
-        step_frames = max(2, MAX_FRAMES // max(1, len(steps)) - 1)
+        # Keep the reveal + hold proportion, dividing the budget by steps + 1
+        step_frames = max(2, MAX_FRAMES // (max(1, len(steps)) + 1))
         frames = len(steps) * step_frames + step_frames
 
     frames = max(2, frames)

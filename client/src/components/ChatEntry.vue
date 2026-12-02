@@ -249,7 +249,8 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
                  message header keeps a single compact line. -->
             <button
               v-if="!menuLess"
-              class="hidden @lg/panel:inline-flex btn btn-xs btn-ghost tooltip tooltip-bottom"
+              class="btn btn-xs btn-ghost tooltip tooltip-bottom"
+              :class="inlineActionsClass"
               data-tip="Thread"
               @click.stop="$emit('thread', message)"
             >
@@ -257,14 +258,16 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
             </button>
             <button
               v-if="!isChannel && !menuLess"
-              class="hidden @lg/panel:inline-flex btn btn-xs btn-ghost tooltip tooltip-bottom"
+              class="btn btn-xs btn-ghost tooltip tooltip-bottom"
+              :class="inlineActionsClass"
               data-tip="Mark as answer"
               @click.stop="$emit('answer', message)"
             >
               <i class="fa-solid fa-circle-info text-info/70"></i>
             </button>
             <button
-              class="hidden @lg/panel:inline-flex btn btn-xs btn-ghost tooltip tooltip-bottom"
+              class="btn btn-xs btn-ghost tooltip tooltip-bottom"
+              :class="inlineActionsClass"
               data-tip="Copy"
               @click.stop="copyMessageToClipboard"
             >
@@ -272,8 +275,8 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
             </button>
             <button
               v-if="displayMessage.diffMessage && !isChannel"
-              class="hidden @lg/panel:inline-flex btn btn-xs btn-ghost tooltip tooltip-bottom"
-              :class="showDiff && 'btn-active'"
+              class="btn btn-xs btn-ghost tooltip tooltip-bottom"
+              :class="[inlineActionsClass, showDiff && 'btn-active']"
               data-tip="Diff"
               @click.stop="toggleShowDiff"
             >
@@ -281,8 +284,8 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
             </button>
             <button
               v-if="hasCodeBlocksOrFiles && !isChannel"
-              class="hidden @lg/panel:inline-flex btn btn-xs btn-ghost tooltip tooltip-bottom"
-              :class="showFileView && 'btn-active'"
+              class="btn btn-xs btn-ghost tooltip tooltip-bottom"
+              :class="[inlineActionsClass, showFileView && 'btn-active']"
               data-tip="Files"
               @click.stop="toggleFileView"
             >
@@ -290,8 +293,8 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
             </button>
             <button
               v-if="hasPRViewBlocks && !isChannel"
-              class="hidden @lg/panel:inline-flex btn btn-xs btn-ghost tooltip tooltip-bottom"
-              :class="showPRView && 'btn-active'"
+              class="btn btn-xs btn-ghost tooltip tooltip-bottom"
+              :class="[inlineActionsClass, showPRView && 'btn-active']"
               data-tip="Review"
               @click.stop="togglePRView"
             >
@@ -838,6 +841,15 @@ export default {
   computed: {
     isMobile() {
       return this.$ui?.isMobile
+    },
+    // Visibility of the inline MESSAGE ACTIONS (thread / answer / copy / diff /
+    // files / review). On a narrow panel they live in the ⋯ dropdown — except
+    // when the transcript has NO dropdown (`menuLess`: harness and read-only
+    // chats), where hiding them behind `hidden @lg/panel:inline-flex` left the
+    // action unreachable on a phone. In that case they stay inline at every
+    // width; the header wraps, so the row never breaks.
+    inlineActionsClass() {
+      return this.menuLess ? 'inline-flex' : 'hidden @lg/panel:inline-flex'
     },
     isDone() {
       return this.displayMessage.done

@@ -17,7 +17,9 @@ def utc_now() -> datetime:
 
 
 # Capabilities a provider can declare
-ProviderCapability = Literal["image", "voice", "video", "capture", "assemble"]
+ProviderCapability = Literal[
+    "image", "voice", "video", "capture", "assemble", "animation"
+]
 # Asset kinds stored under .codx/media/assets
 MediaKind = Literal["image", "audio", "video", "caption", "doc"]
 # Render formats
@@ -37,7 +39,10 @@ class ProviderInfo(BaseModel):
 
     name: str = Field(description="Provider identifier, e.g. 'comfyui', 'piper'")
     capability: ProviderCapability = Field(
-        description="What the provider produces: image, voice, video, capture or assemble"
+        description=(
+            "What the provider produces: image, voice, video, capture, assemble "
+            "or animation (a silent looping animated image)"
+        )
     )
     available: bool = Field(default=False, description="Provider reachable right now")
     local: bool = Field(default=True, description="Runs on this machine / offline")

@@ -44,6 +44,45 @@ not modify the repository, run commands, use the browser or change the project
 configuration. If something needs code, create or reassign a task for it.
 """
 
+#: Who else is on duty and how to reach them. A shift used to know only the
+#: actor and its boards, so "a team of agents" existed in the catalogue and
+#: nowhere in the prompt: the model had no way to hand work over to a teammate.
+#: This section is the contact protocol, in the same vocabulary the model
+#: already uses (tasks, boards, `wake_at`) so nothing new has to be learned.
+TEAM_SECTION = """
+## Your team
+You are not alone: other agents are on duty in this project and every one of
+them can be contacted. A teammate is woken by the tasks on the boards it owns,
+so a task created there is a hand-off, not a note.
+
+{roster}
+
+### How to reach a teammate
+- **Hand work over (asynchronous, preferred).** Create a dated task on a board
+  the teammate owns: `project_manager(action="create_task", board="<their
+  board>", name="<short ask>", description="<the context it needs>",
+  wake_at="+2h")`. Its next shift picks it up as agenda and you do not wait.
+- **Continue an exchange on a card.** `project_manager(action="request_changes",
+  chat_id="<card id>", comment="<what you need>")` posts your message and runs
+  the card, so the answer lands on the same card.
+- **Need it now, isolated.** `delegate(task="<self-contained ask>",
+  profile="<teammate>", wait=true)` runs it in its own chat and hands back the
+  result.
+- **Another project.** `ticket_create(...)` places a request that project
+  reviews and answers; a person outside the company goes through the outreach
+  tool instead.
+- **A human decision.** You cannot block on a person: write the question on the
+  card, assign it (`project_manager(action="update_task",
+  assignees=["<user>"])`) and keep its `wake_at` so a later shift re-checks the
+  answer.
+"""
+
+#: Rendered when the actor is the only agent on duty.
+TEAM_ROSTER_EMPTY = (
+    "_No other agent is on duty in this project yet. Hand the work to a human "
+    "through a task card assigned to that person._"
+)
+
 SHIFT_SYSTEM_PROMPT = """You are **{actor}**, an autonomous {role} on duty.
 
 {role_intro}
@@ -54,7 +93,7 @@ SHIFT_SYSTEM_PROMPT = """You are **{actor}**, an autonomous {role} on duty.
 ## Your boards
 - Desk (where your shift reports are written): **{desk}**
 - Responsible for: {boards}
-
+{team}
 ## Availability
 {schedule}
 
@@ -159,6 +198,49 @@ def _boards_line(boards: List[str]) -> str:
     return ", ".join(f"**{name}**" for name in names) or "_none yet_"
 
 
+def describe_teammates(teammates: List[Dict[str, Any]] | None) -> str:
+    """
+    Render the other agents of the project as a Markdown list.
+
+    Args:
+        teammates: ``{name, role, boards, team, responsibility}`` dicts, as
+            returned by ``ActorService.teammates``. Anything without a ``name``
+            is ignored, so a partial roster cannot break the prompt.
+
+    Returns:
+        The roster, or :data:`TEAM_ROSTER_EMPTY` when there is nobody to contact.
+    """
+    entries = [item for item in (teammates or []) if item and item.get("name")]
+    if not entries:
+        return TEAM_ROSTER_EMPTY
+    lines: List[str] = []
+    for item in entries[: C.MAX_PROMPT_TEAMMATES]:
+        role = _clip(item.get("role"), 40)
+        header = f"- **@{item.get('name')}**"
+        if role:
+            header += f" · {role}"
+        boards = _clip(item.get("boards"), 160)
+        header += f" · boards: {boards}" if boards else " · boards: _none yet_"
+        team = _clip(item.get("team"), 60)
+        if team:
+            header += f" · team {team}"
+        lines.append(header)
+        responsibility = _clip(item.get("responsibility"), 160)
+        if responsibility:
+            lines.append(f"  - owns: {responsibility}")
+    hidden = len(entries) - C.MAX_PROMPT_TEAMMATES
+    if hidden > 0:
+        lines.append(
+            f"- … and {hidden} more (see `team_management(action=\"list\")`)."
+        )
+    return "\n".join(lines)
+
+
+def build_team_section(teammates: List[Dict[str, Any]] | None) -> str:
+    """Build the ``## Your team`` section of the shift system prompt."""
+    return TEAM_SECTION.format(roster=describe_teammates(teammates))
+
+
 def _budget_line(value: float) -> str:
     """Render a budget value for a prompt."""
     return f"{value:g} cxjcoins" if value else "no cap (project default)"
@@ -178,6 +260,7 @@ def build_shift_system(
     minutes: int = C.DEFAULT_MAX_RUNTIME_MINUTES,
     schedule: str = "",
     dry_run: bool = False,
+    teammates: List[Dict[str, Any]] | None = None,
 ) -> str:
     """
     Build the system prompt of one shift.
@@ -195,6 +278,9 @@ def build_shift_system(
         minutes: Shift runtime limit.
         schedule: Human description of the availability window.
         dry_run: Use the read-only variant.
+        teammates: Other agents on duty and how to reach them (see
+            :func:`build_team_section`). A dry run never contacts anybody, so
+            the section is left out of that variant.
     """
     name = actor or agent or "actor"
     normalized_role = role if role in C.ROLES else C.DEFAULT_ROLE
@@ -204,6 +290,7 @@ def build_shift_system(
     template = DRY_RUN_SYSTEM_PROMPT if dry_run else SHIFT_SYSTEM_PROMPT
     return template.format(
         actor=name,
+        team=build_team_section(teammates) if not dry_run else "",
         role=normalized_role,
         role_intro=ROLE_INTRO[normalized_role],
         instructions=_clip(instructions, 4000) or "_No standing orders yet._",

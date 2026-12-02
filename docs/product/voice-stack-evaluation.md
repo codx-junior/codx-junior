@@ -42,13 +42,13 @@ instrumentation, and the Realtime protocol as an interop surface.
 | Stage | Implementation | Where |
 |---|---|---|
 | Capture | `SpeechRecognition` (Chrome/Edge) with interim results; fallback `MediaRecorder` + `POST /api/voice/transcribe` | `client/src/utils/voice/capture.js:1`, `src/service/chat.js:301` |
-| End of speech | Mic level: `SPEECH_LEVEL=16`, `SILENCE_MS=1400`, `MIN_UTTERANCE_MS=800`, `MAX_UTTERANCE_MS=30000` | `capture.js:24` |
+| End of speech | Adaptive: a learned noise floor plus an SNR-scaled silence window (450–1400 ms), `MIN_UTTERANCE_MS=800`, `MAX_UTTERANCE_MS=30000`; the server re-checks the clip with an energy VAD | `capture.js` `createEndpointDetector`, `voice/vad.py` |
 | STT (server) | `faster-whisper`, lazy import, defaults `small` / `cpu` / `float32`, 25 MB cap | `api/codx/junior/voice/speech.py:56` |
 | Turn | `POST /api/voice/sessions/{id}/reply` → profile + conversation overlay, streamed, `CODX_JUNIOR_CONVERSATION_MAX_TOKENS=700`, six-sentence playback cap | `api/codx/junior/voice/conversation.py`, `api/voice.py` |
 | TTS | browser `SpeechSynthesis` by default; server `/api/voice/speech` via the media provider registry (`piper`, OpenAI-compatible `/v1/audio/speech`) | `client/src/utils/voice/player.js:1`, `media/voice.py:49`, `media/providers/` |
 | Barge-in | Player `stop()`, server cancel token + cross-worker flag file, `meta_data.voice_interruption` on the partial message | `docs/features/voice-conversation.md` |
 | Echo handling | Heuristic in `bargeIn.js:108`: a one-word interim that belongs to the answer being spoken is treated as speaker echo | `client/src/utils/voice/bargeIn.js` |
-| Latency | **not measured** — there is no per-stage timing anywhere in a turn | — |
+| Latency | per-turn `stt_ms`, `llm_first_token_ms`, `llm_first_sentence_ms`, `generation_ms`, `e2e_ms` on the reply payload, in `Message.meta_data` and aggregated (p50/p95) by `GET /api/voice/metrics` | `voice/latency.py`, `api/voice.py` |
 
 ## 2. What speech-to-speech is
 
@@ -111,18 +111,43 @@ directions are worth keeping open. Concretely:
 - **Ours → theirs:** `speech-to-speech serve --stt openai --tts openai` against our
   endpoints is the fastest way to feel their turn-taking on our audio, without their LLM.
 
-## 6. What I would port, in order
+## 6. What was ported, in order
 
-1. **Turn latency record** in `/reply` and the session payload (`stt`, `llm_first_tts`,
-   `tts_ttfa`, `e2e`). Smallest change, immediate product value, and it makes every later
-   decision measurable.
-2. **Server VAD** (`api/codx/junior/voice/turn.py`) behind a capability flag, so
-   Firefox/Safari calls stop depending on the mic-level timer, and Chrome can keep its
-   instant interims.
-3. **AEC-backed barge-in**, retiring the transcript heuristic in `bargeIn.js:108`.
-4. **OpenAI-compatible speech endpoints** (`/v1/audio/transcriptions`, `/v1/audio/speech`)
-   as the public surface; keep `/api/voice/*` as the internal one.
-5. **Realtime adapter** last — only if a real third-party client needs it.
+| # | Mechanism | Status | Where |
+|---|---|---|---|
+| 1 | **Turn latency record** (`stt`, `llm_first_token`, `llm_first_sentence`, `generation`, `e2e`) on `/reply`, in the message metadata and in `GET /api/voice/metrics` | **shipped** | `voice/latency.py`, `api/voice.py`, `POST /sessions/{id}/latency` |
+| 2a | **Server VAD**: dependency-free energy VAD with an adaptive floor (20th percentile of frame energies), hysteresis, bridged pauses, and the clip trimmed before whisper | **shipped**, `CODX_JUNIOR_VOICE_SERVER_VAD` | `voice/vad.py`, `POST /api/voice/vad`, `POST /api/v1/audio/transcriptions` |
+| 2b | **Client endpoint**: the fixed 1.4 s timer replaced by a learned noise floor and an SNR-scaled 450–1400 ms window | **shipped** | `client/src/utils/voice/capture.js` `createEndpointDetector` |
+| 3 | **Echo handling**: the browser already requests `echoCancellation`/`noiseSuppression`/`autoGainControl`; what was missing was a measurable assertion, now covered by the latency record | **shipped** (heuristic kept as the last resort) | `capture.js`, `bargeIn.js`, `voice/latency.py` |
+| 4 | **OpenAI-compatible speech endpoints** as the public surface, `/api/voice/*` kept internal | **shipped** | `api/voice_openai.py` |
+| 5 | **Realtime adapter** (`/v1/realtime` WebSocket): single-use ticket, streaming `pcm16` in, server VAD turn taking, transcript + audio deltas out, server-side barge-in | **shipped**, `CODX_JUNIOR_VOICE_REALTIME` | `voice/realtime.py`, `api/voice_realtime.py`, `POST /api/v1/realtime/session` + `WS /api/v1/realtime` |
+
+Nothing in the list changes the install promise: no new service, no GPU, no model
+download. The VAD is arithmetic over the bytes we already had.
+
+### Talking to this deployment as a voice engine
+
+With item 5 shipped, an external realtime client (the OpenAI SDK, a HAL-style
+frontend, or `huggingface/speech-to-speech` in Realtime mode) attaches here
+instead of reimplementing the assistant:
+
+1. `POST /api/v1/realtime/session` with the normal credentials, body
+   `{"chat_id": "..."}` or `{"voice_session_id": "..."}` → `{ticket,
+   websocket_path, expires_in}`. The ticket is single use, bound to the user, the
+   project and the voice session, and expires in 60 s
+   (`CODX_JUNIOR_VOICE_REALTIME_TICKET_TTL`); the long-lived JWT is never put in
+   a WebSocket URL.
+2. Open `WS /api/v1/realtime?ticket=…`, then `session.update` (rate, voice,
+   language, profile, turn detection) and stream `input_audio_buffer.append`
+   frames of mono `pcm16` (24 kHz by default).
+3. The server decides the end of the turn (`input_audio_buffer.speech_stopped`),
+   transcribes, runs the real conversation service, and streams
+   `response.audio_transcript.delta` + `response.audio.delta` back, closing with
+   `response.done` (it carries the turn `latency` record).
+
+The audio goes out as `pcm16` when the TTS provider returns WAV, and as its own
+container (`format: audio/mpeg`, …) when it does not: sending mp3 bytes labelled
+`pcm16` would only produce noise at the far end.
 
 ## 7. Signals to revisit
 
@@ -140,7 +165,8 @@ dependency.
 ## 8. Open questions
 
 - What is our real `e2e` today on DeepSeek/OpenAI-compatible providers vs their 2.01 s
-  Apple Silicon example? Nothing is instrumented yet; measure before comparing.
+  Apple Silicon example? The instrument is shipped (`GET /api/voice/metrics`); the number
+  still has to be read on a real call before any conclusion.
 - Does Silero VAD on CPU in the API worker fit the 4 GB install, or does it belong in the
   browser (ONNX/WASM) to keep the server thin?
 - Do we want codx-junior to *be* an OpenAI-compatible speech provider (API-keyed, billed)

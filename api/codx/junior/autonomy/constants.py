@@ -55,6 +55,11 @@ DEFAULT_COLUMNS = [COLUMN_INBOX, COLUMN_SCHEDULED, COLUMN_WORKING, COLUMN_DONE]
 SHIFT_COLUMN = COLUMN_WORKING
 SHIFT_DONE_COLUMN = COLUMN_DONE
 
+#: How many teammates a shift prompt describes; the rest are counted, not listed.
+#: The roster is context, not a report: past a handful of rows it stops being
+#: cheaper than asking ``team_management`` for the detail.
+MAX_PROMPT_TEAMMATES = 6
+
 #: Default cadence: once a day.
 DEFAULT_INTERVAL_MINUTES = 24 * 60
 MIN_INTERVAL_MINUTES = 5

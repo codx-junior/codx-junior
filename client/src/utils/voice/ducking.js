@@ -1,36 +1,60 @@
 /**
- * Noise handling rules for the voice call (ducking instead of interrupting).
+ * Noise handling rules for the voice call.
  *
- * Two detectors feed the call:
+ * Two different things happen while the assistant speaks, and they must never be
+ * confused with each other:
  *
- * 1. **SpeechRecognition** — understands words. Only this detector can decide
- *    that the user is *speaking*, so only it hands the turn over (barge-in).
- * 2. **Microphone level** — knows loudness but not meaning: a door, a fan or a
- *    chair is indistinguishable from a voice. It must never cut the answer.
- *    When it hears noise it ducks (lowers the assistant's own volume) and the
- *    answer keeps going; when the noise stops the volume is restored.
+ * 1. **The output volume is constant.** It does not go down because the room is
+ *    noisy: a call whose volume pumps up and down is harder to follow than one
+ *    that is occasionally loud, and a half-volume answer sounds broken. The
+ *    ducker is kept only as the single place every player gets its volume from,
+ *    and it now always returns `1` (`DUCK_VOLUME`), pinned by
+ *    `tests/voiceDucking.test.mjs`.
+ * 2. **Noise is gated, not answered.** `createNoiseGate` closes the microphone
+ *    path below the learned room floor, so a fan, an air conditioner or a
+ *    keyboard never looks like a voice, while a real voice above the floor opens
+ *    the gate in about 200 ms.
  *
- * The only exception is a browser with no recognizer at all: there the level
- * monitor is the sole way to interrupt, so a very loud, sustained signal still
- * hands the turn over (otherwise the call would be uninterruptible).
+ * Interruption rules:
+ *
+ * - **SpeechRecognition** understands words and hands over the seed of the
+ *   user's sentence, but it cannot be the only way to interrupt: while TTS is
+ *   playing it mostly transcribes the assistant itself (echo), so a user whose
+ *   first words collide with the answer would never be heard.
+ * - **Microphone level** (behind the gate) decides the *fact* that somebody is
+ *   talking, and it is what actually stops the answer. It requires a signal
+ *   clearly above the room floor, sustained for a fraction of a second — not the
+ *   loudest possible shout.
  *
  * Pure module (clock and output injected) so the rules are unit tested.
  */
 
-/** Volume applied while noise is around (35 % of the normal one). */
-export const DUCK_VOLUME = 0.35
-/** Noise must last this long before the volume goes down (spike immunity). */
+/** Volume the assistant always speaks at: constant, never ducked. */
+export const DUCK_VOLUME = 1
+/** Noise must last this long before it is reported (spike immunity). */
 export const DUCK_HOLD_MS = 160
-/** Quiet time before the normal volume comes back. */
+/** Quiet time before the noise episode is considered over. */
 export const DUCK_RESTORE_MS = 900
 /** Minimum level that counts as noise while the assistant speaks. */
 export const MIN_NOISE_LEVEL = 16
 /** Noise threshold above the learned ambient level. */
 export const NOISE_MARGIN = 6
-/** Level loud enough to interrupt when there is no speech recognizer. */
-export const LEVEL_ONLY_INTERRUPT_LEVEL = 46
-/** Sustained time required for that level-only interruption. */
-export const LEVEL_ONLY_INTERRUPT_MS = 900
+
+/** Gate opens this far above the learned room floor. */
+export const GATE_MARGIN = 8
+/** Signal must stay above the floor this long before the gate opens. */
+export const GATE_HOLD_MS = 200
+/** Quiet time before the gate closes again (hysteresis against pumping). */
+export const GATE_RELEASE_MS = 450
+/** Nothing below this level ever opens the gate, whatever the floor says. */
+export const MIN_GATE_LEVEL = 12
+
+/** Level loud enough to interrupt the assistant. */
+export const LEVEL_INTERRUPT_LEVEL = 30
+/** Margin above the room floor an interrupting voice must have. */
+export const LEVEL_INTERRUPT_SNR = 10
+/** Sustained time required before the level hands the turn over. */
+export const LEVEL_INTERRUPT_MS = 500
 
 /**
  * Level that counts as noise for a known ambient level.
@@ -68,55 +92,121 @@ export function micMonitoringAllowed({ muted = false, sessionStatus = 'active' }
 }
 
 /**
- * Whether a level-only signal is allowed to interrupt the assistant.
+ * Whether a level is allowed to interrupt the assistant.
  *
- * With a speech recognizer running the answer is always "no": the recognizer
- * decides, so noise can never cut the explanation. Without one, only a loud
- * signal sustained for a long time hands the turn over.
+ * Called with the level **after** the noise gate, so room noise has already been
+ * removed from the signal. A recognizer running in parallel no longer vetoes
+ * this: `hasRecognition` is accepted for call-site compatibility and ignored,
+ * because a recognizer that mostly transcribes the assistant must not make the
+ * call uninterruptible.
  *
  * @param {object} input
- * @param {number} input.level
- * @param {number} input.ambientLevel
- * @param {boolean} [input.hasRecognition]
+ * @param {number} input.level gated level
+ * @param {number} [input.ambientLevel] learned room floor
  * @param {number} [input.loudMs] how long the signal has been loud
  * @returns {boolean}
  */
-export function shouldInterruptFromLevel({
-  level,
-  ambientLevel = 0,
-  hasRecognition = true,
-  loudMs = 0
-} = {}) {
-  if (hasRecognition) return false
-  if (!isNoiseLevel(level, ambientLevel)) return false
-  return Number(level || 0) >= LEVEL_ONLY_INTERRUPT_LEVEL && Number(loudMs || 0) >= LEVEL_ONLY_INTERRUPT_MS
+export function shouldInterruptFromLevel({ level, ambientLevel = 0, loudMs = 0 } = {}) {
+  const value = Number(level || 0)
+  if (value < LEVEL_INTERRUPT_LEVEL) return false
+  if (value - Number(ambientLevel || 0) < LEVEL_INTERRUPT_SNR) return false
+  return Number(loudMs || 0) >= LEVEL_INTERRUPT_MS
 }
 
 /**
- * Noise ducker: lowers the assistant's own volume while noise is around and
- * restores it once the room is quiet again. It never stops playback.
+ * Noise gate for the microphone path.
+ *
+ * The gate is what keeps background noise out of the conversation: below the
+ * learned floor (plus `openMargin`) every sample is reported as `0`, so a fan, a
+ * street or a keyboard can neither open a turn nor interrupt the answer. It
+ * opens only after the signal stays above the floor for `holdMs` (a door slam is
+ * not a voice) and closes after `releaseMs` of quiet, which is what stops it
+ * from flickering between syllables.
  *
  * @param {object} [options]
- * @param {number} [options.duckVolume]
+ * @param {number} [options.openMargin]
+ * @param {number} [options.holdMs]
+ * @param {number} [options.releaseMs]
+ * @param {number} [options.minLevel]
+ * @param {() => number} [options.now]
+ * @returns {object}
+ */
+export function createNoiseGate({
+  openMargin = GATE_MARGIN,
+  holdMs = GATE_HOLD_MS,
+  releaseMs = GATE_RELEASE_MS,
+  minLevel = MIN_GATE_LEVEL,
+  now = () => Date.now()
+} = {}) {
+  const margin = Number(openMargin) || GATE_MARGIN
+  const hold = Math.max(0, Number(holdMs) || 0)
+  const release = Math.max(0, Number(releaseMs) || 0)
+  const floor = Number(minLevel) || 0
+  let opened = false
+  // `null`, not 0: an injected clock may legitimately read 0.
+  let aboveSince = null
+  let lastAboveAt = 0
+
+  function threshold(ambientLevel) {
+    return Math.max(floor, Number(ambientLevel || 0) + margin)
+  }
+
+  return {
+    /** Current threshold for a room floor (useful for diagnostics and tests). */
+    threshold,
+    isOpen() {
+      return opened
+    },
+    /**
+     * Filter one level sample.
+     * @param {number} level
+     * @param {number} [ambientLevel] learned room floor
+     * @returns {number} the level when the gate is open, otherwise 0.
+     */
+    filter(level, ambientLevel = 0) {
+      const value = Number(level || 0)
+      const at = now()
+      if (value >= threshold(ambientLevel)) {
+        if (aboveSince === null) aboveSince = at
+        lastAboveAt = at
+        if (!opened && at - aboveSince >= hold) opened = true
+      } else if (opened && at - lastAboveAt >= release) {
+        opened = false
+        aboveSince = null
+      }
+      return opened ? value : 0
+    },
+    reset() {
+      opened = false
+      aboveSince = null
+      lastAboveAt = 0
+    }
+  }
+}
+
+/**
+ * Volume holder for the assistant's own output. It tracks whether the room is
+ * noisy but **never attenuates**: `volume()` always returns `1`, so a call is
+ * heard at a constant level from the first sentence to the last.
+ *
+ * @param {object} [options]
+ * @param {number} [options.duckVolume] accepted for compatibility, clamped to 1.
  * @param {number} [options.restoreMs]
  * @param {() => number} [options.now]
- * @param {(volume: number) => void} [options.apply] called on every change.
+ * @param {(volume: number) => void} [options.apply] called when the state changes.
  * @param {(fn: Function, ms: number) => any} [options.setTimer]
  * @param {(handle: any) => void} [options.clearTimer]
  * @returns {object}
  */
 export function createNoiseDucker({
-  duckVolume = DUCK_VOLUME,
   restoreMs = DUCK_RESTORE_MS,
   now = () => Date.now(),
   apply = () => {},
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = handle => clearTimeout(handle)
 } = {}) {
-  const normalVolume = 1
-  const duckLevel = Math.min(1, Math.max(0.01, Number(duckVolume) || DUCK_VOLUME))
-  let ducked = false
-  // `null`, not 0: the injected clock may legitimately read 0.
+  const normalVolume = DUCK_VOLUME
+  let noisy = false
   let noiseSince = null
   let lastNoiseAt = 0
   let timer = null
@@ -128,15 +218,14 @@ export function createNoiseDucker({
     }
   }
 
-  function emit(volume) {
-    try { apply(volume) } catch (error) { /* a broken sink must not break the call */ }
+  function emit() {
+    try { apply(normalVolume) } catch (error) { /* a broken sink must not break the call */ }
   }
 
   function scheduleRestore() {
     clearRestore()
     timer = setTimer(() => {
       timer = null
-      // More noise arrived in the meantime: keep ducking and wait again.
       if (now() - lastNoiseAt < restoreMs) {
         scheduleRestore()
         return
@@ -147,59 +236,58 @@ export function createNoiseDucker({
 
   function restore() {
     clearRestore()
+    noisy = false
     noiseSince = null
     lastNoiseAt = 0
-    if (!ducked) return normalVolume
-    ducked = false
-    emit(normalVolume)
     return normalVolume
   }
 
   return {
-    /** Current volume multiplier. */
+    /** Current volume multiplier: always 1 (the volume never goes down). */
     volume() {
-      return ducked ? duckLevel : normalVolume
+      return normalVolume
     },
     isDucked() {
-      return ducked
+      return noisy
     },
     /**
-     * Report a level sample. Returns `true` when the volume is ducked.
+     * Report a level sample. Only the noise state is tracked; the volume stays
+     * at 1. Returns `true` while the room is considered noisy.
      * @param {number} level
      * @param {number} ambientLevel
      */
     noise(level, ambientLevel = 0) {
-      if (!isNoiseLevel(level, ambientLevel)) return ducked
+      if (!isNoiseLevel(level, ambientLevel)) return noisy
       const at = now()
       lastNoiseAt = at
       if (noiseSince === null) noiseSince = at
-      if (!ducked && at - noiseSince >= DUCK_HOLD_MS) {
-        ducked = true
-        emit(duckLevel)
+      if (!noisy && at - noiseSince >= DUCK_HOLD_MS) {
+        noisy = true
+        // Re-assert the constant volume: a player created in the meantime must
+        // still be at 1.
+        emit()
       }
-      if (ducked) scheduleRestore()
-      return ducked
+      if (noisy) scheduleRestore()
+      return noisy
     },
-    /**
-     * The user is really speaking: stop ducking, the caller takes over from
-     * here (it will stop playback as a barge-in).
-     */
+    /** The user is really speaking: end the noise episode. */
     speech() {
       return restore()
     },
     restore,
     reset() {
       clearRestore()
-      ducked = false
+      noisy = false
       noiseSince = null
       lastNoiseAt = 0
-      emit(normalVolume)
+      emit()
     }
   }
 }
 
 export default {
   createNoiseDucker,
+  createNoiseGate,
   isNoiseLevel,
   micMonitoringAllowed,
   noiseThreshold,

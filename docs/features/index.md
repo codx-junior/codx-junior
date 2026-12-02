@@ -95,6 +95,7 @@ product; each one has a "before enabling" note in the
 | Feature | Why it is hidden |
 | --- | --- |
 | [Autonomous agents (actors)](/features/autonomous-agents) | High-risk autonomy; needs budgets, pause switches and an audit trail first. |
+| [Autonomous teams](/features/autonomous-teams) | The team of profiles and users working together: who contacts whom, how work is handed over, and the business cases. |
 | [Autonomous tickets](/features/autonomous-tickets) | Depends on the agents and the ticket lifecycle. |
 | [Company tickets](/features/company-tickets) | The unattended delivery workbench; kanban covers planning in 0.0.1. |
 | [Company files and coworking spaces](/features/company-spaces) | Needs the workspace backend and a clear project-vs-company file model. |

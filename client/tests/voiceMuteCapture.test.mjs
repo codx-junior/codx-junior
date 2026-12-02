@@ -111,6 +111,47 @@ await test('a muted capture keeps the text for the next delivery', async () => {
   assert.deepEqual(collect.finals, ['y el audio del asistente'])
 })
 
+await test('a mute press stops the recognizer gently, so the assistant keeps speaking', async () => {
+  const collect = { finals: [], interims: [] }
+  const capture = newCapture(collect)
+  await capture.start()
+  const recognition = FakeRecognition.instances.at(-1)
+
+  capture.pause({ flush: true })
+
+  // `stop()` ends the recognition alone; `abort()` would tear the audio session
+  // down and cut the assistant's own voice (the reported "mute stops the
+  // assistant" defect).
+  assert.equal(recognition.stoppedWith, 'stop')
+})
+
+await test('a pause drops what the recognizer still emits instead of barging in', async () => {
+  const collect = { finals: [], interims: [] }
+  const capture = newCapture(collect)
+  await capture.start()
+  const recognition = FakeRecognition.instances.at(-1)
+
+  emitFinal(recognition, 'sube el volumen')
+  capture.pause({ flush: true })
+  assert.deepEqual(collect.finals, ['sube el volumen'])
+
+  // The handlers are detached: a late result cannot become a second turn nor
+  // a barge-in on the answer the assistant is speaking now.
+  assert.equal(recognition.onresult, null)
+  assert.equal(recognition.onend, null)
+  assert.deepEqual(collect.finals, ['sube el volumen'])
+})
+
+await test('ending the call still aborts the recognizer', async () => {
+  const collect = { finals: [], interims: [] }
+  const capture = newCapture(collect)
+  await capture.start()
+  const recognition = FakeRecognition.instances.at(-1)
+
+  capture.stop()
+  assert.equal(recognition.stoppedWith, 'abort')
+})
+
 if (failed) {
   console.error(`\n${failed} voice mute capture test(s) failed`)
   process.exit(1)

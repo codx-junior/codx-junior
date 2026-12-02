@@ -364,18 +364,9 @@
               class="text-[11px] font-medium text-error"
               title="Only your microphone is off: the assistant keeps working"
             >Mic off</span>
-            <!-- The way to stop the assistant: say “stop” or tap this button.
-                 It interrupts the live turn and never ends the call. -->
-            <button
-              v-if="assistantBusy"
-              class="btn btn-warning btn-sm gap-2"
-              title="Stop the assistant (you can also say “stop”)"
-              data-ui="voice-stop"
-              @click="$voice.stopAssistant()"
-            >
-              <i class="fa-solid fa-stop"></i>
-              <span class="hidden sm:inline">Stop</span>
-            </button>
+            <!-- Interrupting is the natural gesture: talk over the assistant
+                 (barge-in) or say “stop”. There is no separate Stop button — it
+                 duplicated what the microphone already does. -->
             <button
               class="btn btn-sm gap-2"
               title="Finish the task and continue in the chat"
@@ -738,13 +729,6 @@ export default {
         interim: this.$voice.interim,
         level: this.$voice.level
       })
-    },
-    // The assistant is generating or speaking: the Stop control is offered.
-    assistantBusy() {
-      return Boolean(
-        this.$voice.responding ||
-        ['thinking', 'speaking', 'transcribing'].includes(this.$voice.status)
-      )
     },
     barsActive() {
       return orbBarsActive(this.mood)

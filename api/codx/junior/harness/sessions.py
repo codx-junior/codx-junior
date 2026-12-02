@@ -545,6 +545,97 @@ class HarnessSessionService:
         descriptor = harness_descriptor(getattr(chat, "meta_data", None))
         return _workspace_mode(descriptor.get("workspace"))
 
+    def stop(self, session_id: str, *, reason: str = "") -> Dict[str, Any]:
+        """
+        Stop a session and RESET it so a new message can restart the work.
+
+        A harness session reads its phase from the chat (``task_process_state``
+        and ``pending_count``), so a turn that ends WITHOUT writing its final
+        state leaves the row saying "Working" while nothing executes: a message
+        queued when the background turn could not start, an interrupted turn
+        whose response stayed ``done=False``, or a process that died holding it.
+        Cancelling such a session did nothing (there is no turn to cancel), which
+        is why the stop button looked dead.
+
+        This closes every open response of the chat, cancels the durable turn
+        records so the recovery worker never restarts them, clears the transient
+        process state and returns the refreshed detail. Nothing is deleted: the
+        conversation is kept and the next message starts a fresh turn.
+
+        Args:
+            session_id: Session (= task chat) id.
+            reason: Error text stamped on the messages that are closed.
+
+        Returns:
+            The session detail, plus ``stopped``, ``stopped_turns`` and
+            ``closed_messages``.
+        """
+        from codx.junior.chat.turn_store import (
+            get_turn_store,
+            repair_incomplete_messages,
+        )
+
+        # Raises HarnessSessionError for an unknown/foreign session before any
+        # state is touched.
+        self.get(session_id)
+
+        manager = self._manager()
+        stopped_turns = 0
+        if self.codx_path:
+            try:
+                stopped_turns = get_turn_store(self.codx_path).cancel_chat(session_id)
+            except Exception as ex:  # pragma: no cover - defensive
+                logger.warning(
+                    "Harness session stop '%s': cannot cancel its turns: %s",
+                    session_id,
+                    ex,
+                )
+
+        closed = 0
+        chat = self._find(session_id)
+        if chat is not None:
+            # "Stop" must ALWAYS close the response: nobody else would write its
+            # final state, and until it is written the session stays `running`.
+            closed = repair_incomplete_messages(
+                chat,
+                manager,
+                error=reason or "The turn was stopped by the user",
+            )
+            # The transient fields the session list renders: recompute them from
+            # the repaired chat, so the sidebar row flips to its real phase
+            # instead of the stale `running` it was showing.
+            try:
+                messages = list(getattr(chat, "messages", None) or [])
+                visible = [
+                    message
+                    for message in messages
+                    if not getattr(message, "unsent", False)
+                    and not getattr(message, "hide", False)
+                ]
+                chat.pending_count = sum(
+                    1 for message in visible if getattr(message, "done", True) is False
+                )
+                if not chat.pending_count:
+                    chat.task_process_state = "idle"
+                    chat.task_process_error = ""
+                manager.save_chat(chat)
+            except Exception as ex:  # pragma: no cover - defensive
+                logger.debug(
+                    "Harness session stop '%s': cannot refresh its state: %s",
+                    session_id,
+                    ex,
+                )
+
+        detail = self.get(session_id)
+        detail["stopped"] = True
+        detail["stopped_turns"] = int(stopped_turns or 0)
+        detail["closed_messages"] = int(closed or 0)
+        try:
+            self._emit_session(SESSION_ACTION_CHANGED, session_id=session_id)
+        except Exception:  # pragma: no cover - the event is best effort
+            logger.debug("Harness session stop '%s': no event emitted", session_id)
+        return detail
+
     def archive(
         self,
         *,
@@ -1270,6 +1361,8 @@ class HarnessSessionService:
             # Never leave the checkout half-merged: the worktree keeps the work.
             _run_git_full(checkout, ["merge", "--abort"])
             detail = "; ".join(conflicts) if conflicts else (error or "git merge failed").strip()
+            # The worktree state is part of the row: announce it even on failure.
+            self._emit_session(SESSION_ACTION_UPDATED, session_id=session_id)
             return {
                 "status": "conflict" if conflicts else "error",
                 "branch": branch,
@@ -1289,6 +1382,9 @@ class HarnessSessionService:
             checkout, ["worktree", "remove", "--force", worktree_path]
         )
         _run_git_full(checkout, ["worktree", "prune"])
+        # The worktree is gone and the branch is merged: every open tab updates
+        # the row (git state included) without polling.
+        self._emit_session(SESSION_ACTION_UPDATED, session_id=session_id)
         return {
             "status": "merged",
             "branch": branch,

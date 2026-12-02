@@ -1,22 +1,19 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Project links
 //
-// One project == one URL: "${origin}/${companySlug}/workspace/${project_name}".
-// Switching project inside the app replaces the document with exactly that URL
-// (see layout/AppsSection.vue), so opening a project in a NEW browser tab only
+// One project == one URL: "${origin}/${project_name}/workspace".
+// The PROJECT is the root of a workspace URL, so a link never depends on the
+// company (nor on which company happens to be active). Switching project
+// inside the app replaces the document with exactly that URL (see
+// layout/AppsSection.vue), so opening a project in a NEW browser tab only
 // needs to reuse it.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { $storex } from '@/store'
-
 // Absolute URL of a project's workspace, or null when it can't be resolved.
-// The company is the root: /<companySlug>/workspace/<projectName>.
+// The project is the root: /<projectName>/workspace.
 export function projectUrl(project) {
   if (!project?.project_name) return null
-  const companySlug = $storex.company?.activeCompany?.slug ||
-    $storex.company?.defaultCompany?.slug
-  if (!companySlug) return null
-  return `${window.location.origin}/${encodeURIComponent(companySlug)}/workspace/${encodeURIComponent(project.project_name)}`
+  return `${window.location.origin}/${encodeURIComponent(project.project_name)}/workspace`
 }
 
 // Whether the event is the browser's "open in a new tab" gesture:

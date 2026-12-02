@@ -8,8 +8,8 @@
  * logo: it appears only while the app is booting, never in navigation or on a
  * content page.
  *
- * The art is the SOURCE, not the paint. It used to be rendered as a text
- * `<pre>`, which fails on a phone: a monospace cell advances more than the
+ * The art is the SOURCE, not the paint. It used to be rendered as a monospace
+ * text block, which fails on a phone: the cell advances more than the
  * `█` glyph inks (6.67px vs 4.88px at the 8px mobile clamp floor, measured in
  * Chrome), so neighbouring cells never touch and the mark reads as a dithered
  * grid instead of a solid ribbon; the cell box is also 1.2× taller than wide,

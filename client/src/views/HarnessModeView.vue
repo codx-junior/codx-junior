@@ -37,6 +37,9 @@ const selectedProfiles = ref([])
 const selectedModel = ref('')
 const creating = ref(false)
 const busy = ref(false)
+// A stop in flight: the session header keeps its spinner without disabling the
+// only control it has on a phone.
+const stopping = ref(false)
 const merging = ref(false)
 const mergeResult = ref(null)
 const actionError = ref('')
@@ -613,17 +616,27 @@ async function mergeSession() {
 }
 
 async function stopSession() {
-  const target = project.value
-  if (!activeSessionId.value || !target?.$api) return
-  busy.value = true
+  // Stop ALWAYS goes through, even when a follow-up send is in flight: the
+  // session may be stuck on a turn nobody is running, and that is exactly the
+  // case the button exists for.
+  if (!activeSessionId.value || stopping.value) return
+  stopping.value = true
   actionError.value = ''
   try {
-    await target.$api.chats.cancelMessage(null, activeSessionId.value)
+    // The harness endpoint cancels the turn AND closes the stuck one, so the
+    // row stops saying "Working" and the next message starts a fresh turn. A
+    // plain chat cancel could not rescue a session with no turn to cancel.
+    await $storex.harness.stopSession({ id: activeSessionId.value })
     await $storex.harness.loadSession({ id: activeSessionId.value, silent: true })
+    await refresh({ silent: true })
+    $storex.ui?.addNotification?.({
+      text: 'Task stopped. Send a new message to restart it.',
+      type: 'success'
+    })
   } catch (ex) {
     actionError.value = errorMessage(ex)
   } finally {
-    busy.value = false
+    stopping.value = false
   }
 }
 
@@ -719,7 +732,7 @@ watch(
           :detail="detail"
           :chat="chat"
           :loading="loadingSession"
-          :busy="busy"
+          :busy="busy || stopping"
           :merging="merging"
           :merge-result="mergeResult"
           @merge="mergeSession"

@@ -22,6 +22,8 @@ EXPECTED_ROUTES = {
     ("POST", "/media/episodes"),
     ("GET", "/media/episodes/{episode_id}"),
     ("GET", "/media/assets/{asset_id}"),
+    ("POST", "/media/animations"),
+    ("GET", "/media/animations/preview"),
 }
 
 
@@ -236,3 +238,58 @@ def test_asset_is_served_from_the_store(client):
 def test_asset_traversal_through_the_endpoint_is_rejected(client):
     response = client.get("/api/media/assets/..%2F..%2Fetc%2Fpasswd")
     assert response.status_code in (400, 404)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Animated channel
+# ─────────────────────────────────────────────────────────────────────────────
+
+ANIMATION_SCRIPT = {
+    "title": "How the answer travels",
+    "subtitle": "Chat -> tools -> animation",
+    "steps": ["Read the script", "Render the frames", "Loop the GIF"],
+    "step_frames": 2,
+    "frame_ms": 100,
+}
+
+
+def test_animation_endpoint_persists_and_reuses_the_asset(client):
+    pytest.importorskip("PIL")
+
+    first = client.post("/api/media/animations", json=ANIMATION_SCRIPT)
+    assert first.status_code == 200
+    body = first.json()
+    asset = body["asset"]
+    assert asset["mime"] == "image/gif"
+    assert asset["provider"] == "local-anim"
+    assert body["url"] == f"/api/media/assets/{asset['asset_id']}"
+    assert body["frames"] == 3 * 2 + 2
+    assert body["duration_ms"] == 800
+
+    served = client.get(body["url"])
+    assert served.status_code == 200
+    assert served.content.startswith(b"GIF8")
+
+    second = client.post("/api/media/animations", json=dict(ANIMATION_SCRIPT))
+    assert second.json()["asset"]["asset_id"] == asset["asset_id"]
+
+
+def test_animation_preview_streams_the_gif_without_storing_it(client):
+    pytest.importorskip("PIL")
+
+    response = client.get(
+        "/api/media/animations/preview",
+        params=[
+            ("title", "Loop it"),
+            ("steps", "one"),
+            ("steps", "two"),
+            ("format", "9:16"),
+            ("step_frames", "2"),
+        ],
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/gif"
+    assert response.content.startswith(b"GIF8")
+    assets_dir = media_api.store_for_project(client.project_dir).assets_dir
+    assert not list(assets_dir.rglob("*.gif"))

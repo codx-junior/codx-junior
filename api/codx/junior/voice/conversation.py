@@ -62,10 +62,31 @@ from codx.junior.voice.model import (
     VoiceInterruptRequest,
     VoiceSession,
 )
+from codx.junior.voice.latency import (
+    TurnTimer,
+    VoiceLatencyStore,
+    has_sentence,
+    latency_capabilities,
+)
 from codx.junior.voice.service import VoiceConversationService
 from codx.junior.voice.store import VoiceSessionStore
 
 logger = logging.getLogger(__name__)
+
+#: Live turn timers, keyed by the response message id. ``reply`` registers one
+#: and the finalizer that runs (completed, interrupted or failed) consumes it, so
+#: every path reports its latency without threading the object around.
+_TURN_TIMERS: Dict[str, "TurnTimer"] = {}
+
+#: Latency keys copied into ``Message.meta_data['conversation']['latency']``.
+LATENCY_META_KEYS = (
+    "stt_ms",
+    "llm_first_token_ms",
+    "llm_first_sentence_ms",
+    "generation_ms",
+    "e2e_ms",
+    "tts_ttfa_ms",
+)
 
 #: Chat / message metadata key of the interruption record.
 VOICE_INTERRUPTION_KEY = "voice_interruption"
@@ -683,6 +704,14 @@ def _active_turn(chat) -> Optional[ActiveConversationTurn]:
 # ---------------------------------------------------------------------------
 
 
+def _take_turn_timer(message_id: Optional[str]) -> Optional[TurnTimer]:
+    """Pop the timer registered for one response message."""
+    if not message_id:
+        return None
+    with _TURNS_LOCK:
+        return _TURN_TIMERS.pop(str(message_id), None)
+
+
 class ConversationService:
     """Generate one fluent, interruptible voice turn inside a normal chat."""
 
@@ -701,6 +730,12 @@ class ConversationService:
             session, store=self.store
         )
         self.ai_factory = ai_factory or self._default_ai
+        # Turn telemetry: one JSON line per turn, aggregated by /voice/metrics.
+        try:
+            self.latency = VoiceLatencyStore.for_settings(self.settings)
+        except Exception:  # noqa: BLE001 - telemetry is optional
+            logger.debug("Voice latency store is unavailable", exc_info=True)
+            self.latency = None
         self.max_tokens = _env_int(
             "CODX_JUNIOR_CONVERSATION_MAX_TOKENS",
             DEFAULT_MAX_TOKENS,
@@ -845,6 +880,12 @@ class ConversationService:
         reconnected mid-turn).
         """
         session, chat = self._session_and_chat(session_id)
+        timer = TurnTimer(
+            session_id=session.session_id,
+            chat_id=str(chat.id),
+            language=payload.language or session.language or "",
+            client_stt_ms=getattr(payload, "client_stt_ms", None),
+        )
         user_message = self._ensure_user_message(chat, payload, session)
         requested_profile = payload.profile or str(
             (session.meta or {}).get("profile") or ""
@@ -909,6 +950,8 @@ class ConversationService:
             if CANCELLATION_REGISTRY.get(key) is token:
                 CANCELLATION_REGISTRY.unregister(key)
             raise
+        with _TURNS_LOCK:
+            _TURN_TIMERS[str(message.doc_id)] = timer
         active = ActiveConversationTurn(
             chat_id=str(chat.id),
             message_id=str(message.doc_id),
@@ -932,6 +975,12 @@ class ConversationService:
             # is what keeps the message identical to what the provider streamed.
             streamed[0] = value
             message.content = value
+            # Two-stage mark while the answer streams: the first token is what the
+            # model produced, the first complete sentence is the earliest moment
+            # the player can start speaking (there is nothing to say before it).
+            timer.mark_first_token()
+            if timer.elapsed_ms("first_sentence") is None and has_sentence(value):
+                timer.mark_first_sentence()
             if (
                 not _is_current_generation(key, generation)
                 or read_interrupt(self.store, message.doc_id)
@@ -1035,6 +1084,14 @@ class ConversationService:
                 error=str(ex) or ex.__class__.__name__,
             )
         finally:
+            try:
+                pending = locals().get("message")
+                if pending is not None:
+                    self._record_latency(
+                        pending, interrupted=not bool(getattr(pending, "done", False))
+                    )
+            except Exception:  # noqa: BLE001 - telemetry never fails a turn
+                logger.debug("Voice conversation: latency record failed", exc_info=True)
             with _TURNS_LOCK:
                 current = _ACTIVE_TURNS.get(key)
                 if current is not None and current.token is token:
@@ -1186,6 +1243,7 @@ class ConversationService:
         )
         meta["conversation"] = conversation
         message.meta_data = meta
+        latency = self._record_latency(message)
         manager.update_message(chat=chat, message=message)
         self._record_turn(
             session_id=session.session_id,
@@ -1204,6 +1262,7 @@ class ConversationService:
             "session_id": session.session_id,
             "interrupted": False,
             "profile": (message.profiles or [""])[0],
+            "latency": latency,
             "model": getattr(result, "model", None)
             or (getattr(profiles[0], "llm_model", None) if profiles else None),
             "cost": message.cost,
@@ -1305,6 +1364,54 @@ class ConversationService:
             "error": error,
         }
 
+    def _record_latency(
+        self,
+        message: Message,
+        timer: Optional[TurnTimer] = None,
+        interrupted: bool = False,
+    ) -> Optional[dict]:
+        """Persist the latency of one turn once and return its report.
+
+        The report is written to the project latency log (aggregated by
+        ``GET /api/voice/metrics``) and copied into the message metadata, so the
+        transcript keeps how fast each answer was. Telemetry never fails a turn.
+        """
+        if message is None:
+            return None
+        turn = timer or _take_turn_timer(getattr(message, "doc_id", ""))
+        if turn is None or getattr(turn, "recorded", False):
+            return getattr(turn, "report", None)
+        turn.recorded = True
+        try:
+            report = turn.to_dict(
+                message_id=str(getattr(message, "doc_id", "") or ""),
+                interrupted=bool(interrupted),
+            )
+            turn.report = report
+            if self.latency is not None:
+                self.latency.record(report)
+            meta = dict(getattr(message, "meta_data", None) or {})
+            conversation = dict(meta.get("conversation") or {})
+            conversation["latency"] = {
+                key: report.get(key) for key in LATENCY_META_KEYS
+            }
+            meta["conversation"] = conversation
+            message.meta_data = meta
+            logger.info(
+                "Voice turn latency: chat=%s token=%.0fms sentence=%.0fms "
+                "e2e=%.0fms chars=%d interrupted=%s",
+                report.get("chat_id"),
+                report.get("llm_first_token_ms") or 0.0,
+                report.get("llm_first_sentence_ms") or 0.0,
+                report.get("e2e_ms") or 0.0,
+                report.get("chars") or 0,
+                report.get("interrupted"),
+            )
+            return report
+        except Exception:  # noqa: BLE001 - telemetry must never fail the turn
+            logger.debug("Could not record the voice turn latency", exc_info=True)
+            return None
+
     def _record_turn(
         self,
         *,
@@ -1373,4 +1480,5 @@ def conversation_capabilities() -> dict:
         ),
         "streaming": True,
         "interruptible": True,
+        "turn_latency": latency_capabilities(),
     }

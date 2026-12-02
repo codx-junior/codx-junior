@@ -3,7 +3,7 @@ import logging
 import subprocess
 from datetime import datetime, timedelta
 from threading import Lock, Thread
-from typing import Dict, Generator, List, Optional
+from typing import Dict, Generator, Iterable, List, Optional
 
 from codx.junior.profiling.profiler import profile_function
 from codx.junior.security.user_management import UserSecurityManager
@@ -68,23 +68,51 @@ GIT_WORKTREE_GITDIR_MARKER = "/worktrees/"
 # ``<repo>/.worktrees/<branch>``
 WORKTREE_FOLDER_NAME = ".worktrees"
 
+def codx_junior_checkout_path() -> str:
+    """
+    Absolute path of the codx-junior checkout this installation runs from.
+
+    The installer points ``CODX_JUNIOR_PATH``/``CODEX_PATH`` at the folder that
+    holds the running checkout (it may be mounted elsewhere than
+    ``<projects-root>/codx-junior``). An empty string means "unknown", and the
+    caller falls back to the legacy name-based rule.
+    """
+    for candidate in (
+        os.environ.get("CODX_JUNIOR_PATH"),
+        os.environ.get("CODEX_PATH"),
+    ):
+        value = str(candidate or "").strip()
+        if value and os.path.isdir(value):
+            return os.path.realpath(value)
+    return ""
+
+
 def is_project_visible(settings: CODXJuniorSettings) -> bool:
     """Return False for the codx-junior checkout and every child project.
 
-    CODX_JUNIOR_HIDDEN is the installer's --hidden flag. The old check only
-    matched "/codx-junior/" with a trailing slash, so the codx-junior project
-    root itself (for example ".../codx-junior") stayed visible.
+    CODX_JUNIOR_HIDDEN is the installer's --hidden flag. The check is anchored
+    on the running checkout (:func:`codx_junior_checkout_path`) instead of on a
+    ``/codx-junior/`` substring: that substring also matched an UNRELATED
+    project that merely lives in a folder named ``codx-junior`` (for example
+    ``.../codx-junior/codx-junior-it``), which made it disappear from the
+    project list and left the UI asking to pick a project again.
     """
     if not CODX_JUNIOR_HIDDEN:
         return True
-    path = (settings.codx_path or "").replace("\\", "/").rstrip("/")
+    raw = (
+        getattr(settings, "abs_project_path", None)
+        or getattr(settings, "codx_path", None)
+        or ""
+    )
+    path = os.path.realpath(str(raw).replace("\\", "/")) if str(raw).strip() else ""
     if not path:
         return True
-    return not (
-        path == "codx-junior"
-        or path.endswith("/codx-junior")
-        or "/codx-junior/" in path
-    )
+    checkout = codx_junior_checkout_path()
+    if checkout:
+        return not is_path_child_of(path, checkout) and path != checkout
+    # No checkout known: keep the historical rule, but only on the folder name
+    # itself, never on an ancestor that happens to be called codx-junior.
+    return os.path.basename(path) != "codx-junior"
 
 def get_projects_root_path() -> str:
     """
@@ -444,6 +472,46 @@ def find_all_user_projects(user: CodxUser) -> Generator[CODXJuniorProject, None,
                 **settings.__dict__,
                 "permissions": permissions,
             })
+
+
+def scope_to_isolation_scope(
+    settings: Optional[CODXJuniorSettings],
+    projects: Iterable[CODXJuniorSettings],
+) -> List[CODXJuniorSettings]:
+    """
+    Keep only the projects that live inside *settings*' isolation boundary.
+
+    This is THE single filter behind the "a project never sees another
+    project" rule: the active project plus its descendants plus the projects
+    linked to it (:meth:`CODXJuniorSettings.get_isolation_scope`), and nothing
+    else. Every surface that lists projects while a project is the active
+    context (tools, the project catalogue endpoint, reports) must go through
+    it, so a new call site cannot reintroduce the leak by accident.
+
+    Args:
+        settings: Active project. ``None`` means there is no project context,
+            so the caller gets the list untouched (bootstrap / project picker).
+        projects: Candidate projects.
+
+    Returns:
+        List[CODXJuniorSettings]: The candidates inside the scope, in the
+        order they were received.
+    """
+    candidates = [project for project in projects if project is not None]
+    if settings is None:
+        return candidates
+    allowed = set(settings.get_isolation_project_ids())
+    allowed_paths = {
+        getattr(project, "codx_path", "")
+        for project in settings.get_isolation_scope()
+    }
+    scoped: List[CODXJuniorSettings] = []
+    for project in candidates:
+        project_id = str(getattr(project, "project_id", "") or "")
+        codx_path = getattr(project, "codx_path", "")
+        if (project_id and project_id in allowed) or codx_path in allowed_paths:
+            scoped.append(project)
+    return scoped
 
 
 def get_project_dependencies(settings: CODXJuniorSettings) -> List[CODXJuniorSettings]:

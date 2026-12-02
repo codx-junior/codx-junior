@@ -251,10 +251,15 @@ const PROJECT_ROUTES = [
   { path: '/analytics', name: 'analytics', component: MetricsDashboard, meta: { feature: 'analytics' } }
 ]
 
-// The same route names, mounted under the company workspace prefix.
+// The PROJECT is the root of a workspace URL:
+//   /<projectName>/workspace/<screen>
+// so the first path segment always identifies the project being worked on.
+// The company-prefixed form (/<companySlug>/workspace/<projectName>/<screen>)
+// stays available as an alias for links and bookmarks created before.
 const ADVANCED_ROUTES = PROJECT_ROUTES.map(route => ({
   ...route,
-  path: `/:companySlug/workspace/:projectName${route.path}`
+  path: `/:projectName/workspace${route.path}`,
+  alias: `/:companySlug/workspace/:projectName${route.path}`
 }))
 
 // Return the RAW active project/company segments. vue-router encodes params
@@ -404,7 +409,10 @@ async function resolveLegacy(to: any) {
     target = null
   }
   target = target || $storex.company.defaultCompany
-  if (!target?.slug) return defaultHome()
+  // A project-first URL (/<projectName>/workspace) no longer needs a company
+  // slug: the guard resolves the company FROM the project. Bailing out here
+  // was what sent "/codx-junior-it" back to "/" and asked to pick a project.
+  if (!project?.project_name) return defaultHome()
 
   try {
     if ($storex.projects.activeProject?.project_id !== project.project_id) {
@@ -421,7 +429,8 @@ async function resolveLegacy(to: any) {
 
   let tail = segments.slice(1).join('/')
   if (tail.startsWith('management-dashboard')) tail = 'tasks'
-  const path = `/${target.slug}/workspace/${encodeURIComponent(project.project_name)}${
+  // The project is the URL root: /<projectName>/workspace[/<tail>].
+  const path = `/${encodeURIComponent(project.project_name)}/workspace${
     tail ? `/${tail}` : ''
   }`
   return withQuery(path, to.query)
@@ -609,6 +618,46 @@ router.beforeEach(async (to, _from) => {
         } catch {
           // The screen reports its own loading error.
         }
+      }
+    }
+  }
+
+  // Project-first URL (/<projectName>/workspace...): the project IS the URL
+  // root, so the company is resolved from the project instead of prefixing it.
+  if (!to.params.companySlug && to.params.projectName) {
+    await ensureProjectsLoaded()
+    const projectName = decodeURIComponent(String(to.params.projectName))
+    const project = ($storex.projects.allProjects || []).find(item =>
+      item.project_name === projectName || item.project_id === projectName
+    )
+    if (!project) return resolveLegacy(to)
+    await $storex.company.ensureLoaded().catch(() => {})
+    const visible = new Set(
+      ($storex.company.visibleProjectIds || []).map((id: any) => String(id))
+    )
+    if (visible.size && !visible.has(String(project.project_id))) {
+      $storex.ui?.addNotification?.({
+        text: `Project "${projectName}" is not available in this company`,
+        type: 'error'
+      })
+      return defaultHome()
+    }
+    const companies = $storex.company.companies || []
+    const company =
+      companies.find((item: any) =>
+        item.id === $storex.company.activeId && visible.has(String(project.project_id))
+      ) ||
+      companies.find((item: any) => item.is_default) ||
+      $storex.company.defaultCompany ||
+      companies[0]
+    if (company && $storex.company.activeId !== company.id) {
+      await $storex.company.select(company.id, { skipList: true })
+    }
+    if ($storex.projects.activeProject?.project_id !== project.project_id) {
+      try {
+        await $storex.projects.activeProjectChanged(project)
+      } catch {
+        // The screen reports its own loading error.
       }
     }
   }

@@ -389,3 +389,73 @@ def test_openai_models_lists_the_configured_backends(openai_client):
     ids = {model["id"] for model in response.json()["data"]}
     assert "fake-whisper" in ids
     assert "fake-tts" in ids
+
+
+def test_openai_models_reports_whether_a_key_is_required(openai_client, monkeypatch):
+    monkeypatch.delenv(voice_openai.VOICE_API_KEY_ENV, raising=False)
+    assert openai_client.get("/api/v1/audio/models").json()["auth"]["mode"] == "open"
+
+    monkeypatch.setenv(voice_openai.VOICE_API_KEY_ENV, "test-speech-key")
+    body = openai_client.get("/api/v1/audio/models").json()
+    assert body["auth"]["mode"] == "api_key"
+
+
+def test_openai_speech_requires_the_configured_api_key(openai_client, monkeypatch):
+    monkeypatch.setenv(voice_openai.VOICE_API_KEY_ENV, "test-speech-key")
+
+    response = openai_client.post("/api/v1/audio/speech", json={"input": "Hola"})
+
+    assert response.status_code == 401
+    error = response.json()["detail"]["error"]
+    assert error["code"] == "invalid_api_key"
+    assert "Authorization: Bearer" in error["message"]
+
+
+def test_openai_speech_accepts_the_configured_api_key(openai_client, monkeypatch):
+    monkeypatch.setenv(voice_openai.VOICE_API_KEY_ENV, "test-speech-key")
+
+    response = openai_client.post(
+        "/api/v1/audio/speech",
+        json={"input": "Hola"},
+        headers={"authorization": "Bearer test-speech-key"},
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"ID3fake"
+
+
+def test_openai_transcriptions_accepts_the_api_key_header(openai_client, monkeypatch):
+    monkeypatch.setenv(voice_openai.VOICE_API_KEY_ENV, "test-speech-key")
+
+    response = openai_client.post(
+        "/api/v1/audio/transcriptions",
+        headers={"x-api-key": "test-speech-key"},
+        files={"file": ("clip.wav", encode_wav(tone(200), 16000), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "hola desde el audio"
+
+
+def test_openai_speech_rejects_a_wrong_api_key(openai_client, monkeypatch):
+    monkeypatch.setenv(voice_openai.VOICE_API_KEY_ENV, "test-speech-key")
+
+    response = openai_client.post(
+        "/api/v1/audio/speech",
+        json={"input": "Hola"},
+        headers={"authorization": "Bearer not-the-key"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_openai_speech_rejects_an_unknown_personal_access_token(openai_client):
+    response = openai_client.post(
+        "/api/v1/audio/speech",
+        json={"input": "Hola"},
+        headers={"authorization": "Bearer cxj_pat_this_token_does_not_exist"},
+    )
+
+    assert response.status_code == 401
+    body = response.json()["detail"]["error"]
+    assert body["code"] in {"invalid_credentials", "missing_credentials"}

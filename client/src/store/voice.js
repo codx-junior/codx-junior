@@ -5,7 +5,7 @@ import { createMicLevelMonitor } from '@/utils/audioLevel'
 import { BARGE_WARMUP_MS, isAssistantEcho } from '@/utils/voice/bargeIn'
 import {
   createNoiseDucker,
-  isNoiseLevel,
+  createNoiseGate,
   micMonitoringAllowed,
   shouldInterruptFromLevel
 } from '@/utils/voice/ducking'
@@ -40,6 +40,7 @@ import {
 } from '@/utils/voice/mute'
 import { createVoicePlayer } from '@/utils/voice/player'
 import { createSpeechStream } from '@/utils/voice/streamingSpeech'
+import { createTurnTimer } from '@/utils/voice/turnTiming'
 import {
   watchAssistantReply
 } from '@/utils/voice/waitForReply'
@@ -58,6 +59,31 @@ import {
  */
 
 let capture = null
+
+// Client half of the latency record (utils/voice/turnTiming.js): only the
+// browser knows when the user stopped talking and when the first audio frame
+// was heard. Reported with `POST /api/voice/sessions/{id}/latency`, which is
+// what makes `e2e` comparable with an external speech pipeline.
+const turnTimer = createTurnTimer()
+// How long the server transcription of the last utterance took, in ms.
+let lastTranscribeMs = 0
+
+/**
+ * Send the browser-measured numbers of the current turn to the server.
+ *
+ * Fire and forget: telemetry must never delay or break a conversation, and a
+ * server without the route only logs a warning.
+ */
+function reportTurnLatency(state) {
+  const sessionId = state?.session?.session_id
+  const messageId = currentReplyMessage?.doc_id || undefined
+  const report = turnTimer.report()
+  turnTimer.reset()
+  if (!sessionId || !report) return
+  $storex.api.voice
+    .reportLatency(sessionId, { ...report, message_id: messageId })
+    .catch(error => console.warn('[voice] could not report the turn latency', error))
+}
 let player = null
 let timerInterval = null
 let initialized = false
@@ -86,8 +112,14 @@ let bargeRecognitionTimer = null
 let bargeWatchdog = null
 let bargeLevelStarting = false
 let currentSpeechText = ''
-// Noise never cuts the answer: while the room is loud the assistant lowers its
-// own volume (ducking) and keeps talking. Created lazily per call.
+// The sentence that is playing RIGHT NOW. Echo detection must compare the
+// recognizer against this one sentence, not against the whole answer: in a long
+// answer almost any short word the user says ("no", "para", "espera") also
+// appears somewhere, so a cumulative comparison swallowed real barge-ins.
+let currentSentenceText = ''
+// Noise never cuts the answer, and it never changes the volume either: the
+// assistant always speaks at the same level (see utils/voice/ducking.js).
+// Created lazily per call.
 let noiseDucker = null
 
 // ── Fluent conversation ──────────────────────────────────────────────────
@@ -530,6 +562,7 @@ function clearSpeechQueue() {
   speechQueueGeneration++
   speechQueue = []
   recentSpeechText = ''
+  currentSentenceText = ''
   if (speechWorker) {
     // The worker loop checks the generation and exits after the current await.
     speechWorker = null
@@ -640,7 +673,7 @@ function startBargeRecognition({ state, commit, dispatch }) {
       }
       heard = heard.trim()
       if (!heard) return
-      if (isAssistantEcho(heard, currentSpeechText)) {
+      if (isAssistantEcho(heard, currentSentenceText || currentSpeechText)) {
         // It is the assistant's own voice coming back from the speakers.
         return
       }
@@ -740,6 +773,13 @@ async function startLevelBargeMonitor({ state, commit, dispatch }) {
     let ambientSum = 0
     let ambientCount = 0
     let ambientLevel = 0
+    // The gate is what makes the level detector usable in a real room: below
+    // the learned floor nothing is reported at all, so a fan or a keyboard can
+    // never interrupt (and never open a turn).
+    const gate = createNoiseGate()
+    // A few frames are enough to learn the floor. A full second of warm-up was
+    // a second in which the answer could not be interrupted at all.
+    const warmupMs = Math.min(BARGE_WARMUP_MS, 350)
     bargeMonitor = createMicLevelMonitor({
       threshold: 9,
       pollMs: 80,
@@ -749,30 +789,29 @@ async function startLevelBargeMonitor({ state, commit, dispatch }) {
         // answer or start a turn while the user has muted it.
         if (!micMonitoringAllowed({ muted: state.muted, sessionStatus: state.session?.status })) return
         const elapsed = Date.now() - armedAt
-        if (elapsed < BARGE_WARMUP_MS) {
+        if (elapsed < warmupMs) {
           ambientSum += level
           ambientCount += 1
           ambientLevel = ambientCount ? ambientSum / ambientCount : 0
           return
         }
-        if (!isNoiseLevel(level, ambientLevel)) {
-          // Quiet again: the ducker restores the volume after its own delay.
+        // Everything below works on the GATED level: background noise is 0 here.
+        const gated = gate.filter(level, ambientLevel)
+        if (!gated) {
           loudSince = 0
           return
         }
         if (!loudSince) loudSince = Date.now()
         const loudMs = Date.now() - loudSince
-        // Noise is not speech: lower our own voice and keep explaining from
-        // where we were instead of stopping the conversation.
+        // Track the noise state only (the volume stays at 1, always).
         ensureNoiseDucker({ commit }).noise(level, ambientLevel)
-        // Only a browser without a speech recognizer can still hand the turn
-        // over from the level alone, and only for a loud sustained signal.
+        // A voice above the floor, sustained for half a second, hands the turn
+        // over even when the recognizer is busy transcribing the assistant.
         if (
           !bargeTriggered &&
           shouldInterruptFromLevel({
-            level,
+            level: gated,
             ambientLevel,
-            hasRecognition: Boolean(state.support?.speechRecognition),
             loudMs
           })
         ) {
@@ -1292,7 +1331,10 @@ export const actions = actionTree(
           language: state.language,
           serverTranscribe: serverStt
             ? async blob => {
+                const startedAt = Date.now()
                 const response = await $storex.api.voice.transcribe(blob, state.language)
+                // Sent with the next turn: only this path pays server STT.
+                lastTranscribeMs = Date.now() - startedAt
                 return response?.text || ''
               }
             : null,
@@ -1752,10 +1794,16 @@ export const actions = actionTree(
       // Prefer the speech recognizer: it is the engine that already works for
       // this user, and it does not depend on a second microphone stream (which
       // can be refused while SpeechRecognition holds the device).
-      if (state.support.speechRecognition && startBargeRecognition({ state, commit, dispatch })) {
-        return
-      }
+      // Both detectors run together, always. The recognizer understands words
+      // (it hands over the seed of the user's sentence) but it is unreliable
+      // while TTS plays — it mostly transcribes the assistant itself — so
+      // making it the only way to interrupt is what made the call impossible to
+      // cut. The gated microphone level guarantees the answer can be stopped.
+      const withRecognition =
+        state.support.speechRecognition &&
+        startBargeRecognition({ state, commit, dispatch })
       await startLevelBargeMonitor({ state, commit, dispatch })
+      if (withRecognition) console.debug('[voice] barge-in: recognition + gated level')
     },
 
     async handleBargeIn({ state, commit, dispatch }, { heard = '' } = {}) {
@@ -1820,6 +1868,7 @@ export const actions = actionTree(
       await dispatch('stopListening')
       const speechToken = ++speechGeneration
       currentSpeechText = preview
+      currentSentenceText = preview
       const currentPlayer = ensurePlayer()
       commit('setStatus', 'speaking')
       if (allowBargeIn && !state.muted) {
@@ -1943,6 +1992,12 @@ export const actions = actionTree(
       turnSettled = false
       const turn = ++conversationTurn
       currentReplyMessage = null
+      // The transcript is final here, so this is the instant the user stopped
+      // talking: the honest start of `e2e` (utils/voice/turnTiming.js).
+      const clientSttMs = lastTranscribeMs
+      lastTranscribeMs = 0
+      turnTimer.reset()
+      turnTimer.mark('utterance_end')
       // A turn that starts right after an interruption opens with the short
       // "coming back" phrase instead of the thinking one.
       const wasInterrupted = Boolean(state.interrupted)
@@ -2002,6 +2057,9 @@ export const actions = actionTree(
         // in the transcript instead of being narrated (utils/voice/visual.js).
         const turnProfile = await dispatch('routeTurnProfile', { text: value })
 
+        // The turn is about to be requested: the `tts_ttfa_ms` clock starts
+        // here, so the server stages and this one are comparable.
+        turnTimer.mark('reply_start')
         const requested = $storex.api.voice
           .reply(state.session.session_id, {
             user_message_id: userMessage.doc_id,
@@ -2009,7 +2067,8 @@ export const actions = actionTree(
             language: state.language,
             profile: turnProfile || state.profile || undefined,
             screen_path: window.location?.pathname || '',
-            screen_title: document.title || ''
+            screen_title: document.title || '',
+            client_stt_ms: clientSttMs || undefined
           })
           .then(() => {
             // Success: keep the race open. The watcher is the source of truth
@@ -2151,35 +2210,57 @@ export const actions = actionTree(
           commit('setStatus', 'speaking')
           if (policy.monitorBargeIn) dispatch('startBargeMonitor')
         }
-        while (
-          speechQueue.length &&
-          generation === speechQueueGeneration &&
-          state.session?.status === 'active'
-        ) {
-          const text = speechQueue.shift()
-          recentSpeechText = `${recentSpeechText} ${text}`.trim().slice(-600)
-          currentSpeechText = recentSpeechText
-          const serverAudio =
-            state.useServerVoice && state.capabilities?.synthesis?.available
-              ? async speech => {
-                  const blob = await $storex.api.voice.speech({
-                    text: speech,
-                    language: state.language,
-                    speed: 1
-                  })
-                  return blob
-                }
-              : null
-          try {
-            await ensurePlayer().speak(text, {
-              language: state.language,
-              serverAudio
-            })
-          } catch (error) {
-            console.warn('[voice] sentence playback failed', error)
+        // Sentences are HANDED to the player instead of awaited one by one. The
+        // player keeps a continuous queue, so the next sentence is already in
+        // the engine when the current one ends (no hole between them) and the
+        // server voice of the next one was requested while this one played.
+        // The batch is awaited before looking for more sentences, because a
+        // sentence that arrives during playback must not sit in the queue.
+        while (generation === speechQueueGeneration && state.session?.status === 'active') {
+          const batched = []
+          while (
+            speechQueue.length &&
+            generation === speechQueueGeneration &&
+            state.session?.status === 'active'
+          ) {
+            const text = speechQueue.shift()
+            recentSpeechText = `${recentSpeechText} ${text}`.trim().slice(-600)
+            currentSpeechText = recentSpeechText
+            currentSentenceText = text
+            const serverAudio =
+              state.useServerVoice && state.capabilities?.synthesis?.available
+                ? async speech => {
+                    const blob = await $storex.api.voice.speech({
+                      text: speech,
+                      language: state.language,
+                      speed: 1
+                    })
+                    return blob
+                  }
+                : null
+            // First audio of the turn: `mark` keeps the first value, so a second
+            // sentence cannot move it. The first sentence has nothing queued
+            // ahead of it, so hand-over is the instant the audio starts (to
+            // within a few milliseconds).
+            turnTimer.mark('first_audio')
+            batched.push(
+              ensurePlayer()
+                .enqueue(text, { language: state.language, serverAudio })
+                .then(result => {
+                  // `played: false` means a barge-in cancelled the sentence: it
+                  // was never heard, so it must not be reported as spoken (the
+                  // server needs the real cut-off point of the answer).
+                  if (result?.played === false) return
+                  spokenText = `${spokenText} ${text}`.trim()
+                  commit('setSpokenText', spokenText)
+                })
+                .catch(error => {
+                  console.warn('[voice] sentence playback failed', error)
+                })
+            )
           }
-          spokenText = `${spokenText} ${text}`.trim()
-          commit('setSpokenText', spokenText)
+          if (!batched.length) break
+          await Promise.all(batched)
         }
       } finally {
         speechWorker = null
@@ -2197,6 +2278,9 @@ export const actions = actionTree(
     async finishSpeechTurn({ state, commit, dispatch }) {
       if (!turnSettled || speechWorker || speechQueue.length) return
       stopBargeMonitor()
+      // The answer has been fully spoken: report what only the browser knows.
+      turnTimer.mark('playback_end')
+      reportTurnLatency(state)
       if (state.session?.status === 'active' && !state.muted) {
         commit('setStatus', 'listening')
         commit('setError', null)
@@ -2233,6 +2317,9 @@ export const actions = actionTree(
       dispatch('stopFillers')
       commit('setResponding', false)
       if (wasActive) commit('setInterrupted', true)
+      // A cut-in turn is still a measured turn: how far it got is the point.
+      turnTimer.setInterrupted(true)
+      reportTurnLatency(state)
 
       if (wasActive) {
         const payload = {

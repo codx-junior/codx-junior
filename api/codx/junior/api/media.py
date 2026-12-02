@@ -15,8 +15,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 
 from codx.junior.api import get_current_session
@@ -24,6 +24,13 @@ from codx.junior.engine import CODXJuniorSession
 from codx.junior.media.budget import BudgetGate
 from codx.junior.media.model import EpisodeIR, MediaJob, ProviderInfo
 from codx.junior.media.providers import default_image_registry
+from codx.junior.media.providers.animation_local import (
+    GIF_MIME,
+    LocalAnimationProvider,
+    frame_plan,
+    normalize_animation_request,
+    render_animation_gif,
+)
 from codx.junior.media.store import MediaStore
 
 logger = logging.getLogger(__name__)
@@ -190,3 +197,94 @@ async def get_asset(
     """Serve an asset file resolved inside the project store root."""
     path = asset_file(_store(session), asset_id)
     return FileResponse(path)
+
+
+@router.post("/animations")
+async def create_animation(
+    payload: Dict[str, Any] = Body(...),
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Dict[str, Any]:
+    """Render (or reuse) an animated explanation and return its stored asset.
+
+    The body is the animation script: ``title``, ``subtitle``, ``steps`` (an
+    ordered list), ``format`` (``16:9``/``9:16``), ``theme`` plus the optional
+    ``step_frames``/``frame_ms`` timing. Rendering is offline, free and
+    deterministic, and a repeated identical request returns the cached asset.
+    """
+    store = _store(session)
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400, detail="An animation payload must be a json object"
+        )
+
+    provider = LocalAnimationProvider()
+    if not provider.available():
+        raise HTTPException(
+            status_code=503,
+            detail="Pillow is not installed: the local animation provider cannot render",
+        )
+
+    try:
+        asset = provider.render(payload, store)
+    except Exception as ex:  # noqa: BLE001 - a render failure is a client error
+        logger.exception("Error rendering animation: %s", ex)
+        raise HTTPException(status_code=400, detail=f"Animation render failed: {ex}")
+
+    plan = frame_plan(normalize_animation_request(payload))
+    return {
+        "asset": asset.model_dump(mode="json"),
+        "url": f"/api/media/assets/{asset.asset_id}",
+        "frames": plan["frames"],
+        "duration_ms": plan["duration_ms"],
+        "steps": plan["steps"],
+    }
+
+
+@router.get("/animations/preview")
+async def preview_animation(
+    title: str = Query(default="", description="Headline of the animation"),
+    subtitle: str = Query(default="", description="Secondary line"),
+    steps: List[str] = Query(
+        default=[], description="Ordered step, repeated once per row"
+    ),
+    fmt: str = Query(default="16:9", alias="format", description="16:9 or 9:16"),
+    bg: str = Query(default="", description="Background colour (#rrggbb)"),
+    fg: str = Query(default="", description="Text colour (#rrggbb)"),
+    accent: str = Query(default="", description="Accent colour (#rrggbb)"),
+    step_frames: int = Query(default=0, description="Frames per step (2-40)"),
+    frame_ms: int = Query(default=0, description="Milliseconds per frame (40-500)"),
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Response:
+    """Render the animation inline as ``image/gif``.
+
+    Nothing is written to the store: the response is meant for an ``<img>``
+    (``<img src="/api/media/animations/preview?title=...&steps=a&steps=b">``),
+    so a human can see the animation without creating an asset.
+    """
+    theme = {
+        key: value
+        for key, value in (("bg", bg), ("fg", fg), ("accent", accent))
+        if value
+    }
+    request: Dict[str, Any] = {
+        "title": title,
+        "subtitle": subtitle,
+        "steps": steps,
+        "format": fmt,
+        "theme": theme,
+    }
+    if step_frames:
+        request["step_frames"] = step_frames
+    if frame_ms:
+        request["frame_ms"] = frame_ms
+
+    try:
+        content = render_animation_gif(request)
+    except RuntimeError as ex:
+        raise HTTPException(status_code=503, detail=str(ex))
+
+    return Response(
+        content=content,
+        media_type=GIF_MIME,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )

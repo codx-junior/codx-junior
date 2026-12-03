@@ -21,6 +21,7 @@ from codx.junior.security.workspace_api import (
     auth_error_detail,
 )
 from codx.junior.model.user import CodxUser, CodxUserLogin
+from codx.junior.security.user_roles import effective_role_payload
 from codx.junior.model.model import GlobalSettings
 from codx.junior.security.github_oauth import GitHubOAuth, GITHUB_CLIENTS
 
@@ -426,6 +427,20 @@ async def refresh_user_info(request: Request, user: CodxUser = Depends(get_authe
     user_dict = user.dict()
     user_dict["token_usage_today"] = usage_today
     user_dict["token_limits_today"] = limits_today
+
+    # The resolved role is what the shell reads to hide the sections the API
+    # refuses, and what the account screen reads to explain the limits. It is
+    # resolved defensively: an account must still load its profile when the role
+    # catalogue cannot be read.
+    try:
+        user_dict["role_profile"] = effective_role_payload(user)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "refresh_user_info: cannot resolve the role profile of %s: %s",
+            user.username,
+            exc,
+        )
+        user_dict["role_profile"] = None
 
     logger.info(
         "refresh_user_info: user=%s today=%s total_tokens=%d rules=%d",

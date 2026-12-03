@@ -13,12 +13,13 @@ import ProjectDetailt from '../ProjectDetailt.vue'
       @preview="$emit('preview-image', $event)"
     />
 
-    <!-- Loading state -->
-    <span class="loading loading-dots loading-md btn btn-sm" v-if="waiting"></span>
-
-    <div class="grow flex gap-2 items-end" v-else>
+    <!-- The selectors stay mounted while an answer streams: a busy composer
+         used to swap this whole row for a spinner, which left the model
+         selector unreachable until the response finished. Only the send action
+         is gated by `waiting` (see utils/composerToolbar.js). -->
+    <div class="grow flex gap-2 items-end">
       <!-- Selectors on the left -->
-      <div class="flex gap-2 items-center flex-wrap" v-if="!readOnly">
+      <div class="flex gap-2 items-center flex-wrap" v-if="layout.showSelectors">
         <!-- Project the message is addressed to.
              Messages can define their own project_id: the picker defaults to the
              chat's project and only overrides it when another project is chosen. -->
@@ -59,7 +60,7 @@ import ProjectDetailt from '../ProjectDetailt.vue'
       <div class="grow"></div>
 
       <!-- Action buttons -->
-      <div class="flex gap-2 items-center justify-end" v-if="!searching">
+      <div class="flex gap-2 items-center justify-end" v-if="layout.showActions">
         <!-- Voice note recorder.
              Kept outside the edit/normal branches so an ongoing recording is
              always visible and cancellable. The recording itself is owned by
@@ -121,6 +122,16 @@ import ProjectDetailt from '../ProjectDetailt.vue'
             <i class="fa-regular fa-circle-xmark"></i>
           </button>
         </template>
+
+        <!-- Waiting state: the loading dots stand where the send button is, so
+             an answer in flight cannot be requested twice. The selectors above
+             remain interactive on purpose. -->
+        <span
+          v-else-if="layout.showLoading"
+          class="loading loading-dots loading-md btn btn-sm"
+          role="status"
+          aria-label="Waiting for the answer"
+        ></span>
 
         <!-- Normal mode buttons -->
         <template v-else>
@@ -258,6 +269,7 @@ import ProjectDetailt from '../ProjectDetailt.vue'
 
 <script>
 import ChatImageCarousel from './ChatImageCarousel.vue'
+import { composerToolbarLayout } from '@/utils/composerToolbar.js'
 
 export default {
   components: {
@@ -302,6 +314,16 @@ export default {
   computed: {
     isMobile() {
       return this.$ui.isMobile
+    },
+    // Visibility of the toolbar sections. While the assistant answers, the
+    // selectors stay usable and only the send action becomes the loader (see
+    // utils/composerToolbar.js for the rule and its tests).
+    layout() {
+      return composerToolbarLayout({
+        waiting: this.waiting,
+        searching: this.searching,
+        readOnly: this.readOnly
+      })
     },
     // Message project when present, chat project otherwise: everything this
     // toolbar resolves (picker, file browsing) must follow the same target.

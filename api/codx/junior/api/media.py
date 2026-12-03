@@ -22,6 +22,16 @@ from pydantic import ValidationError
 from codx.junior.api import get_current_session
 from codx.junior.engine import CODXJuniorSession
 from codx.junior.media.budget import BudgetGate
+from codx.junior.media.channels import (
+    DOOR_PURPOSES,
+    DOORS,
+    PAGE_CSP,
+    POSTER_MIME,
+    describe_channels,
+    page_headers,
+    resolve_channel,
+    sealed_filename,
+)
 from codx.junior.media.model import EpisodeIR, MediaJob, ProviderInfo
 from codx.junior.media.providers import default_image_registry
 from codx.junior.media.providers.animation_local import (
@@ -30,6 +40,14 @@ from codx.junior.media.providers.animation_local import (
     frame_plan,
     normalize_animation_request,
     render_animation_gif,
+)
+from codx.junior.media.providers.html_page import (
+    PAGE_MIME,
+    LocalPageProvider,
+    extract_page_script,
+    normalize_page_request,
+    page_stats,
+    render_page_poster_png,
 )
 from codx.junior.media.store import MediaStore
 
@@ -44,6 +62,15 @@ MAX_QUEUE_JOBS = 50
 #: An asset id is a content hash; anything with a separator cannot be served
 ASSET_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
+#: A page is a document, so it is served from an opaque origin: the sandbox
+#: directive drops cookies and storage, and the policy forbids every network
+#: fetch, so a page can never call home (no exfiltration through an asset).
+#: The policy itself lives in :mod:`codx.junior.media.channels`, so the served
+#: headers and the declared door profiles can never disagree.
+PAGE_HEADERS = {
+    **page_headers(),
+    "Cache-Control": "private, max-age=60",
+}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -288,3 +315,211 @@ async def preview_animation(
         media_type=GIF_MIME,
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+@router.post("/pages")
+async def create_page(
+    payload: Dict[str, Any] = Body(...),
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Dict[str, Any]:
+    """Render (or reuse) a rich html report page and return its stored asset.
+
+    The body is the page script: ``title``, ``subtitle``, ``kicker``, ``meta``
+    pairs and ``sections`` (``text``/``kpis``/``steps``/``bars``/``table``/
+    ``callout``). The ``{title, subtitle, steps[]}`` shorthand of the GIF
+    channel is accepted too and expands into a single steps section, so the same
+    script yields both channels. Rendering is offline, free and deterministic:
+    an identical request returns the cached asset id.
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400, detail="A page payload must be a json object"
+        )
+
+    store = _store(session)
+    provider = LocalPageProvider()
+    try:
+        asset = provider.render(payload, store)
+    except Exception as ex:  # noqa: BLE001 - a render failure is a client error
+        logger.exception("Error rendering page: %s", ex)
+        raise HTTPException(status_code=400, detail=f"Page render failed: {ex}")
+
+    poster = provider.render_poster(payload, store)
+    params = normalize_page_request(payload)
+    return {
+        "asset": asset.model_dump(mode="json"),
+        "url": f"/api/media/pages/{asset.asset_id}",
+        "script_url": f"/api/media/pages/{asset.asset_id}/script",
+        "poster_url": (
+            f"/api/media/assets/{poster.asset_id}" if poster is not None else None
+        ),
+        "poster": poster.model_dump(mode="json") if poster is not None else None,
+        "bytes": asset.bytes,
+        "sha256": asset.sha256,
+        "doors": describe_channels(asset, poster=poster),
+        **page_stats(params),
+    }
+
+
+def _page_content(store: MediaStore, asset_id: str) -> bytes:
+    """Bytes of a stored page asset; 404 when it is not a page."""
+    path = asset_file(store, asset_id)
+    content = Path(path).read_bytes()
+    if not content.lstrip()[:15].lower().startswith(b"<!doctype html"):
+        raise HTTPException(status_code=404, detail="The asset is not a page")
+    return content
+
+
+@router.get("/pages/{asset_id}")
+async def get_page(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Response:
+    """Serve a stored page as a sandboxed document (the 'live' door)."""
+    content = _page_content(_store(session), asset_id)
+    return Response(content=content, media_type=PAGE_MIME, headers=PAGE_HEADERS)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Channels: the doors a stored projection is delivered through
+#
+# The profile is resolved from the asset, never from the caller: a surface asks
+# for a door by name (chat, poster, print, sealed, data, file) and gets the
+# bytes, the framing and the headers it can actually render. See
+# :mod:`codx.junior.media.channels`.
+# ─────────────────────────────────────────────────────────────────────────────
+
+#: Content addressed assets never change: a re-render is the same id.
+IMMUTABLE = "private, max-age=31536000, immutable"
+
+
+@router.get("/channels")
+async def list_channels(
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Dict[str, Any]:
+    """Catalogue of the doors a projection can be delivered through."""
+    return {
+        "doors": [{"door": door, "purpose": DOOR_PURPOSES[door]} for door in DOORS]
+    }
+
+
+def _page_probe(asset_id: str) -> Dict[str, Any]:
+    """Minimal asset description used to resolve a door of a stored page."""
+    return {"asset_id": asset_id, "kind": "page", "mime": PAGE_MIME}
+
+
+def _page_poster_bytes(store: MediaStore, asset_id: str) -> bytes:
+    """Poster of a stored page, rendered from its embedded script.
+
+    Deterministic (the script is the only input), so no side index is needed:
+    any holder of the asset id asks for the still frame and gets the same frame
+    the page declares for print.
+    """
+    try:
+        script = extract_page_script(_page_content(store, asset_id))
+    except ValueError as ex:
+        raise HTTPException(status_code=404, detail=str(ex))
+    try:
+        return render_page_poster_png(script)
+    except RuntimeError as ex:
+        raise HTTPException(status_code=503, detail=str(ex))
+
+
+@router.get("/pages/{asset_id}/poster")
+async def get_page_poster(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Response:
+    """The declared still frame of a page (the 'poster' door)."""
+    content = _page_poster_bytes(_store(session), asset_id)
+    profile = resolve_channel(_page_probe(asset_id), "poster")
+    headers = {
+        **profile.headers,
+        "Cache-Control": IMMUTABLE,
+        "X-CXJ-Door": "poster",
+    }
+    return Response(content=content, media_type=POSTER_MIME, headers=headers)
+
+
+@router.get("/pages/{asset_id}/chat")
+async def get_page_chat(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Response:
+    """The chat form of a page: the poster plus a link to the live document."""
+    content = _page_poster_bytes(_store(session), asset_id)
+    profile = resolve_channel(_page_probe(asset_id), "chat")
+    headers = {
+        **profile.headers,
+        "Cache-Control": IMMUTABLE,
+        "X-CXJ-Door": "chat",
+        "Link": f'</api/media/pages/{asset_id}>; rel="alternate"; '
+        'title="live report"',
+    }
+    return Response(content=content, media_type=POSTER_MIME, headers=headers)
+
+
+@router.get("/pages/{asset_id}/print")
+async def get_page_print(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Response:
+    """The document opened for paper/PDF (the 'print' door).
+
+    Same bytes as the live door: the print profile lives in the document, so the
+    page stops its own motion and restates the end state when printed.
+    """
+    content = _page_content(_store(session), asset_id)
+    profile = resolve_channel(_page_probe(asset_id), "print")
+    headers = {**profile.headers, "X-CXJ-Door": "print"}
+    return Response(content=content, media_type=PAGE_MIME, headers=headers)
+
+
+@router.get("/pages/{asset_id}/sealed")
+async def get_page_sealed(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Response:
+    """The self-contained download of a page (the 'sealed' door).
+
+    The document embeds its script and requests nothing, so the file opens
+    offline: this is the door for the attendee who leaves the building.
+    """
+    content = _page_content(_store(session), asset_id)
+    profile = resolve_channel(_page_probe(asset_id), "sealed")
+    headers = {
+        **profile.headers,
+        "X-CXJ-Door": "sealed",
+        "Content-Disposition": profile.disposition,
+    }
+    return Response(content=content, media_type=PAGE_MIME, headers=headers)
+
+
+@router.get("/pages/{asset_id}/data")
+async def get_page_data(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Dict[str, Any]:
+    """The script as JSON (the 'data' door; `/script` stays as an alias)."""
+    content = _page_content(_store(session), asset_id)
+    try:
+        return extract_page_script(content)
+    except ValueError as ex:
+        raise HTTPException(status_code=404, detail=str(ex))
+
+
+@router.get("/pages/{asset_id}/script")
+async def get_page_script(
+    asset_id: str,
+    session: CODXJuniorSession = Depends(get_current_session),
+) -> Dict[str, Any]:
+    """Return the script embedded in a page (the 'data' door).
+
+    The page is a projection of a text script, so the projection is reversible:
+    a consumer that cannot render html still gets the numbers and the structure.
+    """
+    content = _page_content(_store(session), asset_id)
+    try:
+        return extract_page_script(content)
+    except ValueError as ex:
+        raise HTTPException(status_code=404, detail=str(ex))

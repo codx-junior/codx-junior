@@ -24,6 +24,8 @@
 #   --no-wait         print the URL without waiting for the health check
 #   --down            stop the stack, keep projects and settings
 #   --purge           stop and delete the settings/analytics volumes
+#   --rebuild-all      stop, migrate the ownership to the 1000:1000 identity,
+#                      rebuild and recreate (needed once by an older instance)
 #   --logs            follow the container logs
 #   -h, --help        this help
 #
@@ -50,6 +52,7 @@ PROJECTS="${CODX_JUNIOR_PROJECTS_PATH:-}"
 RELOAD="${CODX_JUNIOR_API_RELOAD:-}"
 
 DO_BUILD=0
+DO_REBUILD_ALL=0
 DO_DOWN=0
 DO_PURGE=0
 DO_LOGS=0
@@ -58,6 +61,10 @@ NO_WAIT=0
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# shellcheck source=scripts/identity.sh
+source "${ROOT}/scripts/identity.sh"
+read -r IDENTITY_UID IDENTITY_GID < <(codx_identity_resolve)
 
 usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
@@ -76,6 +83,7 @@ while [[ $# -gt 0 ]]; do
         --port|-P)      need "$@"; PORT="$2"; shift 2 ;;
         --projects)     need "$@"; PROJECTS="$2"; shift 2 ;;
         --build)        DO_BUILD=1; shift ;;
+        --rebuild-all)  DO_REBUILD_ALL=1; shift ;;
         --reload)       RELOAD=1; shift ;;
         --no-wait)      NO_WAIT=1; shift ;;
         --down)         DO_DOWN=1; shift ;;
@@ -128,6 +136,64 @@ if [[ -n "${PROJECTS}" ]]; then set_env_var CODX_JUNIOR_PROJECTS_PATH "${PROJECT
 if [[ -n "${RELOAD}" ]];   then set_env_var CODX_JUNIOR_API_RELOAD "${RELOAD}"; fi
 
 # --- lifecycle actions need no AI provider ----------------------------------
+if [[ "${DO_REBUILD_ALL}" -eq 1 ]]; then
+    # The identity migration of an instance that predates the 1000:1000 change.
+    # Settings and analytics are NAMED VOLUMES and the entrypoint claims them at
+    # start, so only the two HOST paths are migrated here.
+    REBUILD_PROJECTS="$(get_env_var CODX_JUNIOR_PROJECTS_PATH)"
+    REBUILD_PROJECTS="${REBUILD_PROJECTS:-./projects}"
+    case "${REBUILD_PROJECTS}" in
+        /*) ;;
+        *)  REBUILD_PROJECTS="${DEMO}/${REBUILD_PROJECTS}" ;;
+    esac
+
+    log "Rebuilding the dev stack for identity ${IDENTITY_UID}:${IDENTITY_GID}"
+    log "1/5 stopping the stack"
+    compose down --remove-orphans || true
+
+    log "2/5 migrating the ownership of the checkout and the projects folder"
+    bash "${ROOT}/scripts/fix_permissions.sh" --apply "${ROOT}" "${REBUILD_PROJECTS}" \
+        || warn "some paths could not be migrated; see the report above"
+
+    log "3/5 rebuilding ${IMAGE} (bakes this checkout's entrypoint, the one that drops root)"
+    compose build || die "the image build failed; the previous image is still there"
+
+    log "4/5 recreating the container"
+    compose up -d --force-recreate --remove-orphans
+
+    log "5/5 verifying the identity"
+    STATUS="starting"
+    for _ in $(seq 1 90); do
+        STATUS="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' "${CONTAINER}" 2>/dev/null || echo missing)"
+        [[ "${STATUS}" == "healthy" ]] && break
+        if [[ "${STATUS}" == "unhealthy" || "${STATUS}" == "exited" || "${STATUS}" == "missing" ]]; then
+            compose logs --tail 60 || true
+            die "codx-junior did not start after the rebuild (${STATUS}). Logs above."
+        fi
+        sleep 2
+    done
+    RUNNING_UID="$(codx_identity_container_uid "${CONTAINER}" || true)"
+    if [[ "${RUNNING_UID}" != "${IDENTITY_UID}" ]]; then
+        die "the stack runs as uid ${RUNNING_UID:-(unknown)}, expected ${IDENTITY_UID}:${IDENTITY_GID}"
+    fi
+    log "Identity ok: supervisord runs as ${IDENTITY_UID}:${IDENTITY_GID}"
+
+    cat <<REBUILT
+
+=============================================================================
+ codx-junior dev migrated to ${IDENTITY_UID}:${IDENTITY_GID}
+
+   Web UI  : http://localhost:$(get_env_var CODX_JUNIOR_WEB_PORT | sed 's/^$/19981/')
+   Source  : ${ROOT}   owned by ${IDENTITY_UID}:${IDENTITY_GID}
+   Projects: ${REBUILD_PROJECTS}
+
+   ./dev-install.sh --logs    follow the container logs
+   ./dev-install.sh --down    stop (projects and settings are kept)
+=============================================================================
+REBUILT
+    exit 0
+fi
+
 if [[ "${DO_PURGE}" -eq 1 ]]; then
     warn "Deleting the settings and analytics volumes (projects are kept)"
     compose down -v --remove-orphans
@@ -188,6 +254,13 @@ export CODX_JUNIOR_BUILD_REF="${CODX_JUNIOR_BUILD_VERSION}"
 if [[ "${DO_BUILD}" -eq 1 ]] || ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
     log "Building ${IMAGE} (first run: a few minutes)"
     compose build
+elif ! codx_identity_image_has_entrypoint "${IMAGE}"; then
+    # Dockerfile.dev COPYs the entrypoint at build time: an image built before the
+    # 1000:1000 change carries the ROOT-era script, and recreating the container
+    # would re-run it. Reusing it is the one case the cache must not cover.
+    warn "${IMAGE} predates the ${IDENTITY_UID}:${IDENTITY_GID} identity (its entrypoint runs as root)"
+    log "Rebuilding ${IMAGE} once so the entrypoint of this checkout is baked in"
+    compose build
 fi
 
 # --- start -------------------------------------------------------------------
@@ -231,6 +304,7 @@ cat <<DONE
    Projects: ${PROJECTS_PATH}
    Settings: ${ENV_FILE#"${ROOT}/"}
    Source  : ${ROOT} (mounted live; reload: ${FINAL_RELOAD})
+   Identity: ${IDENTITY_UID}:${IDENTITY_GID}  (the container does not run as root)
 
    ./dev-install.sh --logs      follow the container logs
    ./dev-install.sh --reload    restart with uvicorn --reload

@@ -1,7 +1,3 @@
-<script setup>
-import moment from 'moment'
-</script>
-
 <template>
   <div class="flex h-full w-full min-w-0 flex-col" style="transition: width 0.2s">
 
@@ -117,7 +113,7 @@ import moment from 'moment'
             <div class="flex-1 min-w-0">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-sm font-medium truncate">{{ chat.name }}</span>
-                <span class="text-[10px] text-base-content/50 shrink-0 tabular-nums">{{ formatTime(chat.updated_at) }}</span>
+                <span class="text-[10px] text-base-content/50 shrink-0 tabular-nums">{{ formatTime(chat) }}</span>
               </div>
               <div class="text-[11px] text-base-content/50 truncate mt-0.5">
                 {{ getSnippet(chat) }}
@@ -137,6 +133,12 @@ import moment from 'moment'
 </template>
 
 <script>
+import {
+  channelActivityTime,
+  channelSnippet,
+  formatChannelTime
+} from '@/utils/channelPreview'
+
 export default {
   props: {
     groups: { type: Array, default: () => [] },
@@ -174,22 +176,13 @@ export default {
       if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase()
       return name.substring(0, 2).toUpperCase()
     },
-    formatTime(date) {
-      if (!date) return ''
-      const m = moment(date)
-      const now = moment()
-      if (now.diff(m, 'days') === 0) return m.format('HH:mm')
-      if (now.diff(m, 'days') === 1) return 'Yesterday'
-      if (now.diff(m, 'days') < 7) return m.format('ddd')
-      return m.format('DD/MM/YY')
+    // Timestamp and last message come from the shared channel preview helpers,
+    // so the drawer and the mobile channel home describe a channel the same way
+    formatTime(chat) {
+      return formatChannelTime(channelActivityTime(chat))
     },
     getSnippet(chat) {
-      if (!chat.messages?.length) return 'No messages'
-      const last = [...chat.messages].reverse().find(m => m.content && !m.hide)
-      if (!last) return 'No messages'
-      const prefix = last.user ? `${last.user}: ` : ''
-      const text = last.content || ''
-      return prefix + (text.length > 50 ? text.slice(0, 50) + '…' : text)
+      return channelSnippet(chat)
     }
   }
 }

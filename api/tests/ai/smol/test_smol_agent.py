@@ -17,6 +17,11 @@ from langchain.messages import AIMessage, HumanMessage
 
 from codx.junior.ai.smol.smol_agent import SmolAgent, CANCELLED_MESSAGE
 from codx.junior.ai.cancellation import CancelledError
+from codx.junior.model.ai_model import (
+    AISettings,
+    AILLMModelSettings,
+    coerce_temperature,
+)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -771,6 +776,75 @@ class TestSmolAgentBasicChat:
         call_kwargs = mock_openai_client.chat.completions.create.call_args[1]
         assert "temperature" in call_kwargs
         assert call_kwargs["temperature"] == 0.7
+
+    @pytest.mark.asyncio
+    async def test_temperature_omitted_when_none(
+        self,
+        smol_agent,
+        mock_openai_client,
+        mock_run_context,
+        sample_messages,
+        sample_config,
+        mock_analytics,
+    ):
+        """Regression: a model stored with ``temperature=null`` must not crash.
+
+        ``float(None)`` used to abort the whole turn with ``float() argument
+        must be a string or a real number, not 'NoneType'``.
+        """
+        # Arrange
+        stream_chunks = [
+            make_openai_chunk(content="Test"),
+            make_openai_chunk(finish_reason="stop"),
+        ]
+        mock_openai_client.chat.completions.create.return_value = stream_chunks
+        smol_agent.llm_settings.temperature = None
+
+        with patch(
+            "codx.junior.ai.smol.smol_agent._get_analytics",
+            return_value=mock_analytics,
+        ):
+            with patch(
+                "codx.junior.ai.smol.smol_agent.AgentRunContext",
+                return_value=mock_run_context,
+            ):
+                # Act (must not raise)
+                await smol_agent.chat(sample_messages, config=sample_config)
+
+        # Assert: the field is simply not sent
+        call_kwargs = mock_openai_client.chat.completions.create.call_args[1]
+        assert "temperature" not in call_kwargs
+
+    @pytest.mark.parametrize("raw", [None, "", "   ", "abc", False])
+    def test_temperature_omitted_when_unusable(self, smol_agent, raw):
+        """A missing or invalid temperature is never forwarded to the model."""
+        smol_agent.llm_settings.temperature = raw
+        assert "temperature" not in smol_agent._build_request_kwargs([])
+
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [(0, None), (0.0, None), (0.7, 0.7), ("0.3", 0.3), (1, 1.0)],
+    )
+    def test_temperature_sent_only_when_positive(self, smol_agent, raw, expected):
+        """Only a positive temperature reaches the request kwargs."""
+        smol_agent.llm_settings.temperature = raw
+        kwargs = smol_agent._build_request_kwargs([])
+        if expected is None:
+            assert "temperature" not in kwargs
+        else:
+            assert kwargs["temperature"] == expected
+
+    @pytest.mark.parametrize("raw", [None, "", "abc", -1, True])
+    def test_coerce_temperature_ignores_unusable_values(self, raw):
+        """The shared coercion helper returns None for anything unusable."""
+        assert coerce_temperature(raw) is None
+
+    def test_model_settings_accept_null_temperature(self):
+        """A stored null/blank temperature stays valid instead of raising."""
+        assert AILLMModelSettings(temperature=None).temperature is None
+        assert AILLMModelSettings(temperature="").temperature is None
+        assert AILLMModelSettings(temperature="0.5").temperature == 0.5
+        assert AISettings(temperature=None).temperature is None
 
     @pytest.mark.asyncio
     async def test_analytics_fallback_when_no_provider_usage(

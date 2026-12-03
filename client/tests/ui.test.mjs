@@ -90,6 +90,20 @@ test('closeFileViewer clears the dialog', () => {
   assert.equal(state.filePreview, null)
 })
 
+test('visited projects are remembered in the persisted UI snapshot', () => {
+  assert.match(source, /recentProjectIds: \[\],/, 'the list starts empty')
+  assert.match(source, /setRecentProjectIds\(state, projectIds\) \{/, 'one mutation owns the list')
+  assert.match(
+    source,
+    /recordProjectVisit\(_, projectId\) \{[\s\S]{0,320}?setRecentProjectIds\(\[id, \.\.\.current\.filter\(item => item !== id\)\]\)/,
+    'a visit moves the project to the head of the list, without duplicates'
+  )
+  // Persisted with the rest of the UI state: the snapshot spreads the state, so
+  // the list survives a reload without its own storage key.
+  assert.match(source, /const data = \{\n\s+\.\.\.state,/)
+  assert.match(source, /localStorage\.setItem\('uiState', JSON\.stringify\(data\)\)/)
+})
+
 test('openWorkOverview is the entry point of the work area', () => {
   // The work area opens on the recap of the last X days (Work overview) and
   // Planning is opened FROM it, never instead of it. Both actions pass ONE

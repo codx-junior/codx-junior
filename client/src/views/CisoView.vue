@@ -9,6 +9,8 @@
  *   Scans     run an analysis and follow it.
  *   Rules     what is detected and what does the platform do with it?
  *   Activity  every CISO gate decision, with redacted evidence.
+ *   Approvals destructive low-level operations waiting for a human (the only
+ *             door past the command gate, recorded for the report).
  *
  * Data comes from `/api/ciso/*` (see `api/modules/ciso.js`). Every panel is
  * lazy in the sense that it only requests its own slice when opened; the
@@ -24,6 +26,7 @@ import CisoTasks from '@/components/ciso/CisoTasks.vue'
 import CisoScans from '@/components/ciso/CisoScans.vue'
 import CisoRules from '@/components/ciso/CisoRules.vue'
 import CisoActivity from '@/components/ciso/CisoActivity.vue'
+import CisoApprovals from '@/components/ciso/CisoApprovals.vue'
 import VerticalSplitter from '@/components/layout/VerticalSplitter.vue'
 import ChatView from '@/views/ChatView.vue'
 
@@ -37,6 +40,7 @@ const TABS = [
   { id: 'tasks', label: 'Tasks', icon: 'fa-solid fa-clipboard-list' },
   { id: 'scans', label: 'Scans', icon: 'fa-solid fa-magnifying-glass-chart' },
   { id: 'rules', label: 'Rules & policy', icon: 'fa-solid fa-scale-balanced' },
+  { id: 'approvals', label: 'Approvals', icon: 'fa-solid fa-key' },
   { id: 'activity', label: 'Activity', icon: 'fa-solid fa-clock-rotate-left' }
 ]
 
@@ -358,6 +362,11 @@ onUnmounted(stopRefresh)
       />
       <CisoRules
         v-else-if="activeTab === 'rules'"
+        :api="api"
+        @changed="loadOverview({ silent: true })"
+      />
+      <CisoApprovals
+        v-else-if="activeTab === 'approvals'"
         :api="api"
         @changed="loadOverview({ silent: true })"
       />

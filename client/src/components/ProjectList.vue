@@ -33,6 +33,48 @@ import ProjectCard from './ProjectCard.vue'
     <div class="flex-1 overflow-y-auto overflow-x-hidden border-t border-base-100">
       <!-- List Items -->
       <div v-if="sortedFilteredProjects.length > 0" class="divide-y divide-base-300">
+        <!-- Favorites Section (if any): starred by the user, so they are the
+             first thing they see — and the same list the sidebar pins. -->
+        <div v-if="favoritesToShow.length > 0">
+          <div class="sticky top-0 bg-base-100/95 backdrop-blur-sm px-4 py-2 border-b border-base-100 flex items-center gap-2">
+            <i class="fa-solid fa-star text-warning text-xs"></i>
+            <span class="text-xs font-semibold text-base-content/70">Favorites</span>
+            <span class="badge badge-xs badge-warning/50">{{ favoritesToShow.length }}</span>
+          </div>
+          <ProjectCard
+            v-for="project in favoritesToShow"
+            :key="project.project_name"
+            :project="project"
+            :is-current="project.project_name === currentProject?.project_name"
+            :current-project="currentProject"
+            :is-favorite="true"
+            @select="onProjectSelect"
+            @toggle-favorite="toggleFavorite"
+            @open-folder="$ui.coderOpenPath(project)"
+          />
+        </div>
+
+        <!-- Recently visited Section (if any): the user's own visit order, so
+             the projects of the day are one click away. -->
+        <div v-if="recentToShow.length > 0">
+          <div class="sticky top-0 bg-base-100/95 backdrop-blur-sm px-4 py-2 border-b border-base-100 flex items-center gap-2">
+            <i class="fa-solid fa-clock-rotate-left text-primary text-xs"></i>
+            <span class="text-xs font-semibold text-base-content/70">Recently visited</span>
+            <span class="badge badge-xs badge-ghost">{{ recentToShow.length }}</span>
+          </div>
+          <ProjectCard
+            v-for="project in recentToShow"
+            :key="project.project_name"
+            :project="project"
+            :is-current="project.project_name === currentProject?.project_name"
+            :current-project="currentProject"
+            :is-favorite="isFavorite(project)"
+            @select="onProjectSelect"
+            @toggle-favorite="toggleFavorite"
+            @open-folder="$ui.coderOpenPath(project)"
+          />
+        </div>
+
         <!-- Child Projects Section (if any) -->
         <div v-if="childProjectsToShow.length > 0">
           <div class="sticky top-0 bg-base-100/95 backdrop-blur-sm px-4 py-2 border-b border-base-100 flex items-center gap-2">
@@ -46,7 +88,9 @@ import ProjectCard from './ProjectCard.vue'
             :project="project"
             :is-current="project.project_name === currentProject?.project_name"
             :current-project="currentProject"
+            :is-favorite="isFavorite(project)"
             @select="onProjectSelect"
+            @toggle-favorite="toggleFavorite"
             @open-folder="$ui.coderOpenPath(project)"
           />
         </div>
@@ -64,20 +108,25 @@ import ProjectCard from './ProjectCard.vue'
             :project="project"
             :is-current="project.project_name === currentProject?.project_name"
             :current-project="currentProject"
+            :is-favorite="isFavorite(project)"
             @select="onProjectSelect"
+            @toggle-favorite="toggleFavorite"
             @open-folder="$ui.coderOpenPath(project)"
           />
         </div>
 
-        <!-- Single Section if no child projects -->
-        <div v-if="childProjectsToShow.length === 0">
+        <!-- Single Section if no child projects (favorites and recent projects
+             are already rendered above, so they are never repeated) -->
+        <div v-if="childProjectsToShow.length === 0 && otherProjectsToShow.length > 0">
           <ProjectCard
-            v-for="project in sortedFilteredProjects"
+            v-for="project in otherProjectsToShow"
             :key="project.project_name"
             :project="project"
             :is-current="project.project_name === currentProject?.project_name"
             :current-project="currentProject"
+            :is-favorite="isFavorite(project)"
             @select="onProjectSelect"
+            @toggle-favorite="toggleFavorite"
             @open-folder="$ui.coderOpenPath(project)"
           />
         </div>
@@ -107,6 +156,8 @@ import ProjectCard from './ProjectCard.vue'
 </template>
 
 <script>
+import { favoriteProjects, recentlyVisitedProjects } from '@/utils/projectOrdering'
+
 export default {
   props: {
     currentProject: Object
@@ -129,6 +180,16 @@ export default {
     activeProject() {
       return this.$storex.projects.activeProject
     },
+    // Starred projects. Persisted with the rest of the UI state; the same list
+    // the sidebar quick switcher pins, so a star here is a pin there.
+    favoriteIds() {
+      return this.$storex.ui?.favoriteProjectIds || []
+    },
+    // Projects the user visited, most recent first (see
+    // `ui.recordProjectVisit`, fed by the canonical project switch).
+    recentIds() {
+      return this.$storex.ui?.recentProjectIdsList || []
+    },
     // Get child projects of the active project
     childProjectsOfActive() {
       if (!this.activeProject) return []
@@ -137,6 +198,32 @@ export default {
       return this.allProjects.filter(p =>
         p.abs_project_path !== parentPath &&
         p.abs_project_path?.startsWith(normalizedParentPath)
+      )
+    },
+    // Projects the search keeps visible, using the rule this list always used
+    matchingProjects() {
+      const query = this.debouncedQuery.toLowerCase()
+      if (!query.trim() || query.length < this.minChars) return this.allProjects
+      return this.allProjects.filter(p =>
+        (p.project_name || '').toLowerCase().includes(query)
+      )
+    },
+    // Starred projects first — in the order the user starred them
+    favoritesToShow() {
+      return favoriteProjects(this.matchingProjects, this.favoriteIds)
+    },
+    // Then the visited projects, most recently visited first
+    recentToShow() {
+      return recentlyVisitedProjects(this.matchingProjects, {
+        favoriteIds: this.favoriteIds,
+        recentIds: this.recentIds
+      })
+    },
+    // Ids already rendered at the top of the list
+    promotedIds() {
+      return new Set(
+        [...this.favoritesToShow, ...this.recentToShow]
+          .map(project => String(project.project_id))
       )
     },
     // Filter child projects based on search
@@ -195,12 +282,19 @@ export default {
     // Projects to display with hierarchy prioritization
     childProjectsToShow() {
       return this.sortedChildProjects
+        .filter(p => !this.promotedIds.has(String(p.project_id)))
     },
     otherProjectsToShow() {
       return this.sortedOtherProjects
+        .filter(p => !this.promotedIds.has(String(p.project_id)))
     },
     sortedFilteredProjects() {
-      return [...this.childProjectsToShow, ...this.otherProjectsToShow]
+      return [
+        ...this.favoritesToShow,
+        ...this.recentToShow,
+        ...this.childProjectsToShow,
+        ...this.otherProjectsToShow
+      ]
     },
     visibleProjectCount() {
       return this.sortedFilteredProjects.length
@@ -221,6 +315,16 @@ export default {
       if (pathLower.includes(query)) return 50
 
       return 0
+    },
+    isFavorite(project) {
+      const id = String(project?.project_id ?? '')
+      if (!id) return false
+      return (this.favoriteIds || []).map(String).includes(id)
+    },
+    // Star / unstar: one click, one persisted list, no dialog to confirm
+    toggleFavorite(project) {
+      if (project?.project_id === undefined || project?.project_id === null) return
+      this.$storex.ui.togglePinProject(project.project_id)
     },
     onSearchInput() {
       if (this.debounceTimer) {

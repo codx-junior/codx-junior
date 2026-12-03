@@ -83,3 +83,13 @@ test('a phase change pushed by the socket reloads the active detail', () => {
   assert.match(view, /watch\(\s*\(\) => String\(listedSession\.value\?\.phase \|\| ''\),/)
   assert.match(view, /loadSession\(\{ id: activeSessionId\.value, silent: true \}\)/)
 })
+
+test('a broadcast from another project never enters this list', () => {
+  const store = read(STORE)
+
+  // The event reaches EVERY client (no `sid`), so a tab working on another
+  // project must ignore it instead of adding a foreign row to its tree.
+  assert.match(store, /function inSessionScope\(state, projectId\)/)
+  assert.match(store, /const scope = \[activeProjectId\(\), \.\.\.\(state\.workingProjects \|\| \[\]\)\.map\(String\)\]/)
+  assert.match(store, /if \(!inSessionScope\(state, projectId\)\) return false/)
+})

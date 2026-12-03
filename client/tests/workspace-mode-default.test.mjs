@@ -8,10 +8,9 @@ import { readFile } from 'node:fs/promises'
 // The 0.0.1 installer writes `CODX_JUNIOR_ACTIVE_FEATURES=core`. That profile
 // hides the company OS, so the client must:
 //   * read the profile before rendering the shell,
-//   * never open the company wizard,
+//   * never gate the shell on the company wizard,
 //   * land on the project workspace (or `/projects` when no repository exists
-//     yet), not on the company home,
-//   * keep `all` installs company-first.
+//     yet), not on the company home.
 //
 // The suite reads sources because it runs without a browser or a server.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -34,16 +33,21 @@ test('the client has a feature-profile store backed by /api/features', () => {
   assert.match(apiSource, /get features\(\)/, 'API exposes the features module')
 })
 
-test('the company wizard is gated on the feature profile', () => {
-  assert.match(
+test('the shell never gates on the company wizard, whatever the profile', () => {
+  assert.doesNotMatch(
     appSource,
-    /v-else-if="setupRequired && companyEnabled"/,
-    'the wizard renders only for company-enabled installs'
+    /<CompanyWizard/,
+    'no feature profile makes the company wizard a shell gate'
+  )
+  assert.doesNotMatch(
+    appSource,
+    /setupRequired/,
+    'the shell has no company setup state to interpret'
   )
   assert.match(
     appSource,
     /await \$storex\.features\?\.ensureLoaded\?\.\(\)/,
-    'the profile is loaded before the setup state is interpreted'
+    'the profile is still loaded before the landing target is resolved'
   )
 })
 
@@ -51,8 +55,8 @@ test('workspace mode lands on the project workspace, not the company home', () =
   assert.match(routerSource, /function defaultWorkspaceHome\(/, 'there is a workspace landing')
   assert.match(
     routerSource,
-    /companyModeEnabled\(\) \? defaultCompanyHome\(\) : defaultWorkspaceHome\(\)/,
-    'the landing follows the feature profile'
+    /function defaultHome\(\): any \{\s+return defaultWorkspaceHome\(\)/,
+    'the PROJECT is the landing for every profile: no company-first branch'
   )
   assert.match(
     routerSource,
@@ -87,18 +91,23 @@ test('a company deep link/reload is redirected after the profile resolves', () =
     /!companyEnabled\.value && route\.name === 'company-home'/,
     'the shell leaves a company URL once workspace mode is known'
   )
-  assert.match(
+  assert.doesNotMatch(
     appSource,
     /companyEnabled\.value && route\.name === 'workspace-projects'/,
-    'the /projects bootstrap returns to the company home in full mode'
+    'the /projects bootstrap never bounces to a company dashboard: the project is the root'
+  )
+  assert.doesNotMatch(
+    appSource,
+    /name: 'company-home'/,
+    'the shell no longer sends the landing to a company slug'
   )
 })
 
 test('company URLs redirect away when the company shell is hidden', () => {
   assert.match(
     routerSource,
-    /to\.meta\?\.company && !companyModeEnabled\(\)/,
-    'company sections are guarded'
+    /if \(!companyModeEnabled\(\)\) return defaultHome\(\)/,
+    'a hidden company shell never renders on a company URL'
   )
   assert.match(
     routerSource,

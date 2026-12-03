@@ -4,9 +4,15 @@ One capability only: run a single non-interactive shell command inside the
 project and return its output as text. Interactive shells, background
 processes and long-running services are explicitly out of scope.
 
-Two guards wrap every run:
+Three guards wrap every run:
     * the CISO command gate (the same one ``security_check_command`` exposes)
-      refuses ``block`` and ``require_approval`` verdicts before execution;
+      refuses ``block`` and ``require_approval`` verdicts before execution —
+      including the destructive content of the local scripts the command
+      executes, so moving a deletion into a file does not dodge the gate;
+    * a refusal can only be lifted by a **recorded human approval** for that
+      exact operation (``ciso.approvals``): one human decision, bound to the
+      command and to the sha256 of the scripts it runs, valid once and for a
+      bounded lifetime, and written to the audit journal for CISO reports;
     * the working directory is confined to the project root and ``sudo`` is
       always refused.
 """
@@ -57,6 +63,17 @@ def _settings_of(kwargs) -> Any:
     return settings
 
 
+def _requester_of(kwargs) -> str:
+    """Return a best-effort identity of the caller, for the approval record."""
+    session = kwargs.get("session")
+    for attribute in ("username", "chat_id", "_current_chat", "chat"):
+        value = getattr(session, attribute, None) if session is not None else None
+        value = getattr(value, "id", value)
+        if value:
+            return str(value)[:120]
+    return "run_command"
+
+
 def _project_root(settings) -> str:
     """Return the real path of the project root, falling back to the process cwd."""
     root = ""
@@ -93,19 +110,104 @@ def _resolve_cwd(cwd: str | None, root: str) -> str:
     return target
 
 
-def _refuse_reason(command: str, settings) -> str | None:
+def _describe_operation(command: str, root: str) -> dict:
+    """Return the descriptor an approval would be bound to (never raises)."""
+    try:
+        from codx.junior.security.ciso import execution
+
+        return execution.describe(command, root)
+    except Exception as error:  # pragma: no cover - defensive
+        logger.debug("run_command could not describe the operation: %s", error)
+        return {"kind": "command", "command": (command or "")[:400], "scripts": []}
+
+
+def _refusal_report(
+    command: str, verdict, operation: dict, settings, requested_by: str = ""
+) -> str:
+    """Build the actionable refusal: what was refused and how a human may allow it.
+
+    Args:
+        command: Command line that was refused.
+        verdict: The CISO verdict.
+        operation: Descriptor of the operation.
+        settings: Project settings (for the approval ledger).
+
+    Returns:
+        str: Markdown report returned to the model instead of executing.
     """
-    Pre-flight check: the CISO command gate plus the local ``sudo`` ban.
+    action = getattr(verdict, "action", "")
+    action = getattr(action, "value", action)
+    blocked = bool(getattr(verdict, "blocked", False))
+    summary = getattr(verdict, "summary", "") or "refused by the CISO command gate"
+    rules = sorted({finding.rule_id for finding in (verdict.findings or [])})
+    scripts = [item.get("path") for item in (operation.get("scripts") or [])]
+
+    lines = [
+        f"⛔ run_command {'blocked' if blocked else 'requires approval'}: {summary}",
+        f"- action: {action}",
+        f"- risk_score: {getattr(verdict, 'risk_score', 0.0)}",
+    ]
+    if rules:
+        lines.append(f"- rules: {', '.join(rules)}")
+    if scripts:
+        lines.append(
+            f"- executed script(s): {', '.join(str(path) for path in scripts)}"
+            " (inspected by the gate, not only the command line)"
+        )
+    lines.append(f"- command (not executed): `{(command or '')[:300]}`")
+
+    try:
+        from codx.junior.security.ciso import approvals
+
+        request = approvals.request(
+            settings, operation, verdict, requested_by=requested_by or "run_command"
+        )
+    except Exception as error:  # pragma: no cover - defensive
+        logger.warning("run_command could not open an approval request: %s", error)
+        request = None
+
+    if request:
+        lines += [
+            f"- approval request: `{request['id']}` (pending, expires at approval time)",
+            "- A human must approve it in **CISO › Approvals** (or `POST "
+            f"/api/ciso/approvals/{request['id']}/approve`). The approval covers this "
+            "exact command and the current content of the scripts above, and it can "
+            "be used once: retry the same command after it is approved.",
+            "- Do NOT work around the gate (rewriting the same operation into another "
+            "file or shell form is the same destructive action and will be refused).",
+        ]
+    else:
+        lines += [
+            "- no approval path: this operation is banned (only a destructive "
+            "`dangerous_operation` finding can be approved by a human; malicious, "
+            "exfiltration, supply-chain and secret findings never can).",
+            "- Do not retry it: use a non-destructive approach (create/replace files, "
+            "or ask the user to run the destructive step themselves).",
+        ]
+    return "\n".join(lines)
+
+
+def _refuse_reason(
+    command: str, settings, root: str = "", requested_by: str = ""
+) -> str | None:
+    """
+    Pre-flight check: the CISO gate plus the local ``sudo`` ban.
 
     The gate is the same one ``security_check_command`` exposes
-    (``codx.junior.security.ciso.gate.guard_command``): there is no second policy
-    engine here. A command is refused when the verdict is ``blocked`` or
+    (``codx.junior.security.ciso.gate.guard_execution``): there is no second
+    policy engine here. A command is refused when the verdict is ``blocked`` or
     ``requires_approval``, and also when the gate cannot evaluate it at all
     (fail closed: an unguarded command never runs).
+
+    The only way through is a **recorded human approval** for this exact
+    operation (command + script content hashes). It is spent by this run, so a
+    second identical attempt asks again.
 
     Args:
         command: Command line about to run.
         settings: Project settings injected by the runtime (may be ``None``).
+        root: Real path of the project root, used to resolve the scripts the
+            command executes.
 
     Returns:
         ``None`` when the command may run, otherwise the refusal report.
@@ -119,7 +221,7 @@ def _refuse_reason(command: str, settings) -> str | None:
     try:
         from codx.junior.security.ciso import gate
 
-        verdict = gate.guard_command(command, settings=settings)
+        verdict = gate.guard_execution(command, settings=settings, project_root=root)
     except Exception as error:  # pragma: no cover - defensive, fail closed
         logger.warning("run_command gate error for %r: %s", command, error)
         return (
@@ -132,25 +234,37 @@ def _refuse_reason(command: str, settings) -> str | None:
     if not blocked and not needs_approval:
         return None
 
-    action = getattr(verdict, "action", "")
-    action = getattr(action, "value", action)
-    summary = getattr(verdict, "summary", "") or "refused by the CISO command gate"
-    return (
-        f"⛔ run_command {'blocked' if blocked else 'requires approval'}: {summary}\n"
-        f"- action: {action}\n"
-        f"- risk_score: {getattr(verdict, 'risk_score', 0.0)}\n"
-        f"- command (not executed): `{(command or '')[:300]}`"
-    )
+    operation = _describe_operation(command, root)
+    try:
+        from codx.junior.security.ciso import approvals
+
+        approved = approvals.consume(
+            settings, operation, verdict, consumer="run_command"
+        )
+    except Exception as error:  # pragma: no cover - defensive, fail closed
+        logger.warning("run_command could not check the approvals: %s", error)
+        approved = None
+    if approved:
+        logger.warning(
+            "run_command allowed by CISO approval %s (approved by %s) for %r",
+            approved.get("id"),
+            approved.get("approver"),
+            command,
+        )
+        return None
+
+    return _refusal_report(command, verdict, operation, settings, requested_by)
 
 
 def run_command(command: str, cwd: str | None = None, timeout_s: int = 120, **kwargs) -> str:
     """
     Run one non-interactive shell command and return its result as text.
 
-    The command is checked by the CISO command gate before anything runs: a
-    ``block`` or ``require_approval`` verdict — or a command containing
-    ``sudo`` — is returned as text and never executed. ``cwd`` is resolved
-    against the project root and refused when it escapes it.
+    The command and the local scripts it executes are checked by the CISO gate
+    before anything runs: a ``block`` or ``require_approval`` verdict — or a
+    command containing ``sudo`` — is returned as text and never executed unless
+    a human approved that exact operation, which is then spent. ``cwd`` is
+    resolved against the project root and refused when it escapes it.
 
     Args:
         command: Command line to execute.
@@ -167,13 +281,13 @@ def run_command(command: str, cwd: str | None = None, timeout_s: int = 120, **kw
         are reported as text instead of raising.
     """
     settings = _settings_of(kwargs)
+    root = _project_root(settings)
 
-    refusal = _refuse_reason(command, settings)
+    refusal = _refuse_reason(command, settings, root, _requester_of(kwargs))
     if refusal:
         logger.warning("run_command refused for %r", command)
         return f"{refusal}\nSTDOUT:\n\nSTDERR:\n"
 
-    root = _project_root(settings)
     try:
         workdir = _resolve_cwd(cwd, root)
     except ValueError as error:
@@ -216,9 +330,14 @@ RUN_COMMAND_TOOL_JSON = {
             "and return its exit code, stdout and stderr. Use it to measure the "
             "working tree, create archives or run a test suite. It is not an "
             "interactive shell: background processes and REPLs are not supported. "
-            "Every command is checked by the CISO command gate before it runs: "
-            "blocked and require-approval commands are refused, as is `sudo`, and "
-            "the working directory is confined to the project root."
+            "Every command is checked by the CISO command gate before it runs — "
+            "the command line AND the content of the local scripts it executes — "
+            "so destructive primitives (a recursive delete, a filesystem wipe) are "
+            "refused even when they are moved into a script. `sudo` is refused and "
+            "the working directory is confined to the project root. A refusal names "
+            "an approval request: only a human can approve it (CISO › Approvals) "
+            "and the approval is single-use; never re-encode a refused destructive "
+            "operation in another form."
         ),
         "parameters": {
             "type": "object",

@@ -5,8 +5,9 @@ from slugify import slugify
 
 from codx.junior.settings import CODXJuniorSettings
 from codx.junior.ticketing.model import ChatTicket
+from codx.junior.channels.model import ChannelResource
 
-from pydantic import BaseModel, Field, validator, model_validator
+from pydantic import BaseModel, Field, field_validator, validator, model_validator
 from typing import Optional, List, Any, Dict
 
 from datetime import datetime
@@ -454,6 +455,37 @@ class ChatId(BaseModel):
     project_id: str = Field(default=None, description="Defines the project which this chat belongs")
 
 
+def coerce_channel_resources(value: Any) -> List["ChannelResource"]:
+    """Normalize a pinned-resource list into ``ChannelResource`` objects.
+
+    The list is written by the UI and by the ``channel_resources`` tool, so a
+    hand-edited, older or client-sent card can carry a bad entry. Invalid
+    entries are dropped instead of failing the whole chat, and every accepted
+    entry becomes a real model instance (a raw dict would make
+    ``model_dump`` emit serializer warnings and a mixed payload).
+
+    Args:
+        value: Anything received for ``Chat.linked_resources``.
+
+    Returns:
+        The list of valid resources (``[]`` for an empty/None value).
+    """
+    if not value:
+        return []
+    entries = value if isinstance(value, (list, tuple)) else [value]
+    resources: List["ChannelResource"] = []
+    for entry in entries:
+        try:
+            resource = (
+                entry if isinstance(entry, ChannelResource)
+                else ChannelResource(**(entry or {}))
+            )
+        except Exception:  # noqa: BLE001 - skip the broken entry, keep the chat
+            continue
+        resources.append(resource)
+    return resources
+
+
 class Chat(BaseModel):
     """Represents a chat session with messages, metadata, and kanban board associations."""
     id: Optional[str] = Field(default=None)
@@ -503,6 +535,40 @@ class Chat(BaseModel):
         )
     )
     messages: List[Message] = Field(default=[])
+
+    # ── Channel (Messenger) summary and pinned resources ──────────────────
+    # A channel shows, in one section above the conversation, what it is about
+    # (the summary) and the resources it pins (files, URLs, co-working
+    # sessions, calendar events, meetings, other chats). Both live on the chat
+    # document so the section, the REST API (/api/channels) and the assistant
+    # tools read the same values. See codx.junior.channels.
+    summary: str = Field(
+        default='',
+        description=(
+            "Channel summary shown with the linked resources. Written by the "
+            "platform (auto), the assistant (channel_summary tool) or a user."
+        )
+    )
+    summary_source: str = Field(
+        default='',
+        description="Who wrote the summary: 'auto', 'ai' or 'user'"
+    )
+    summary_updated_at: Optional[str] = Field(
+        default=None, description="ISO instant of the last summary write"
+    )
+    linked_resources: List[ChannelResource] = Field(
+        default=[],
+        description=(
+            "Resources pinned to the channel (file, url, chat, task, board, "
+            "calendar, meet, computer, workspace)"
+        )
+    )
+
+    @field_validator("linked_resources", mode="before")
+    @classmethod
+    def _coerce_linked_resources(cls, value):
+        """Never lose a channel because of one malformed pinned resource."""
+        return coerce_channel_resources(value)
 
     @model_validator(mode="after")
     def _apply_chat_context_validator(self):

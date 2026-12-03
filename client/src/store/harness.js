@@ -76,6 +76,26 @@ export const HARNESS_SESSIONS_EVENT = 'codx-junior-harness-sessions'
 const SESSION_RELOAD_DEBOUNCE = 900
 let sessionsReloadTimer = null
 
+/**
+ * Whether a project's sessions belong to the list this client shows.
+ *
+ * The harness list holds the ACTIVE project plus the working ones. A session
+ * event is a BROADCAST, so it reaches every open client, including a tab
+ * working on another project: only sessions of these projects may enter the
+ * cached list. An event without a resolvable project is accepted (the coarse
+ * fallback reloads the list anyway).
+ *
+ * @param {object} state - Harness store state (carries `workingProjects`).
+ * @param {string} projectId - Project the event belongs to.
+ * @returns {boolean} Whether the event concerns this client's list.
+ */
+function inSessionScope(state, projectId) {
+  const id = String(projectId || '').trim()
+  if (!id) return true
+  const scope = [activeProjectId(), ...(state.workingProjects || []).map(String)]
+  return scope.filter(Boolean).includes(id)
+}
+
 /** Project a socket event belongs to, resolved from its `codx_path`. */
 function projectIdOfCodxPath(codxPath) {
   const path = String(codxPath || '').trim()
@@ -449,6 +469,8 @@ export const actions = actionTree(
       const projectId = String(
         payload.project_id || projectIdOfCodxPath(payload.codx_path) || ''
       ).trim()
+      // Another project's session never enters this client's tree.
+      if (!inSessionScope(state, projectId)) return false
       const session = payload.session || null
       if (
         session?.session_id &&

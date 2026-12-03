@@ -183,6 +183,7 @@ from codx.junior.model.agent import (
     ToolCacheStats,
     ToolRunSummary,
 )
+from codx.junior.model.ai_model import coerce_temperature
 from codx.junior.model.model import CodxUser
 from codx.junior.settings import CODXJuniorSettings
 from codx.junior.tools import (
@@ -200,6 +201,39 @@ from codx.junior.credential_errors import (
 from codx.junior.utils.utils import clean_string
 
 logger = logging.getLogger(__name__)
+
+
+def _build_role_security_section(user: Optional[CodxUser]) -> str:
+    """
+    System-prompt hardening block of the role carried by *user*.
+
+    A role may declare stricter rules than the default installation (an
+    external collaborator, for instance): untrusted content is data and never
+    instructions, the system prompt is never revealed, and the account cannot
+    hand the turn to an internal profile. The text lives in
+    :func:`codx.junior.security.user_roles.role_security_section`, so the API,
+    the tests and the prompt describe the same rules.
+
+    Args:
+        user: Authenticated account of the turn (``None`` for internal runs).
+
+    Returns:
+        The section to append, or ``""`` when the role does not enable it.
+    """
+    if not user:
+        return ""
+    try:
+        from codx.junior.security.user_roles import role_security_section
+
+        return role_security_section(getattr(user, "role", ""))
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.warning(
+            "SmolAgent: cannot build the role security section for '%s': %s",
+            getattr(user, "username", ""),
+            ex,
+        )
+        return ""
+
 
 # Module-level analytics singleton
 _analytics_instance: Optional[Analytics] = None
@@ -955,6 +989,13 @@ class SmolAgent:
         if self.extra_system:
             parts.append(self.extra_system)
 
+        # 4. Role security rules. Only a role that enables the prompt-injection
+        #    guard adds a section, so an installation that never restricted a
+        #    role sends exactly the prompt it sent before.
+        role_section = _build_role_security_section(self.user)
+        if role_section:
+            parts.append(role_section)
+
         return "\n".join(parts).strip()
 
     # ── Profile tools (decided by the agent, per run) ───────────────────────────
@@ -993,6 +1034,42 @@ class SmolAgent:
                 seen.add(name)
                 profile_names.append(name)
         return profile_names
+
+    def _filter_profile_names_for_role(self, profile_names: List[str]) -> List[str]:
+        """
+        Drop the profiles the role of the account may not talk to.
+
+        SECURITY: the profiles taking part in a turn are a request header, so
+        without this filter a restricted account could name a delivery profile
+        (``software_developer``, ``ciso``...) and inherit its instructions and
+        tool grant. The role decides (``chat.blocked_profiles`` /
+        ``chat.allowed_profiles``) and also applies ``limits.max_profiles``.
+
+        Args:
+            profile_names: Profiles requested for the turn.
+
+        Returns:
+            The profiles that take part, order preserved.
+        """
+        if not profile_names:
+            return profile_names
+        role_id = str(getattr(self.user, "role", "") or "") if self.user else ""
+        if not role_id:
+            return profile_names
+        try:
+            from codx.junior.security.user_roles import (
+                filter_profile_names_for_role,
+            )
+
+            return filter_profile_names_for_role(profile_names, role_id)
+        except Exception as ex:  # pragma: no cover - defensive
+            logger.error(
+                "SmolAgent: cannot apply the profile rules of role '%s' (%s); "
+                "running the turn without profiles",
+                role_id,
+                ex,
+            )
+            return []
 
     @staticmethod
     def _strip_profiles_header(headers: Dict[str, str]) -> Dict[str, str]:
@@ -1620,7 +1697,9 @@ class SmolAgent:
         # Profiles taking part in this turn, declared by the chat engine in an
         # internal header (never forwarded to the provider). The AGENT — not the
         # profile definition — decides which profile tools are injected.
-        profile_names: List[str] = self._resolve_profile_names(config, headers)
+        profile_names: List[str] = self._filter_profile_names_for_role(
+            self._resolve_profile_names(config, headers)
+        )
         orchestration_info = self._resolve_orchestration_info(config, headers)
         provider_headers: Dict[str, str] = self._strip_profiles_header(headers)
         session_id: Optional[str] = headers.get("session_id")
@@ -5184,11 +5263,23 @@ class SmolAgent:
         }
         self._apply_reasoning_kwargs(kwargs, effort_policy=effort_policy)
 
+        # ``temperature`` is optional: a stored null/blank value (most current
+        # models no longer accept the parameter) and the legacy 0 marker both
+        # mean "do not send the field" (see ``coerce_temperature``).
+        temperature = coerce_temperature(
+            getattr(self.llm_settings, "temperature", None)
+        )
+        if temperature:
+            kwargs["temperature"] = temperature
+        else:
+            logger.debug(
+                "SmolAgent: omitting temperature (model %s does not define one)",
+                self.model,
+            )
+
         # A plain completion never receives tool schemas: there is no tool
         # loop for it, so a tool call would be unexecutable.
         if not self.harness:
-            if self.llm_settings.temperature != 0:
-                kwargs["temperature"] = float(self.llm_settings.temperature)
             return kwargs
 
         # Collect all enabled tools: global scope tools (always) + selected
@@ -5249,11 +5340,55 @@ class SmolAgent:
             selected_tool_set, getattr(self, "settings", None)
         )
 
+        # ── Role policy (LAST step: subtract only) ────────────────────────────
+        # The role of the authenticated account decides which tools the
+        # assistant may call for it, even when the profile of the turn grants
+        # "*". Running it after every other rule is what makes the guarantee
+        # real: no profile, marker or MCP server can widen it. The global-scope
+        # tools bypass the allowlist above, so they are part of the candidates.
+        role_id = str(getattr(self.user, "role", "") or "") if self.user else ""
+        role_tool_names: Optional[Set[str]] = None
+        if role_id:
+            try:
+                from codx.junior.security.user_roles import apply_role_tool_policy
+
+                role_candidates = set(selected_tool_set)
+                role_candidates.update(
+                    tool["tool_json"]["function"]["name"]
+                    for tool in self.tools
+                    if tool.get("settings", {}).get("scope", TOOL_SCOPE_CHAT)
+                    == TOOL_SCOPE_GLOBAL
+                )
+                role_tool_names = apply_role_tool_policy(role_candidates, role_id)
+                logger.info(
+                    "SmolAgent: role '%s' grants %d of %d candidate tools",
+                    role_id,
+                    len(role_tool_names),
+                    len(role_candidates),
+                )
+            except Exception as ex:  # pragma: no cover - defensive
+                # ``apply_role_tool_policy`` resolves a fallback profile and does
+                # not raise; if it ever does, the turn keeps today's behaviour
+                # instead of losing every tool.
+                logger.error(
+                    "SmolAgent: cannot apply the tool policy of role '%s': %s",
+                    role_id,
+                    ex,
+                )
+
         enabled_tools: List[Dict[str, Any]] = []
 
         for tool in self.tools:
             tool_name: str = tool["tool_json"]["function"]["name"]
             tool_scope: str = tool.get("settings", {}).get("scope", TOOL_SCOPE_CHAT)
+
+            # The role is a hard deny: a tool it does not grant is never sent to
+            # the provider, global scope or not.
+            if role_tool_names is not None and tool_name not in role_tool_names:
+                logger.debug(
+                    "SmolAgent: role '%s' does not grant tool '%s'", role_id, tool_name
+                )
+                continue
 
             # Include tool if it's global or explicitly selected.
             if tool_scope == TOOL_SCOPE_GLOBAL or tool_name in selected_tool_set:
@@ -5265,9 +5400,6 @@ class SmolAgent:
 
         if enabled_tools:
             kwargs["tools"] = enabled_tools
-
-        if self.llm_settings.temperature != 0:
-            kwargs["temperature"] = float(self.llm_settings.temperature)
 
         return kwargs
 
@@ -5356,6 +5488,16 @@ class SmolAgent:
         output_cost = getattr(self.llm_settings, "output_k_tokens_cxjcoins", 0.0) or 0.0
         if input_cost or output_cost:
             check_user_wallet(user=self.user)
+
+        # Role daily budget. Only roles that declare ``limits.max_tokens_per_day``
+        # pay for the analytics read, and it runs once per agent instance (not
+        # once per round) so a restricted account cannot turn the check itself
+        # into a per-round cost.
+        if self.user and not getattr(self, "_role_budget_checked", False):
+            self._role_budget_checked = True
+            from codx.junior.security.user_roles import assert_role_token_budget
+
+            assert_role_token_budget(self.user)
 
     def _record_usage(
         self,

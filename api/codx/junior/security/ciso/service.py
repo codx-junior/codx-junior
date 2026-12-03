@@ -1780,6 +1780,22 @@ def _trend(records: List[ScanRecord]) -> List[Dict[str, Any]]:
     return points[-12:]
 
 
+def _approvals_summary(settings: Any) -> Dict[str, Any]:
+    """Return the destructive-operation approval posture (never raises).
+
+    Low-level destructive primitives are refused by the command gate; the only
+    way through is a recorded human approval. The overview reports how many are
+    waiting, how many were approved/denied and whether the granted ones were
+    actually used, so the dashboard (and the CISO report) never has to guess.
+    """
+    try:
+        from codx.junior.security.ciso import approvals as ciso_approvals
+
+        return ciso_approvals.summary(settings)
+    except Exception:  # pragma: no cover - the overview must always render
+        return {"counts": {}, "pending": [], "recent": []}
+
+
 def overview(settings: Any) -> Dict[str, Any]:
     """Return the security posture shown by the CISO overview.
 
@@ -1833,6 +1849,7 @@ def overview(settings: Any) -> Dict[str, Any]:
             "rules": ciso_rules.counts(policy),
         },
         "gates": _gate_activity(settings),
+        "approvals": _approvals_summary(settings),
         "secrets": _secrets_summary(settings),
         "repo": _repo_hygiene(settings),
     }

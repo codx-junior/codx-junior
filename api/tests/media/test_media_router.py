@@ -24,6 +24,15 @@ EXPECTED_ROUTES = {
     ("GET", "/media/assets/{asset_id}"),
     ("POST", "/media/animations"),
     ("GET", "/media/animations/preview"),
+    ("POST", "/media/pages"),
+    ("GET", "/media/pages/{asset_id}"),
+    ("GET", "/media/pages/{asset_id}/script"),
+    ("GET", "/media/pages/{asset_id}/data"),
+    ("GET", "/media/pages/{asset_id}/poster"),
+    ("GET", "/media/pages/{asset_id}/chat"),
+    ("GET", "/media/pages/{asset_id}/print"),
+    ("GET", "/media/pages/{asset_id}/sealed"),
+    ("GET", "/media/channels"),
 }
 
 
@@ -293,3 +302,86 @@ def test_animation_preview_streams_the_gif_without_storing_it(client):
     assert response.content.startswith(b"GIF8")
     assets_dir = media_api.store_for_project(client.project_dir).assets_dir
     assert not list(assets_dir.rglob("*.gif"))
+
+
+PAGE_SCRIPT = {
+    "title": "Last week in review",
+    "subtitle": "Nov 26 - Dec 2",
+    "kicker": "PROJECT REPORT",
+    "sections": [
+        {
+            "kind": "kpis",
+            "title": "The week",
+            "items": [{"label": "Delivered", "value": 191, "unit": "cards"}],
+        },
+        {"kind": "steps", "title": "How it flows", "items": ["read", "render"]},
+    ],
+}
+
+
+def test_page_endpoint_persists_and_serves_the_document(client):
+    response = client.post("/api/media/pages", json=dict(PAGE_SCRIPT))
+
+    assert response.status_code == 200
+    body = response.json()
+    asset = body["asset"]
+    assert asset["mime"].startswith("text/html")
+    assert body["url"] == f"/api/media/pages/{asset['asset_id']}"
+    assert body["script_url"] == f"/api/media/pages/{asset['asset_id']}/script"
+    assert body["sections"] == 2
+    assert body["bytes"] == asset["bytes"]
+
+    served = client.get(body["url"])
+    assert served.status_code == 200
+    assert served.content.startswith(b"<!doctype html")
+    assert "text/html" in served.headers["content-type"]
+    # a page is executable content: served sandboxed, offline and un-sniffed
+    policy = served.headers["content-security-policy"]
+    assert "sandbox" in policy
+    assert "default-src 'none'" in policy
+    assert served.headers["x-content-type-options"] == "nosniff"
+
+
+def test_page_script_endpoint_returns_the_embedded_script(client):
+    asset = client.post("/api/media/pages", json=dict(PAGE_SCRIPT)).json()["asset"]
+
+    response = client.get(f"/api/media/pages/{asset['asset_id']}/script")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["title"] == "Last week in review"
+    assert body["sections"][0]["kind"] == "kpis"
+
+
+def test_page_endpoint_is_idempotent(client):
+    store = media_api.store_for_project(client.project_dir)
+
+    first = client.post("/api/media/pages", json=dict(PAGE_SCRIPT)).json()
+    pages_after_first = sorted(store.assets_dir.rglob("*.html"))
+    second = client.post("/api/media/pages", json=dict(PAGE_SCRIPT)).json()
+
+    assert second["asset"]["asset_id"] == first["asset"]["asset_id"]
+    assert sorted(store.assets_dir.rglob("*.html")) == pages_after_first
+
+
+def test_page_endpoint_stores_a_poster_for_the_chat_door(client):
+    pytest.importorskip("PIL")
+
+    body = client.post("/api/media/pages", json=dict(PAGE_SCRIPT)).json()
+
+    assert body["poster_url"].startswith("/api/media/assets/")
+    poster = client.get(body["poster_url"])
+    assert poster.status_code == 200
+    assert poster.content.startswith(b"\x89PNG")
+
+
+def test_a_non_page_asset_is_not_served_as_a_page(client):
+    pytest.importorskip("PIL")
+
+    gif = client.post(
+        "/api/media/animations", json={"title": "x", "steps": ["a"]}
+    ).json()["asset"]
+
+    response = client.get(f"/api/media/pages/{gif['asset_id']}")
+
+    assert response.status_code == 404

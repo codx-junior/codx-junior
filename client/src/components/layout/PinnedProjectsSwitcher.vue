@@ -12,7 +12,7 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
       v-if="!isCollapsed"
       class="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wide text-base-content/40"
     >
-      Pinned
+      Favorites
     </div>
 
     <div class="flex flex-col gap-1" :class="isCollapsed && 'items-center'">
@@ -41,10 +41,10 @@ import { isOpenInNewTabEvent, openProjectInNewTab } from '@/utils/projectLinks'
         <template v-if="!isCollapsed">
           <span class="truncate flex-1 min-w-0 text-left">{{ project.project_name }}</span>
 
-          <!-- Unpin (kept out of the layout flow of the icon rail) -->
+          <!-- Remove from favorites (kept out of the layout flow of the icon rail) -->
           <span
             class="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-white/10 text-base-content/40 hover:text-error transition-all cursor-pointer"
-            title="Unpin project"
+            title="Remove from favorites"
             @click.stop="unpinProject(project)"
             @auxclick.stop
           >

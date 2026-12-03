@@ -11,6 +11,7 @@ import { defineAsyncComponent } from 'vue'
 import ViewProperties from '../components/main-menu/ViewProperties.vue'
 import EmptyStateWelcome from '../components/desktop/EmptyStateWelcome.vue'
 import Tab from '../components/desktop/Tab.vue'
+import { deferUntilActive } from './panelActivation.js'
 
 // A lazily loaded app is a hashed chunk. Right after a redeploy the browser can
 // still ask for the FINAL chunk name of the previous build, which no longer
@@ -103,6 +104,26 @@ export const ADDITIONAL_COMPONENTS = {
 // Combined map for Vue component registration
 export const ALL_COMPONENTS = {
   ...APP_COMPONENTS_MAP,
+  ...ADDITIONAL_COMPONENTS
+}
+
+// Map registered by the DESKTOP panels (Desktop.vue).
+//
+// Dockview creates the content component of a panel as soon as the panel exists
+// and the desktop adds panels with `renderer: 'always'`, so registering the raw
+// map mounted EVERY restored tab on reload: each screen ran its `onMounted`
+// (fetches, sockets, timers) although the user only looks at the active tab of
+// a group. Every app component is therefore wrapped in `deferUntilActive`,
+// which mounts the real screen the first time its tab becomes active and keeps
+// it mounted afterwards. Tab / header components stay eager: they are tiny and
+// painted with the first paint of a group.
+export const DESKTOP_PANEL_COMPONENTS = {
+  ...Object.fromEntries(
+    Object.entries(APP_COMPONENTS_MAP).map(([key, component]) => [
+      key,
+      deferUntilActive(component)
+    ])
+  ),
   ...ADDITIONAL_COMPONENTS
 }
 

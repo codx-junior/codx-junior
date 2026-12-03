@@ -1,3 +1,7 @@
+// MUST stay the first import: it defines `crypto.randomUUID` when the app is
+// served from a non-secure context (plain HTTP), which otherwise makes the
+// stores that build ids at module scope throw before Vue mounts.
+import './utils/secureContext'
 import './assets/main.css'
 
 import { createApp, defineAsyncComponent, onBeforeMount, onBeforeUnmount, watch } from 'vue'

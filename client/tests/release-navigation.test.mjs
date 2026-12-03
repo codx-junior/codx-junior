@@ -120,7 +120,7 @@ test('the setup assistant launcher lives on the settings screens only', () => {
 })
 
 test('the first-run wizard lands on the project workspace, not the catalogue', () => {
-  assert.match(wizard, /const target = slug && projectName\n?\s*\? `\/\$\{slug\}\/workspace\/\$\{encodeURIComponent\(projectName\)\}`/)
+  assert.match(wizard, /const target = projectName\n?\s*\? `\/\$\{encodeURIComponent\(projectName\)\}\/workspace`/)
   assert.match(wizard, /window\.location\.assign\(target\)/)
   // The sidebar carries no project picker any more: the first screen that lets
   // the user switch project is the Home view, so the workspace it lands on must

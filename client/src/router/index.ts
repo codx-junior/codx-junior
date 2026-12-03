@@ -248,7 +248,18 @@ const PROJECT_ROUTES = [
     component: Desktop,
     meta: { ...mobile('Desktop', 'more', { hideTopBar: true, hideTabs: true }) }
   },
-  { path: '/analytics', name: 'analytics', component: MetricsDashboard, meta: { feature: 'analytics' } }
+  { path: '/analytics', name: 'analytics', component: MetricsDashboard, meta: { feature: 'analytics' } },
+  {
+    // The company screens are RE-HOMED on the project: teams, missions, the
+    // portfolio and the spaces are the project's own content
+    // (``<project>/.codx/company``), so they open inside the project shell.
+    // ``/<project>/workspace/company/<section>``; the legacy
+    // ``/<project>/teams`` and ``/<project>/missions`` URLs redirect here.
+    path: '/company/:section?',
+    name: 'project-company',
+    component: CompanyView,
+    meta: { ...mobile('Teams', 'more', { hideTopBar: true }) }
+  }
 ]
 
 // The PROJECT is the root of a workspace URL:
@@ -268,19 +279,73 @@ function activeProjectSegment() {
   return $storex.projects.activeProject?.project_name || ''
 }
 
-function activeCompanySlug() {
-  return $storex.company?.activeSlug || ''
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // LEGACY REDIRECTS
 //
 // A legacy project URL is /<projectName>/<tail>. The guard resolves the project
 // to a company and redirects to /<companySlug>/workspace/<projectName>/<tail>.
 // ─────────────────────────────────────────────────────────────────────────────
-function defaultCompanyHome() {
-  const company = $storex.company?.defaultCompany
-  return company?.slug ? `/${company.slug}` : '/'
+/**
+ * The project a reference names: a project name or a project id.
+ *
+ * Matched case-insensitively and exactly: a project is never resolved by
+ * prefix, so `codx-junior` can never be reached from `codx-junior-it`.
+ */
+function findProject(reference: string) {
+  const wanted = String(reference || '').toLowerCase()
+  if (!wanted) return null
+  return ($storex.projects.allProjects || []).find((item: any) =>
+    String(item.project_name || '').toLowerCase() === wanted ||
+    String(item.project_id || '').toLowerCase() === wanted
+  ) || null
+}
+
+/**
+ * Load the context of the active project.
+ *
+ * The PROJECT is the root of the product, so its context (the project plus the
+ * projects it owns) is what tells the router which projects are reachable.
+ * There is no company round-trip: a project that owns linked projects already
+ * behaves like a company did.
+ */
+async function ensureWorkspaceContext() {
+  try {
+    return await $storex.workspace?.ensureLoaded?.()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Projects this workspace may open: the project's isolation scope.
+ *
+ * While no context is loaded the answer is the active project alone, never the
+ * whole catalogue: a missing payload must not widen the scope.
+ */
+function scopedProjectIds(): string[] {
+  const scoped = ($storex.workspace?.visibleProjectIds || []).map((id: any) => String(id))
+  if (scoped.length) return scoped
+  const active = $storex.projects?.activeProject?.project_id
+  return active ? [String(active)] : []
+}
+
+/**
+ * The workspace landing target.
+ *
+ * No company slug: the project IS the URL root (`/<projectName>/workspace`).
+ * When no project exists yet, `/projects` is the bootstrap screen that lets the
+ * user add the first repository.
+ */
+function workspaceTarget() {
+  const allowed = new Set(scopedProjectIds())
+  const active = $storex.projects?.activeProject
+  const project = active && allowed.has(String(active.project_id))
+    ? active
+    : $storex.projects?.allProjects?.find((item: any) =>
+      allowed.has(String(item.project_id))
+    )
+  if (!project?.project_name) return null
+  return { projectName: project.project_name }
 }
 
 function withQuery(path: string, query: Record<string, any>) {
@@ -326,37 +391,6 @@ function companyModeEnabled() {
   return $storex.features?.companyEnabled !== false
 }
 
-/**
- * The workspace landing target for workspace mode.
- *
- * A workspace URL still needs the company slug (projects belong to the default
- * company even when its UI is hidden) and one project. When no project exists
- * yet, `/projects` is the bootstrap screen that lets the user add the first
- * repository.
- */
-function workspaceTarget() {
-  const company = $storex.company?.defaultCompany || $storex.company?.activeCompany
-  if (!company?.slug) return null
-  const all = $storex.projects?.allProjects || []
-  const visibleIds = new Set(
-    ($storex.company?.visibleProjectIds || []).map((id: any) => String(id))
-  )
-  const pool = visibleIds.size
-    ? all.filter((project: any) => visibleIds.has(String(project.project_id)))
-    : all
-  const active = $storex.projects?.activeProject
-  const project = (active && pool.some(
-    (item: any) => String(item.project_id) === String(active.project_id)
-  ))
-    ? active
-    : pool[0]
-  if (!project?.project_name) return null
-  return {
-    companySlug: company.slug,
-    projectName: project.project_name
-  }
-}
-
 function defaultWorkspaceHome(): any {
   const target = workspaceTarget()
   return target
@@ -364,15 +398,22 @@ function defaultWorkspaceHome(): any {
     : { name: 'workspace-projects' }
 }
 
-/** Landing route for the current feature profile. */
+/**
+ * Landing route: the PROJECT is the product root.
+ *
+ * `/` lands on the project workspace, never on a company dashboard. The company
+ * shell stays reachable by its slug while its screens are migrated.
+ */
 function defaultHome(): any {
-  return companyModeEnabled() ? defaultCompanyHome() : defaultWorkspaceHome()
+  return defaultWorkspaceHome()
 }
 
 async function resolveLegacy(to: any) {
   if (!$storex.api.user) return true
-  await $storex.company.ensureLoaded().catch(() => {})
+  // A company document is only needed while its screens are migrated: the
+  // landing, the workspace and every project URL resolve from the project.
   await ensureProjectsLoaded()
+  await ensureWorkspaceContext()
   const segments = String(to.path || '')
     .split('/')
     .filter(Boolean)
@@ -382,36 +423,29 @@ async function resolveLegacy(to: any) {
 
   // Old /company[/<id>] routes.
   if (segments[0] === 'company') {
-    const byId = $storex.company.companies.find(item => item.id === segments[1])
-    if (byId && companyModeEnabled()) return withQuery(`/${byId.slug}`, to.query)
     return defaultHome()
   }
 
   const first = segments[0]
-  const company = $storex.company.companies.find(item => item.slug === first)
-  if (company) {
-    // A company slug with an unknown tail: go to its home rather than 404.
-    return companyModeEnabled()
-      ? withQuery(`/${company.slug}`, to.query)
-      : defaultHome()
-  }
 
+  // The project is the URL root, so it is resolved FIRST: a project named like
+  // a company must never fall through to the installation catalogue.
   const project = ($storex.projects.allProjects || []).find(item =>
     item.project_name === first || item.project_id === first
   )
-  if (!project) return defaultHome()
-
-  let target = null
-  try {
-    const owners = await API.companies.lookup(project.project_id)
-    target = (owners || []).find(item => item.is_default) || (owners || [])[0] || null
-  } catch {
-    target = null
+  if (!project) {
+    // A company slug is the only legacy entry point that remains: it is read
+    // from the catalogue ONLY when no project matches the first segment.
+    await $storex.company.ensureLoaded().catch(() => {})
+    const company = $storex.company.companies.find(item => item.slug === first)
+    if (company) {
+      return companyModeEnabled()
+        ? withQuery(`/${company.slug}`, to.query)
+        : defaultHome()
+    }
+    return defaultHome()
   }
-  target = target || $storex.company.defaultCompany
-  // A project-first URL (/<projectName>/workspace) no longer needs a company
-  // slug: the guard resolves the company FROM the project. Bailing out here
-  // was what sent "/codx-junior-it" back to "/" and asked to pick a project.
+
   if (!project?.project_name) return defaultHome()
 
   try {
@@ -422,13 +456,16 @@ async function resolveLegacy(to: any) {
     // The redirect is still useful; project loading reports its own error.
   }
 
-  // /<project>/company is the old company entry point.
-  if (segments[1] === 'company') {
-    return defaultHome()
-  }
-
   let tail = segments.slice(1).join('/')
   if (tail.startsWith('management-dashboard')) tail = 'tasks'
+  // The company screens are re-homed on the project: `/<project>/teams`,
+  // `/<project>/missions`, `/<project>/portfolio` and `/<project>/company`
+  // are sections of the project's own content, not a top-level entity.
+  if (COMPANY_SECTIONS.includes(tail.split('/')[0])) {
+    tail = `company/${tail}`
+  } else if (tail === 'company') {
+    tail = 'company'
+  }
   // The project is the URL root: /<projectName>/workspace[/<tail>].
   const path = `/${encodeURIComponent(project.project_name)}/workspace${
     tail ? `/${tail}` : ''
@@ -443,38 +480,36 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
-      // Bootstrap home. The guard replaces it with /<default-company-slug> when
-      // a company exists; when there is none yet the COMPANY SHELL renders here
-      // so codx-junior is company-first from the very first visit: the shell
-      // opens the onboarding wizard instead of the old project welcome screen.
+      // Root landing. The guard replaces it with the project workspace; a fresh
+      // installation without a project lands on `/projects`, the bootstrap
+      // screen that lets the user add the first repository. The PROJECT is the
+      // root of the product, so the company shell is never the entry point.
       path: '/',
       name: 'root',
-      component: CompanyView,
-      meta: { ...mobile('Company', 'more', { hideTopBar: true }), company: true }
+      component: AppRouteView,
+      meta: { app: 'projects', ...mobile('Projects', 'more') }
     },
     { path: '/company', redirect: () => defaultHome() },
     { path: '/solopreneur/:pathMatch(.*)*', redirect: () => defaultHome() },
     {
       path: '/channel',
       redirect: () => {
-        const companySlug = activeCompanySlug()
         const projectName = activeProjectSegment()
-        return companySlug && projectName
-          ? { name: 'channel', params: { companySlug, projectName } }
+        return projectName
+          ? { name: 'channel', params: { projectName } }
           : defaultHome()
       }
     },
     {
       // Harness mode without the project prefix (a shared link / bookmark):
-      // resolve the active company/project and continue to the canonical
-      // `/<company>/workspace/<project>/harness-mode` route.
+      // resolve the active project and continue to the canonical
+      // `/<project>/workspace/harness-mode` route.
       path: '/harness-mode',
       name: 'harness-mode-boot',
       redirect: () => {
-        const companySlug = activeCompanySlug()
         const projectName = activeProjectSegment()
-        return companySlug && projectName
-          ? { name: 'harness-mode', params: { companySlug, projectName } }
+        return projectName
+          ? { name: 'harness-mode', params: { projectName } }
           : defaultHome()
       }
     },
@@ -529,7 +564,6 @@ function withContext(location: any): any {
   const loc = { ...location }
   if (scopedRouteNames.has(loc.name)) {
     const params = { ...(loc.params || {}) }
-    if (!params.companySlug) params.companySlug = activeCompanySlug()
     if (!params.projectName) params.projectName = activeProjectSegment()
     loc.params = params
   }
@@ -562,103 +596,78 @@ router.beforeEach(async (to, _from) => {
   }
 
   if (to.name === 'root') {
-    await $storex.company.ensureLoaded().catch(() => {})
     await ensureProjectsLoaded()
+    await ensureWorkspaceContext()
     const home = defaultHome()
-    // No company and no project (fresh bootstrap / API unavailable): let the
-    // shell render instead of redirecting to "/" in a loop.
-    return home === '/' ? true : home
+    // No project yet (fresh bootstrap): let the projects screen render instead
+    // of redirecting to "/" in a loop.
+    return home?.name === 'workspace-projects' ? true : home
   }
 
   // Workspace mode (0.0.1 default): the company shell is hidden. Send company
   // URLs to the project workspace, and send the company-first `/projects`
   // bootstrap back to the company home when the company shell is enabled.
   if (to.name === 'workspace-projects') {
-    if (companyModeEnabled()) return defaultCompanyHome()
-    // 0.0.1 workspace mode: the project list is a real landing screen. Do not
-    // bounce a reload to a company workspace route while a project exists —
-    // that redirect loop left a fresh install on a blank page.
-    return true
+    // A user who already has a project does not need the bootstrap screen: the
+    // project workspace is the product root. Without a project it stays, so a
+    // fresh install can add its first repository.
+    await ensureProjectsLoaded()
+    await ensureWorkspaceContext()
+    const target = workspaceTarget()
+    return target ? { name: 'home', params: target } : true
   }
-  if (to.meta?.company && !companyModeEnabled()) {
-    return defaultWorkspaceHome()
-  }
-
-  if (to.params.companySlug) {
+  // A company slug is a deprecated entry point and a project name IS the URL
+  // root, so both share one rule: if the first segment names a project, open
+  // its workspace. Only a real company slug renders the company shell.
+  if (to.name === 'company-home') {
+    await ensureProjectsLoaded()
+    const slug = decodeURIComponent(String(to.params.companySlug || ''))
+    const project = findProject(slug)
+    if (project) {
+      return withQuery(`/${encodeURIComponent(project.project_name)}/workspace`, to.query)
+    }
+    // The install-time feature profile can hide the company shell: a company
+    // URL must then land on the project workspace instead of rendering it.
+    if (!companyModeEnabled()) return defaultHome()
     await $storex.company.ensureLoaded().catch(() => {})
-    const slug = String(to.params.companySlug)
     const company = $storex.company.companies.find(item => item.slug === slug)
-    if (!company) return resolveLegacy(to)
-
+    if (!company) return defaultHome()
     if ($storex.company.activeId !== company.id) {
       await $storex.company.select(company.id, { skipList: true })
     }
-
-    if (to.params.projectName) {
-      await ensureProjectsLoaded()
-      const projectName = decodeURIComponent(String(to.params.projectName))
-      const project = ($storex.projects.allProjects || []).find(item =>
-        item.project_name === projectName || item.project_id === projectName
-      )
-      const visible = new Set(
-        ($storex.company.visibleProjectIds || []).map((id: any) => String(id))
-      )
-      if (!project || !visible.has(String(project.project_id))) {
-        $storex.ui?.addNotification?.({
-          text: `Project "${projectName}" is not available in this company`,
-          type: 'error'
-        })
-        return companyModeEnabled()
-          ? `/${company.slug}`
-          : defaultWorkspaceHome()
-      }
-      if ($storex.projects.activeProject?.project_id !== project.project_id) {
-        try {
-          await $storex.projects.activeProjectChanged(project)
-        } catch {
-          // The screen reports its own loading error.
-        }
-      }
-    }
+    return true
   }
 
   // Project-first URL (/<projectName>/workspace...): the project IS the URL
-  // root, so the company is resolved from the project instead of prefixing it.
-  if (!to.params.companySlug && to.params.projectName) {
+  // root. No company is resolved — the project context is the scope.
+  if (to.params.projectName) {
     await ensureProjectsLoaded()
     const projectName = decodeURIComponent(String(to.params.projectName))
-    const project = ($storex.projects.allProjects || []).find(item =>
-      item.project_name === projectName || item.project_id === projectName
-    )
+    const project = findProject(projectName)
     if (!project) return resolveLegacy(to)
-    await $storex.company.ensureLoaded().catch(() => {})
-    const visible = new Set(
-      ($storex.company.visibleProjectIds || []).map((id: any) => String(id))
-    )
-    if (visible.size && !visible.has(String(project.project_id))) {
-      $storex.ui?.addNotification?.({
-        text: `Project "${projectName}" is not available in this company`,
-        type: 'error'
-      })
-      return defaultHome()
-    }
-    const companies = $storex.company.companies || []
-    const company =
-      companies.find((item: any) =>
-        item.id === $storex.company.activeId && visible.has(String(project.project_id))
-      ) ||
-      companies.find((item: any) => item.is_default) ||
-      $storex.company.defaultCompany ||
-      companies[0]
-    if (company && $storex.company.activeId !== company.id) {
-      await $storex.company.select(company.id, { skipList: true })
-    }
     if ($storex.projects.activeProject?.project_id !== project.project_id) {
       try {
         await $storex.projects.activeProjectChanged(project)
       } catch {
         // The screen reports its own loading error.
       }
+    }
+    await ensureWorkspaceContext()
+    // The re-homed company screens edit the PROJECT's own document: binding
+    // here keeps every company component reading project-scoped content and
+    // never the installation-wide catalogue.
+    if (to.name === 'project-company') {
+      await $storex
+        .company.bindToProject({ projectId: project.project_id })
+        .catch(() => null)
+    }
+    const allowed = scopedProjectIds()
+    if (allowed.length && !allowed.includes(String(project.project_id))) {
+      $storex.ui?.addNotification?.({
+        text: `Project "${projectName}" is outside this project's scope`,
+        type: 'error'
+      })
+      return defaultHome()
     }
   }
 

@@ -37,17 +37,29 @@ import { useCompanyI18n, setCompanyLanguage } from '@/components/company/i18n'
  */
 const route = useRoute()
 const router = useRouter()
-const api = API.companies
+// The screens address the workspace of the ACTIVE PROJECT, never a company
+// catalogue: `API.workspace` resolves the document id from the project
+// context, so no id is passed around and none can point at another project.
+const api = API.workspace
 
 const SIDEBAR_KEY = 'codx.company.sidebar'
 
 const loading = ref(true)
 const busy = ref(false)
-// The company store is the single source of truth for the active company and
-// its snapshot; the URL slug is resolved by the router guard.
-const companies = computed(() => $storex.company.companies)
-const activeId = computed(() => $storex.company.activeId)
-const snapshot = computed(() => $storex.company.snapshot)
+// The PROJECT is the root: the workspace store owns the context, the document
+// and the payload these screens render. `activeId` is the workspace document of
+// the active project (resolved server-side from the project's own `.codx`), and
+// the project switcher below offers the project's scope, not a company list.
+const activeId = computed(() => $storex.workspace.companyId)
+const snapshot = computed(() => $storex.workspace.snapshot)
+/** The projects this workspace owns: itself, its descendants and its linked. */
+const workspaceScopeProjects = computed(() =>
+  ($storex.workspace.projectsInScope || []).map(project => ({
+    id: String(project.project_id || ''),
+    name: project.project_name || project.name || ''
+  }))
+)
+const activeProjectId = computed(() => String($storex.projects.activeProject?.project_id || ''))
 const companyActors = ref({ actors: [], counts: {} })
 const companyReferences = ref({ projects: [], users: [], profiles: [] })
 const companyChats = ref([])
@@ -58,10 +70,6 @@ const userMenuOpen = ref(false)
 // Company switcher of the left bar: the company name is the dropdown.
 const companyMenuOpen = ref(false)
 const askText = ref('')
-const newCompanyOpen = ref(false)
-const newCompanySaving = ref(false)
-const newCompanyError = ref('')
-const newCompanyForm = ref({ name: '', description: '' })
 // Setup assistant (the "New company" wizard). The first-run gate lives in
 // App.vue; this modal is the optional re-run entry point from the user menu (and
 // the assistant of a company that was just created).
@@ -251,33 +259,15 @@ function notifyError(error) {
 async function loadActiveCompany() {
   loading.value = true
   try {
-    await $storex.company.ensureLoaded()
-    const slug = String(route.params.companySlug || '')
-    const company = companies.value.find(item => item.slug === slug) ||
-      $storex.company.defaultCompany
-    if (!company) return
-    if (slug && company.slug !== slug) {
-      router.replace({ name: 'company-home', params: { companySlug: company.slug } }).catch(() => {})
-      return
-    }
-    if ($storex.company.activeId !== company.id || !$storex.company.snapshot) {
-      await $storex.company.select({ companyId: company.id, skipList: true })
-    }
-    // The company shell aggregates every linked project, but workspace mode
-    // still needs one ACTIVE project. Reconcile it against this company: keep
-    // it when the company sees it, otherwise switch to this company's
-    // remembered/first linked project (or clear it when there is none). This is
-    // what prevents a project of the previous company leaking into workspace
-    // mode after a company switch.
-    try {
-      await $storex.projects.reconcileActiveCompanyProject({ company })
-    } catch (error) {
-      console.warn('[CompanyView] cannot reconcile the active project', error)
-    }
-    await loadCompanyActors(company.id)
+    // The shell renders the workspace of the ACTIVE PROJECT. The project is the
+    // root, so there is no catalogue to resolve and no company to pick: the
+    // context (and the document that owns the content) is resolved from the
+    // project itself, server-side.
+    await $storex.workspace.ensureLoaded().catch(() => null)
+    await $storex.company.bindToProject().catch(() => null)
+    await loadCompanyActors()
     await loadCompanyChats()
     await loadCompanyReferences()
-    openNewCompanyFromMenu()
   } catch (error) {
     notifyError(error)
   } finally {
@@ -285,13 +275,13 @@ async function loadActiveCompany() {
   }
 }
 
-async function loadCompanyActors(companyId) {
-  if (!companyId) {
+async function loadCompanyActors() {
+  if (!activeId.value) {
     companyActors.value = { actors: [], counts: {} }
     return
   }
   try {
-    companyActors.value = await api.actors(companyId)
+    companyActors.value = await api.actors()
   } catch (error) {
     console.warn('[CompanyView] cannot load company actors', error)
     companyActors.value = { actors: [], counts: {} }
@@ -312,18 +302,11 @@ async function loadCompanyReferences() {
 async function refreshSnapshot() {
   if (!activeId.value) return
   try {
-    await $storex.company.refresh()
-    // Linking/unlinking a project changes the company scope: make sure the
-    // active project still belongs to the company (or clear it when no project
-    // is left) before any workspace surface reads it.
-    try {
-      await $storex.projects.reconcileActiveCompanyProject({
-        company: $storex.company.activeCompany
-      })
-    } catch (error) {
-      console.warn('[CompanyView] cannot reconcile the active project', error)
-    }
-    await loadCompanyActors(activeId.value)
+    // Linking/unlinking a project changes the scope, so the context is what is
+    // reloaded; the document binding follows it.
+    await $storex.workspace.refresh()
+    await $storex.company.bindToProject().catch(() => null)
+    await loadCompanyActors()
     await loadCompanyChats()
     await loadCompanyReferences()
   } catch (error) {
@@ -353,7 +336,7 @@ async function linkCompanyProject({ project_id, payload } = {}) {
   if (!activeId.value || !project_id) return
   busy.value = true
   try {
-    await api.linkProject(activeId.value, { project_id, ...(payload || {}) })
+    await api.linkProject({ project_id, ...(payload || {}) })
     await refreshSnapshot()
     notify('Project linked ✓', 'success')
   } catch (error) {
@@ -367,7 +350,7 @@ async function unlinkCompanyProject(projectId) {
   if (!activeId.value || !projectId) return
   busy.value = true
   try {
-    await api.unlinkProject(activeId.value, projectId)
+    await api.unlinkProject(projectId)
     await refreshSnapshot()
     notify('Project unlinked', 'info')
   } catch (error) {
@@ -391,8 +374,32 @@ async function setAllCompanyProjects(value) {
   }
 }
 
-function companySlug() {
-  return $storex.company.activeCompany?.slug || $storex.company.activeSlug || String(route.params.companySlug || '')
+/** The project the workspace is rooted in, as it appears in the URL. */
+function activeProjectName() {
+  return $storex.projects.activeProject?.project_name
+    || $storex.workspace.contextProject?.project_name
+    || String(route.params.projectName || '')
+}
+
+/**
+ * Canonical URL of these screens: `/<project>/workspace/company/<section>`.
+ *
+ * The project is the root of the URL (see router/index.ts), so a section link
+ * always stays inside the project being worked on.
+ *
+ * @param {String} sectionId Section to open (`home` is the default).
+ * @returns {Object|null} A route location, or null without an active project.
+ */
+function workspaceRoute(sectionId = '') {
+  const projectName = activeProjectName()
+  if (!projectName) return null
+  return {
+    name: 'project-company',
+    params: {
+      projectName,
+      ...(sectionId && sectionId !== 'home' ? { section: sectionId } : {})
+    }
+  }
 }
 
 async function openProjectByName(projectName) {
@@ -414,23 +421,21 @@ async function openProjectByName(projectName) {
     notify('That project is not linked to this company.', 'error')
     return
   }
-  const slug = companySlug()
-  if (!slug) return
   if (project) {
     await $storex.projects.activeProjectChanged(project).catch(() => {})
   }
   const discoveredName = owned?.discovered_name
     || project?.project_name
     || projectName
+  // The project is the root of the URL: `/<project>/workspace`.
   router.push({
     name: 'home',
-    params: { companySlug: slug, projectName: discoveredName }
+    params: { projectName: discoveredName }
   }).catch(() => {})
 }
 
 async function openAdvancedView() {
-  const slug = companySlug()
-  if (!slug) return
+  if (!activeProjectName()) return
   exitOpen.value = false
 
   // Resolve the target from the company's linked projects only. The advanced
@@ -470,96 +475,52 @@ async function openAdvancedView() {
   try {
     await router.push({
       name: routeName,
-      params: {
-        companySlug: slug,
-        projectName: selected.project_name
-      }
+      params: { projectName: selected.project_name }
     })
   } catch (error) {
     notify(`Could not switch to the workspace view: ${errorMessage(error)}`, 'error')
   }
 }
 
-function onSelectCompany(companyId) {
+/**
+ * Switch the workspace to another project of the scope.
+ *
+ * The PROJECT is the root, so switching means opening that project's workspace
+ * screen (`/<project>/workspace/company`). There is no catalogue to reload and
+ * no second document to bind: the route carries the project and the context of
+ * that project is what the screens render.
+ */
+async function onSelectProject(project) {
   companyMenuOpen.value = false
-  if (!companyId || companyId === activeId.value) return
-  selectCompany(companyId)
-}
-
-function onOpenNewCompany() {
-  companyMenuOpen.value = false
-  openNewCompany()
-}
-
-function openNewCompany() {
-  newCompanyForm.value = { name: '', description: '' }
-  newCompanyError.value = ''
-  newCompanyOpen.value = true
-}
-
-async function createCompany() {
-  const name = newCompanyForm.value.name.trim()
-  if (!name) {
-    newCompanyError.value = 'Give the company a name.'
-    return
-  }
-  newCompanySaving.value = true
-  newCompanyError.value = ''
-  try {
-    const created = await api.create({
-      name,
-      description: newCompanyForm.value.description.trim()
-    })
-    newCompanyOpen.value = false
-    await $storex.company.loadCompanies()
-    const company = $storex.company.companies.find(item => item.id === created.id) || created
-    await router.push({
-      name: 'company-home',
-      params: { companySlug: company.slug }
-    }).catch(() => {})
-    notify('Company created ✓', 'success')
-    // A brand new company is not configured yet: run ITS wizard (the company
-    // step first) instead of leaving the owner with an empty workspace.
-    openCompanyWizard(created.id)
-  } catch (error) {
-    newCompanyError.value = errorMessage(error)
-  } finally {
-    newCompanySaving.value = false
-  }
+  const projectName = project?.name || ''
+  if (!projectName) return
+  if (project.id && project.id === activeProjectId.value) return
+  const target = workspaceRoute(section.value)
+  if (!target) return
+  await router
+    .push({ ...target, params: { ...target.params, projectName } })
+    .catch(() => {})
 }
 
 // ── Setup assistant (New company wizard) ──────────────────────────────────
 // The wizard state lives on the server (`/api/companies/onboarding`). The shell
 // only renders after the first-run gate in App.vue is satisfied; from here the
 // assistant is re-runnable at any time (and configures a newly created company).
-async function maybeOpenWizard({ force = false } = {}) {
-  // 0.0.1 `core` installs hide the company shell (the router redirects away).
-  // This guard keeps a transient render from opening the company wizard.
-  if ($storex.features?.companyEnabled === false) return null
-  try {
-    const onboarding = await api.onboarding()
-    if (force || onboarding?.needs_setup) wizardOpen.value = true
-    return onboarding
-  } catch (error) {
-    console.warn('[CompanyView] cannot read the setup state', error)
-    return null
-  }
-}
-
 function openSetupAssistant() {
   userMenuOpen.value = false
-  wizardCompanyId.value = ''
+  // The wizard configures THIS project's workspace: it is bound to the document
+  // the context resolved, so it can never provision an installation-wide one.
+  wizardCompanyId.value = activeId.value
   wizardOpen.value = true
 }
 
 /**
- * Open the wizard bound to one company (used right after creating it).
+ * Open the setup assistant bound to one workspace document.
  *
- * @param {String} companyId Company to configure; empty runs the installation
- *   onboarding, which may create a company.
+ * @param {String} companyId Workspace document; empty means the bound one.
  */
 function openCompanyWizard(companyId = '') {
-  wizardCompanyId.value = companyId || ''
+  wizardCompanyId.value = companyId || activeId.value
   wizardOpen.value = true
 }
 
@@ -570,29 +531,10 @@ async function onWizardDone() {
   await refreshSnapshot().catch(() => {})
 }
 
-// The main menu (left bar → "New company") reaches this shell with `?new=1`.
-// The dialog is owned here, so the entry point never duplicates it; the flag
-// is consumed and removed from the URL so a refresh does not reopen it.
-async function openNewCompanyFromMenu() {
-  if (route.query.new !== '1') return
-  openNewCompany()
-  const query = { ...route.query }
-  delete query.new
-  await router.replace({ query }).catch(() => {})
-}
-
-async function selectCompany(companyId, { skipList = false } = {}) {
-  if (!companyId) return
-  const company = companies.value.find(item => item.id === companyId)
-  if (!company) return
-  const targetSection = section.value && section.value !== 'home' ? section.value : undefined
-  await router.push({
-    name: 'company-home',
-    params: {
-      companySlug: company.slug,
-      ...(targetSection ? { section: targetSection } : {})
-    }
-  }).catch(() => {})
+/** Select handler of the project switcher (mobile `<select>`). */
+function onSelectProjectById(projectId) {
+  const project = workspaceScopeProjects.value.find(item => item.id === String(projectId || ''))
+  if (project) onSelectProject(project)
 }
 
 function setSection(id, { updateRoute = true } = {}) {
@@ -600,15 +542,9 @@ function setSection(id, { updateRoute = true } = {}) {
   section.value = next
   navOpen.value = false
   if (updateRoute) {
-    const slug = companySlug()
-    if (!slug) return
-    router.push({
-      name: 'company-home',
-      params: {
-        companySlug: slug,
-        ...(next !== 'home' ? { section: next } : {})
-      }
-    }).catch(() => {})
+    const target = workspaceRoute(next)
+    if (!target) return
+    router.push(target).catch(() => {})
   }
 }
 // ── Assistant ──────────────────────────────────────────────────────────────
@@ -630,7 +566,7 @@ async function loadCompanyChats() {
     return
   }
   try {
-    companyChats.value = await api.listChats(activeId.value)
+    companyChats.value = await api.listChats()
   } catch {
     companyChats.value = []
   }
@@ -732,15 +668,12 @@ function openAssistantFor(prompt) {
 }
 
 async function onCompanyDeleted() {
-  notify('Company deleted', 'info')
+  // The workspace document of the project was reset: the manager recreates it
+  // from the project on the next read, so the shell reloads the context.
+  notify('Workspace reset', 'info')
   $storex.company.reset()
-  await $storex.company.loadCompanies()
-  const company = $storex.company.defaultCompany
-  if (company?.slug) {
-    router.replace({ name: 'company-home', params: { companySlug: company.slug } }).catch(() => {})
-  } else {
-    router.replace('/').catch(() => {})
-  }
+  await $storex.workspace.refresh().catch(() => null)
+  await $storex.company.bindToProject().catch(() => null)
 }
 
 
@@ -750,7 +683,6 @@ onMounted(async () => {
   const requested = String(route.params.section || route.query.section || route.query.tab || 'home')
   section.value = legacySection(requested)
   await loadActiveCompany()
-  await maybeOpenWizard()
   const preferredLanguage = $storex.api.user?.language
   if (preferredLanguage && preferredLanguage !== 'auto') setCompanyLanguage(preferredLanguage)
   const intent = route.query.assistant
@@ -764,9 +696,9 @@ onMounted(async () => {
 })
 
 watch(
-  () => [route.params.companySlug, route.params.section],
-  async ([slug, requested]) => {
-    if (!slug) return
+  () => [route.params.projectName, route.params.section],
+  async ([projectName, requested]) => {
+    if (!projectName) return
     section.value = legacySection(requested || 'home')
     await loadActiveCompany()
   }
@@ -863,26 +795,17 @@ watch(() => route.query.assistant, value => {
             aria-label="Companies"
           >
             <button
-              v-for="item in companies"
+              v-for="item in workspaceScopeProjects"
               :key="item.id"
               type="button"
               class="flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left text-xs font-semibold transition hover:bg-base-200"
-              :class="item.id === activeId ? 'text-base-content' : 'text-base-content/60'"
+              :class="item.id === activeProjectId ? 'text-base-content' : 'text-base-content/60'"
               role="option"
-              :aria-selected="item.id === activeId"
-              @click="onSelectCompany(item.id)"
+              :aria-selected="item.id === activeProjectId"
+              @click="onSelectProject(item)"
             >
-              <i class="fa-solid w-3 text-center text-[10px]" :class="item.id === activeId ? 'fa-circle-check text-accent-ink' : 'fa-circle opacity-30'"></i>
+              <i class="fa-solid w-3 text-center text-[10px]" :class="item.id === activeProjectId ? 'fa-circle-check text-accent-ink' : 'fa-circle opacity-30'"></i>
               <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
-            </button>
-            <div class="my-1 border-t border-base-300"></div>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left text-xs font-semibold text-base-content transition hover:bg-base-200"
-              @click="onOpenNewCompany"
-            >
-              <i class="fa-solid fa-plus w-3 text-center text-[11px]"></i>
-              <span class="min-w-0 flex-1 truncate">New company</span>
             </button>
           </div>
         </div>
@@ -1064,14 +987,14 @@ watch(() => route.query.assistant, value => {
             </div>
             <button class="btn btn-ghost btn-sm btn-square" aria-label="Close menu" @click="navOpen = false"><i class="fa-solid fa-xmark text-base"></i></button>
           </div>
-          <div v-if="companies.length" class="pb-2">
+          <div v-if="workspaceScopeProjects.length > 1" class="pb-2">
             <select
               class="select select-sm select-bordered w-full"
-              :value="activeId"
-              aria-label="Select company"
-              @change="selectCompany($event.target.value)"
+              :value="activeProjectId"
+              aria-label="Select project"
+              @change="onSelectProjectById($event.target.value)"
             >
-              <option v-for="item in companies" :key="item.id" :value="item.id">{{ item.name }}</option>
+              <option v-for="item in workspaceScopeProjects" :key="item.id" :value="item.id">{{ item.name }}</option>
             </select>
           </div>
           <nav class="flex-1 overflow-y-auto">
@@ -1182,7 +1105,7 @@ watch(() => route.query.assistant, value => {
                 <i :class="isDarkTheme ? 'fa-solid fa-sun' : 'fa-solid fa-moon'" class="text-sm"></i>
               </button>
               <span v-if="!isMobile">
-                <button class="btn btn-ghost btn-sm btn-square" :disabled="busy" title="Refresh company data" aria-label="Refresh company data" @click="selectCompany(activeId)">
+                <button class="btn btn-ghost btn-sm btn-square" :disabled="busy" title="Refresh workspace data" aria-label="Refresh workspace data" @click="refreshSnapshot()">
                   <i class="fa-solid fa-rotate text-xs" :class="busy ? 'animate-spin' : ''"></i>
                 </button>
               </span>
@@ -1283,11 +1206,11 @@ watch(() => route.query.assistant, value => {
             <div v-if="loading" class="grid h-[60vh] place-items-center">
               <div class="text-center text-base-content/60">
                 <span class="loading loading-spinner loading-lg text-primary-ink"></span>
-                <p class="mt-2 text-sm">Opening your company…</p>
+                <p class="mt-2 text-sm">Opening your workspace…</p>
               </div>
             </div>
 
-            <div v-else-if="!companies.length" class="grid min-h-[70vh] place-items-center">
+            <div v-else-if="!activeId" class="grid min-h-[70vh] place-items-center">
               <div class="rounded-box border border-base-300 bg-base-100 shadow-sm w-full max-w-md p-6 text-center md:p-8">
                 <div class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-accent text-accent-content shadow-lg shadow-primary/25">
                   <i class="fa-solid fa-building-columns text-xl"></i>
@@ -1323,8 +1246,7 @@ watch(() => route.query.assistant, value => {
                   />
                   <CompanyWork
                     v-else-if="section === 'work'"
-                    :company-id="activeId"
-                    :snapshot="snapshot"
+                                  :snapshot="snapshot"
                     :can-manage="canManage"
                     :focus-id="workFocusId"
                     @assistant="openAssistantFor"
@@ -1334,8 +1256,7 @@ watch(() => route.query.assistant, value => {
                   />
                   <CompanyTickets
                     v-else-if="section === 'tickets'"
-                    :company-id="activeId"
-                    :snapshot="snapshot"
+                                  :snapshot="snapshot"
                     :can-manage="canManage"
                     @assistant="openAssistantFor"
                     @refresh="refreshSnapshot"
@@ -1365,14 +1286,12 @@ watch(() => route.query.assistant, value => {
                   />
                   <CompanyFiles
                     v-else-if="section === 'files'"
-                    :company-id="activeId"
-                    :snapshot="snapshot"
+                                  :snapshot="snapshot"
                     :can-manage="canManage"
                   />
                   <CompanyBusiness
                     v-else-if="section === 'business'"
-                    :company-id="activeId"
-                    :snapshot="snapshot"
+                                  :snapshot="snapshot"
                     :can-manage="canManage"
                     @assistant="openAssistantFor"
                     @refresh="refreshSnapshot"
@@ -1388,21 +1307,18 @@ watch(() => route.query.assistant, value => {
                   <CompanyWorkplace
                     v-else-if="['meet', 'coworking', 'calendar'].includes(section)"
                     :kind="section"
-                    :company-id="activeId"
-                    :snapshot="snapshot"
+                                  :snapshot="snapshot"
                     :project-ids="companyProjectIds"
                     :can-manage="canManage"
                     @close="setSection('home')"
                   />
                   <CompanySecurity
                     v-else-if="section === 'security'"
-                    :company-id="activeId"
-                    :project-ids="companyProjectIds"
+                                  :project-ids="companyProjectIds"
                   />
                   <CompanySettings
                     v-else-if="section === 'settings'"
-                    :company-id="activeId"
-                    :snapshot="snapshot"
+                                  :snapshot="snapshot"
                     :can-manage="canManage"
                     :can-admin="canAdmin"
                     @refresh="refreshSnapshot"
@@ -1418,43 +1334,9 @@ watch(() => route.query.assistant, value => {
       </div>
     </div>
 
-    <!-- ── New company ───────────────────────────────────────────────────── -->
-    <div v-if="newCompanyOpen" class="fixed inset-0 z-[80] grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Create a company">
-      <div class="w-full max-w-md rounded-2xl border border-base-300 bg-base-100 p-4 shadow-2xl">
-        <div class="mb-3 flex items-center justify-between">
-          <h3 class="text-base font-bold">Create a company</h3>
-          <button class="btn btn-ghost btn-sm btn-square" aria-label="Close" @click="newCompanyOpen = false">
-            <i class="fa-solid fa-xmark"></i>
-          </button>
-        </div>
-        <p class="mb-3 text-xs opacity-60">
-          A company owns projects, teams and boards. The default company already covers every project;
-          create another one to separate another business.
-        </p>
-        <label class="mb-2 flex flex-col gap-1">
-          <span class="text-xs font-semibold text-base-content/60">Company name</span>
-          <input v-model="newCompanyForm.name" class="input input-sm input-bordered w-full" placeholder="Acme Studio"
-                 autofocus @keydown.enter="createCompany" />
-        </label>
-        <label class="mb-2 flex flex-col gap-1">
-          <span class="text-xs font-semibold text-base-content/60">Description <span class="opacity-50">(optional)</span></span>
-          <input v-model="newCompanyForm.description" class="input input-sm input-bordered w-full" placeholder="What does it do?" />
-        </label>
-        <p v-if="newCompanyError" class="mb-2 text-xs text-error-ink">{{ newCompanyError }}</p>
-        <div class="flex justify-end gap-2">
-          <button class="btn btn-ghost btn-sm" @click="newCompanyOpen = false">Cancel</button>
-          <button class="btn btn-primary btn-sm" :disabled="newCompanySaving || !newCompanyForm.name.trim()" @click="createCompany">
-            <span v-if="newCompanySaving" class="loading loading-spinner loading-xs"></span>
-            Create company
-          </button>
-        </div>
-      </div>
-    </div>
-
     <!-- ── Always-present assistant (drawer) ────────────────────────────── -->
     <CompanyAssistant
       v-if="company"
-      :company-id="activeId"
       :company-name="company.name"
       :view="section"
       :can-manage="canManage"
@@ -1470,7 +1352,6 @@ watch(() => route.query.assistant, value => {
     <!-- ── Goal dialog ────────────────────────────────────────────────────── -->
     <CompanyGoalDialog
       v-if="goalOpen && company"
-      :company-id="activeId"
       :snapshot="snapshot"
       :team-id="goalTeamId"
       :mission="goalMission"
@@ -1481,7 +1362,6 @@ watch(() => route.query.assistant, value => {
     <!-- ── Team builder ───────────────────────────────────────────────────── -->
     <GenerateTeamDialog
       v-if="generateOpen && company"
-      :company-id="activeId"
       :project="primaryCompanyProject"
       @created="refreshSnapshot"
       @close="generateOpen = false"
@@ -1490,7 +1370,6 @@ watch(() => route.query.assistant, value => {
     <!-- ── Team rooms / chats ─────────────────────────────────────────────── -->
     <CompanyChatPanel
       v-if="chatsOpen && company"
-      :company-id="activeId"
       :snapshot="snapshot"
       :can-manage="canManage"
       :team-id="chatTeamId"

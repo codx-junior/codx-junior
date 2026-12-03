@@ -1,7 +1,10 @@
 import logging
-from fastapi import APIRouter, Request, Depends
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from codx.junior.engine import CODXJuniorSession
+from codx.junior.project.context import build_project_context, resolve_context_project
 from codx.junior.security.user_management import get_authenticated_user
 from codx.junior.model.model import CodxUser
 
@@ -41,3 +44,41 @@ def get_commit_changes(request: Request, user: CodxUser = Depends(get_authentica
         from_commit=from_commit,
         to_commit=to_commit
     )
+
+
+@router.get("/projects/{project_id}/context")
+def get_project_context(
+    project_id: str,
+    request: Request,
+    include_content: bool = Query(
+        default=True,
+        description=(
+            "Also publish the scoped content (teams, missions, spaces, members). "
+            "Set to false for the slim project list the router needs."
+        ),
+    ),
+    user: Optional[CodxUser] = Depends(get_authenticated_user),
+):
+    """
+    Return the context of one project.
+
+    The PROJECT is the root of the product: this payload replaces the
+    company document every screen used to resolve the active project through.
+    It contains the project, the projects it owns (its isolation scope:
+    itself, its descendants and the projects linked to it) and the content that
+    belongs to them.
+
+    Isolation is enforced here, not by the caller: when the request carries a
+    project context (``codx_path``) only a project of *that* project's scope can
+    be read. Asking for a neighbour answers ``403``, asking for a project that
+    does not exist answers ``404`` — never another project's data.
+    """
+    session = getattr(request.state, "codx_junior_session", None)
+    active = getattr(session, "settings", None)
+    try:
+        settings = resolve_context_project(project_id, active=active, user=user)
+    except PermissionError as ex:
+        raise HTTPException(status_code=403, detail=str(ex)) from ex
+    if settings is None:
+        raise HTTPException(status_code=404, detail="project_not_found")
+    return build_project_context(settings, include_content=include_content)

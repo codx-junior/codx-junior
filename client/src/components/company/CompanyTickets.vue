@@ -26,7 +26,6 @@ import { useCompanyI18n } from './i18n'
  * canonical detail so the screen never drifts from the ticket chat.
  */
 const props = defineProps({
-  companyId: { type: String, required: true },
   snapshot: { type: Object, default: null },
   canManage: { type: Boolean, default: false },
   focusId: { type: String, default: '' }
@@ -34,7 +33,11 @@ const props = defineProps({
 
 const emit = defineEmits(['assistant', 'refresh', 'open-project'])
 
-const api = API.companies
+const api = API.workspace
+// The workspace of the ACTIVE PROJECT. It is never a prop: the id comes from
+// the project context, so this panel cannot address another project's workspace.
+const workspaceId = computed(() => $storex.workspace.companyId)
+
 const { t } = useCompanyI18n()
 
 const loading = ref(true)
@@ -251,10 +254,10 @@ function projectName(projectId) {
 // ── loading ────────────────────────────────────────────────────────────────
 
 async function load({ silent = false } = {}) {
-  if (!props.companyId) return
+  if (!workspaceId.value) return
   if (!silent) loading.value = true
   try {
-    const listing = await api.tickets(props.companyId, { limit: 200 })
+    const listing = await api.tickets({ limit: 200 })
     if (listing) data.value = listing
     error.value = ''
     if (selectedId.value && !tickets.value.some(ticket => ticket.ticket_id === selectedId.value)) {
@@ -276,7 +279,7 @@ async function loadDetail(id = selectedId.value, { silent = false } = {}) {
   }
   if (!silent) detailLoading.value = true
   try {
-    const payload = await api.ticket(props.companyId, id)
+    const payload = await api.ticket(id)
     if (selectedId.value === id) {
       detail.value = payload
       if (!silent) nextTick(scrollMessages)
@@ -380,7 +383,7 @@ async function createTicket() {
   }
   busy.value = true
   try {
-    const payload = await api.createTicket(props.companyId, {
+    const payload = await api.createTicket({
       project_id: form.project_id,
       name: form.name.trim(),
       description: form.description.trim(),
@@ -413,7 +416,7 @@ async function addComment() {
   if (!text || !selectedId.value) return
   busy.value = true
   try {
-    detail.value = await api.commentTicket(props.companyId, selectedId.value, text)
+    detail.value = await api.commentTicket(selectedId.value, text)
     comment.value = ''
     await load({ silent: true })
     notify(t('tickets.commentSaved'), 'success')
@@ -428,7 +431,7 @@ async function runNow() {
   if (!selectedId.value) return
   busy.value = true
   try {
-    await api.runTicket(props.companyId, selectedId.value)
+    await api.runTicket(selectedId.value)
     notify(t('tickets.runStarted'), 'success')
     await load({ silent: true })
     await loadDetail(selectedId.value, { silent: true })
@@ -443,7 +446,7 @@ async function queueTicket() {
   if (!selectedId.value) return
   busy.value = true
   try {
-    detail.value = await api.queueTicket(props.companyId, selectedId.value)
+    detail.value = await api.queueTicket(selectedId.value)
     notify(t('tickets.queued'), 'success')
     await load({ silent: true })
   } catch (ex) {
@@ -457,7 +460,7 @@ async function cancelRun() {
   if (!selectedId.value) return
   busy.value = true
   try {
-    detail.value = await api.cancelTicket(props.companyId, selectedId.value)
+    detail.value = await api.cancelTicket(selectedId.value)
     notify(t('tickets.cancelled'), 'info')
     await load({ silent: true })
   } catch (ex) {
@@ -475,7 +478,7 @@ async function review(decision) {
   }
   busy.value = true
   try {
-    detail.value = await api.reviewTicket(props.companyId, selectedId.value, {
+    detail.value = await api.reviewTicket(selectedId.value, {
       decision,
       note: reviewNote.value.trim(),
       queue: decision === 'changes'
@@ -504,7 +507,7 @@ function openProject() {
 
 // ── lifecycle ──────────────────────────────────────────────────────────────
 
-watch(() => props.companyId, () => {
+watch(() => workspaceId.value, () => {
   selectedId.value = ''
   detail.value = null
   projectFilter.value = ''

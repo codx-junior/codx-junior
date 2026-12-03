@@ -14,7 +14,6 @@ import { useCompanyI18n } from './i18n'
  * Settings. The layout follows the app theme (Tailwind utilities and daisyUI tokens).
  */
 const props = defineProps({
-  companyId: { type: String, required: true },
   snapshot: { type: Object, default: null },
   canManage: { type: Boolean, default: false },
   canAdmin: { type: Boolean, default: false }
@@ -22,7 +21,7 @@ const props = defineProps({
 
 const emit = defineEmits(['refresh', 'assistant', 'deleted', 'open-projects', 'new-company'])
 
-const api = API.companies
+const api = API.workspace
 const router = useRouter()
 const { t } = useCompanyI18n()
 const savingProfile = ref(false)
@@ -309,7 +308,7 @@ function errorMessage(error) {
 async function saveProfile() {
   savingProfile.value = true
   try {
-    const saved = await api.update(props.companyId, {
+    const saved = await api.update({
       name: profile.name.trim(),
       description: profile.description,
       mission: profile.mission,
@@ -416,8 +415,8 @@ async function saveLogo(file) {
   logoError.value = ''
   try {
     const saved = file
-      ? await api.uploadLogo(props.companyId, file)
-      : await api.removeLogo(props.companyId)
+      ? await api.uploadLogo(file)
+      : await api.removeLogo()
     logoDraft.value = String(saved?.logo || '')
     await applySaved(saved)
     notify(file ? 'Company logo saved ✓' : 'Company logo removed', 'success')
@@ -452,7 +451,7 @@ async function pickLogo(event) {
 async function saveAutonomy() {
   savingAutonomy.value = true
   try {
-    await api.updateAutonomy(props.companyId, {
+    await api.updateAutonomy({
       enabled: Boolean(policy.enabled),
       level: policy.level,
       interval_minutes: Number(policy.interval_minutes || 60),
@@ -472,7 +471,7 @@ async function saveAutonomy() {
 
 async function deleteCompany() {
   try {
-    await api.remove(props.companyId)
+    await api.remove()
     emit('deleted')
   } catch (error) {
     notify(errorMessage(error), 'error')

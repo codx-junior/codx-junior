@@ -39,7 +39,20 @@
 #   --down             stop the stack, keep the state
 #   --purge            stop the stack and delete the state (asks, or --yes)
 #   --yes              do not ask for the --purge confirmation
+#   --rebuild-all      stop, migrate ownership to the identity, rebuild the image
+#                      and recreate the container (an instance from before the
+#                      1000:1000 change needs this once)
 #   -h, --help         this help
+#
+# One action migrates an instance that predates the 1000:1000 identity:
+#
+#   ./dev-install-shared.sh --rebuild-all
+#
+# It stops the stack, hands the state, the projects tree and the mounted checkout
+# to the stack identity (CODX_UID/CODX_GID, else 1000:1000), rebuilds the dev
+# image so the current entrypoint is baked in and recreates the container. A
+# plain re-run does the image part by itself: an image whose baked entrypoint
+# predates the identity change is never reused.
 #
 # Requirements: docker + compose v2, network access on the first build
 # (the dev image is built FROM codxjuniorai/codx-junior:latest and runs npm ci).
@@ -79,6 +92,9 @@ log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# shellcheck source=scripts/identity.sh
+source "${ROOT}/scripts/identity.sh"
+
 usage() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
@@ -112,6 +128,7 @@ while [[ $# -gt 0 ]]; do
         --logs)           ACTION=logs; shift ;;
         --down)           ACTION=down; shift ;;
         --purge)          ACTION=purge; shift ;;
+        --rebuild-all)    ACTION=rebuild; shift ;;
         --yes|-y)         ASSUME_YES=1; shift ;;
         -h|--help)        usage; exit 0 ;;
         *)                usage >&2; die "unknown option: $1" ;;
@@ -271,6 +288,52 @@ compose() {
     docker compose --env-file "$ENV_FILE" "${files[@]}" "$@"
 }
 
+# --- identity -----------------------------------------------------------------
+# The ONE pair of numbers the stack is built for (scripts/identity.sh): CODX_UID
+# / CODX_GID when the operator pins them, else 1000:1000. Every folder this
+# script hands to the container and every process inside it has to use it.
+read -r IDENTITY_UID IDENTITY_GID < <(codx_identity_resolve)
+
+wait_healthy() {
+    local status="starting" f
+    log "Waiting for the API (first boot imports the checkout and bootstraps)"
+    for _ in $(seq 1 150); do
+        status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CONTAINER" 2>/dev/null || echo missing)"
+        [[ "$status" == "healthy" ]] && break
+        case "$status" in
+            unhealthy|exited|missing) break ;;
+        esac
+        sleep 2
+    done
+    if [[ "$status" != "healthy" ]]; then
+        docker logs --tail 40 "$CONTAINER" 2>&1 || true
+        for f in supervisord api api-background web; do
+            [[ -f "$DEV_HOME/logs/supervisor/${f}.log" ]] || continue
+            echo "--- ${f}.log (tail) ---"
+            tail -n 40 "$DEV_HOME/logs/supervisor/${f}.log" || true
+        done
+        die "the API did not become healthy (${status}). Logs above; see dev/README.md (missing Python deps?)."
+    fi
+}
+
+# The entrypoint starts as root, claims the folders and execs supervisord as the
+# identity. `docker exec` enters as root and would answer the wrong question, so
+# the proof is the live process table (codx_identity_container_uid).
+verify_identity() {
+    local uid
+    uid="$(codx_identity_container_uid "$CONTAINER" || true)"
+    if [[ -z "$uid" ]]; then
+        warn "could not read the identity of the running supervisor (still starting?)"
+        return 1
+    fi
+    if [[ "$uid" != "$IDENTITY_UID" ]]; then
+        warn "supervisord runs as uid ${uid}, expected ${IDENTITY_UID}:${IDENTITY_GID}"
+        warn "this image does not bake the entrypoint of this checkout: $0 --rebuild-all"
+        return 1
+    fi
+    log "Identity ok: supervisord runs as ${IDENTITY_UID}:${IDENTITY_GID}"
+}
+
 # --- lifecycle actions -------------------------------------------------------
 if [[ "$ACTION" == "logs" ]]; then
     # supervisord redirects every program to a file; `docker logs` only has the
@@ -291,6 +354,16 @@ if [[ "$ACTION" == "logs" ]]; then
 fi
 if [[ "$ACTION" == "status" ]]; then
     compose ps
+    echo
+    echo "identity: ${IDENTITY_UID}:${IDENTITY_GID}  (the stack standard; set CODX_UID/CODX_GID to pin another)"
+    RUNNING_UID="$(codx_identity_container_uid "$CONTAINER" || true)"
+    if [[ -n "$RUNNING_UID" ]]; then
+        if [[ "$RUNNING_UID" == "$IDENTITY_UID" ]]; then
+            echo "running : uid ${RUNNING_UID} (ok)"
+        else
+            echo "running : uid ${RUNNING_UID} (MISMATCH: re-create it with --rebuild-all)"
+        fi
+    fi
     echo
     docker exec "$CONTAINER" supervisorctl status 2>/dev/null \
         || warn "the container is not running (or has no supervisor)"
@@ -329,9 +402,59 @@ if [[ "$ACTION" == "down" ]]; then
     exit 0
 fi
 
+# --- rebuild-all: migrate an instance from before the 1000:1000 identity -----
+if [[ "$ACTION" == "rebuild" ]]; then
+    log "Rebuilding the dev stack for identity ${IDENTITY_UID}:${IDENTITY_GID}"
+
+    log "1/5 stopping the stack"
+    compose down --remove-orphans || true
+
+    log "2/5 migrating the ownership of the state, the projects and the checkout"
+    # Idempotent: a path that already belongs to the identity costs one stat().
+    # The checkout is included because it is bind-mounted and writable at runtime
+    # (.codx, client/node_modules/.vite, `git pull` from the dev menu).
+    bash "${ROOT}/scripts/fix_permissions.sh" --apply "$DEV_HOME" "$PROJECTS" "$SOURCE" \
+        || warn "some paths could not be migrated; see the report above"
+
+    log "3/5 rebuilding $IMAGE (bakes this checkout's entrypoint, the one that drops root)"
+    docker build -f "$SOURCE/codx-junior-installer/demo/Dockerfile.dev" -t "$IMAGE" "$SOURCE" \
+        || die "the image build failed; the previous image is still there"
+
+    log "4/5 recreating the container"
+    compose up -d --force-recreate --remove-orphans
+
+    log "5/5 verifying the identity"
+    wait_healthy
+    verify_identity \
+        || die "the stack answers but NOT as ${IDENTITY_UID}:${IDENTITY_GID}; see the warnings above"
+
+    cat <<DONE
+
+=============================================================================
+ codx-junior dev migrated to ${IDENTITY_UID}:${IDENTITY_GID}
+
+   Web UI   http://${BIND}:${PORT}
+   Source   ${SOURCE}
+            owned by ${IDENTITY_UID}:${IDENTITY_GID} (bind-mounted, writable)
+   Projects ${PROJECTS}
+   State    ${DEV_HOME}
+   Status   ${ROOT}/dev-install-shared.sh --status
+=============================================================================
+DONE
+    exit 0
+fi
+
 # --- image: build once, rebuild on demand -----------------------------------
+# Reusing the image is the point of the cache, with one exception that is not
+# optional: Dockerfile.dev COPYs the entrypoint at build time, so an image built
+# before the 1000:1000 change carries the ROOT-era script forever. Recreating the
+# container would re-run that script and supervisord would keep running as root.
 if [[ "$DO_BUILD" -eq 1 ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     log "Building $IMAGE from $SOURCE (first run: pulls the base image and runs npm ci, minutes)"
+    docker build -f "$SOURCE/codx-junior-installer/demo/Dockerfile.dev" -t "$IMAGE" "$SOURCE"
+elif ! codx_identity_image_has_entrypoint "$IMAGE"; then
+    warn "$IMAGE predates the ${IDENTITY_UID}:${IDENTITY_GID} identity (its entrypoint runs as root)"
+    log "Rebuilding $IMAGE once so the entrypoint of this checkout is baked in"
     docker build -f "$SOURCE/codx-junior-installer/demo/Dockerfile.dev" -t "$IMAGE" "$SOURCE"
 else
     log "Using the existing image $IMAGE (use --build to rebuild it)"
@@ -342,25 +465,9 @@ log "Starting codx-junior dev"
 compose up -d --remove-orphans
 
 if [[ "$DO_WAIT" -eq 1 ]]; then
-    log "Waiting for the API (first boot imports the checkout and bootstraps)"
-    STATUS="starting"
-    for _ in $(seq 1 150); do
-        STATUS="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CONTAINER" 2>/dev/null || echo missing)"
-        [[ "$STATUS" == "healthy" ]] && break
-        case "$STATUS" in
-            unhealthy|exited|missing) break ;;
-        esac
-        sleep 2
-    done
-    if [[ "$STATUS" != "healthy" ]]; then
-        docker logs --tail 40 "$CONTAINER" 2>&1 || true
-        for f in supervisord api api-background web; do
-            [[ -f "$DEV_HOME/logs/supervisor/${f}.log" ]] || continue
-            echo "--- ${f}.log (tail) ---"
-            tail -n 40 "$DEV_HOME/logs/supervisor/${f}.log" || true
-        done
-        die "the API did not become healthy (${STATUS}). Logs above; see dev/README.md (missing Python deps?)."
-    fi
+    wait_healthy
+    verify_identity \
+        || warn "the API answers but not as ${IDENTITY_UID}:${IDENTITY_GID}; re-create it with $0 --rebuild-all"
 fi
 
 # Apply the provider/idempotent bootstrap once the API answers.
@@ -394,6 +501,8 @@ cat <<DONE
             -> /home/codx-junior-projects
    State    ${DEV_HOME}
             settings, analytics, api-logs, calendar, companies, static, logs
+   Identity ${IDENTITY_UID}:${IDENTITY_GID}
+            the container does not run as root (CODX_UID/CODX_GID else 1000:1000)
 
    UI      edit client/src/**  -> Vite HMR, no restart
    API     ${ROOT}/dev/restart-api.sh          (api only)

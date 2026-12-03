@@ -214,11 +214,9 @@ async function finish() {
     // Land directly on the project workspace instead of the `/projects`
     // catalogue: that route has no project segment, which is why the left-bar
     // project selector looked missing on the first visit.
-    await $storex.company.ensureLoaded().catch(() => {})
-    const company = $storex.company?.defaultCompany || $storex.company?.activeCompany
-    const slug = company?.slug
+    // The PROJECT is the URL root now: no company slug on the way.
     const projectName = selected.value?.project_name
-    const target = slug && projectName
+    const target = projectName
       ? `/${encodeURIComponent(projectName)}/workspace`
       : '/projects'
     window.location.assign(target)

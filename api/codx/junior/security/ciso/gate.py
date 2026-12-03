@@ -25,9 +25,10 @@ Made with ❤️ by codx-junior
 """
 
 import logging
-from typing import Any, Optional
+import os
+from typing import Any, List, Optional
 
-from codx.junior.security.ciso import malicious
+from codx.junior.security.ciso import execution, malicious
 from codx.junior.security.ciso import policy as ciso_policy
 from codx.junior.security.ciso import scanner, secrets
 from codx.junior.security.ciso.models import (
@@ -286,6 +287,71 @@ def guard_container(
     return guard_command(
         command, settings=settings, domain=SecurityDomain.CONTAINER, policy=policy
     )
+
+
+def guard_execution(
+    command: str,
+    settings: Any = None,
+    project_root: Optional[str] = None,
+    domain: SecurityDomain = SecurityDomain.COMMAND,
+    policy: Optional[CisoPolicy] = None,
+) -> SecurityVerdict:
+    """Inspect a command *and* the local scripts it hands to an interpreter.
+
+    :func:`guard_command` reads the command line only, so ``python provision.py``
+    looks clean while ``provision.py`` may contain a recursive delete. Writing
+    the deletion into a file and running the file is the same operation, so the
+    content of every local script the command executes is inspected with the
+    destructive content rules (see
+    :func:`codx.junior.security.ciso.scanner.scan_executable_content`).
+
+    Only files that exist inside ``project_root`` are resolved: nothing is looked
+    up through ``$PATH`` and no directory is walked.
+
+    Args:
+        command: Command line about to run.
+        settings: Project settings.
+        project_root: Real path of the project (script resolution boundary).
+        domain: ``command`` by default (this is execution).
+        policy: Explicit policy override.
+
+    Returns:
+        SecurityVerdict: The combined decision; ``blocked`` means the command
+        must not run and ``requires_approval`` means a human must decide first.
+
+    Example:
+        >>> guard_execution("python provision.py", project_root="/srv/app")  # doctest: +SKIP
+    """
+    policy = policy or ciso_policy.resolve_policy(settings)
+    try:
+        findings, truncated = malicious.scan_command(command, policy=policy)
+        scanned: List[str] = []
+        root = str(project_root or "")
+        for path in execution.executed_scripts(command, root):
+            source = execution.read_script(path)
+            if source is None:
+                continue
+            relative = (os.path.relpath(path, root) if root else path).replace("\\", "/")
+            script_verdict = scanner.scan_executable_content(
+                source, path=relative, policy=policy, domain=domain
+            )
+            findings += script_verdict.findings
+            truncated = truncated or script_verdict.truncated
+            scanned.append(relative)
+        verdict = ciso_policy.evaluate(
+            findings,
+            domain=domain,
+            policy=policy,
+            rules_evaluated=scanner.RULE_COUNT,
+            truncated=truncated,
+        )
+        subject = command[:200]
+        if scanned:
+            subject = f"{subject} -> {', '.join(scanned)}"
+        _audit(settings, verdict, subject)
+        return verdict
+    except Exception as ex:  # pragma: no cover - defensive
+        return _fail(policy, domain, ex)
 
 
 def guard_output(

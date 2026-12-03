@@ -77,6 +77,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         nginx \
         pandoc \
         procps \
+        sudo \
         supervisor \
         tesseract-ocr \
         texlive \
@@ -145,6 +146,66 @@ RUN python -m venv "${CODX_JUNIOR_API_VENV}" \
     && /opt/browser-use/bin/pip install "browser-use==1.0.8"
 
 # -----------------------------------------------------------------------------
+# The identity the container signs in with
+#
+# ONE (uid, gid) for the API, the coworking spaces and the host project folders
+# (see scripts/identity.sh). The image itself stays root-owned and read-only:
+# writable folders are created here already owned by the identity, and the
+# entrypoint reconciles the bind mounts and then drops root with setpriv.
+#
+# Declared AFTER the venv on purpose: changing CODX_UID must not re-download
+# torch, TeX Live and Chromium.
+#
+#   docker build --build-arg CODX_UID=1001 --build-arg CODX_GID=1000 ...
+# -----------------------------------------------------------------------------
+ARG CODX_UID=1000
+ARG CODX_GID=1000
+# Deliberately NOT exported as ENV: an ENV is an explicit pin in the resolver
+# (scripts/identity.sh, step 1), so baking the build default 1000 here would
+# shadow the owner of the host folders (1001 on the deployment this was measured
+# on) and put the API back on a different identity than the spaces and the
+# files. The entrypoint resolves at runtime; `docker run -e CODX_UID=...
+# -e CODX_GID=...` (and the installer's compose env) still pins it explicitly.
+
+RUN set -eux; \
+    if ! getent group "${CODX_GID}" >/dev/null; then \
+        groupadd --gid "${CODX_GID}" codx-junior; \
+    fi; \
+    if ! getent passwd "${CODX_UID}" >/dev/null; then \
+        useradd --uid "${CODX_UID}" --gid "${CODX_GID}" \
+                --home-dir /home/codx-junior --shell /bin/bash \
+                --no-create-home codx-junior; \
+    fi; \
+    install -d -o "${CODX_UID}" -g "${CODX_GID}" \
+        /home/codx-junior/.config /home/codx-junior/.cache /home/codx-junior/.local \
+        /home/codx-junior/.pycache /home/codx-junior/.codx-junior-runtime \
+        /tmp/codx-junior; \
+    chown "${CODX_UID}:${CODX_GID}" \
+        "${CODX_JUNIOR_PROJECTS_PATH}" \
+        "${CODX_JUNIOR_CONFIG_FOLDER}" \
+        "${CODX_JUNIOR_API_ANALYTICS_DATA_PATH}" \
+        "${CODX_JUNIOR_STATIC_FOLDER}" \
+        "${CODX_SUPERVISOR_LOG_FOLDER}"; \
+    setpriv --version | head -1
+
+# The API never runs as root. It needs to be ABLE to repair an ownership that
+# drifted, so the runtime identity gets exactly one escalated command: chown,
+# NOPASSWD (the fragment itself is written by the entrypoint from
+# scripts/identity.sh, so the user name always matches the resolved identity).
+# codx-fix-permissions is the same migration an operator runs by hand.
+RUN set -eux; \
+    install -d -m 755 /usr/local/bin; \
+    printf '%s\n' \
+        '#!/bin/bash' \
+        '# codx-junior: repaint the data folders with the stack identity.' \
+        'exec bash "${CODX_JUNIOR_PATH:-/home/codx-junior/codx-junior}/scripts/fix_permissions.sh" --apply "$@"' \
+        > /usr/local/bin/codx-fix-permissions; \
+    chmod 755 /usr/local/bin/codx-fix-permissions; \
+    install -d -m 750 /etc/sudoers.d; \
+    sudo --version | head -1; \
+    command -v visudo
+
+# -----------------------------------------------------------------------------
 # Build provenance, declared LAST on purpose. Declared before the apt-get and
 # venv layers these three ARGs would invalidate them on every tag: a release
 # rebuild would re-download the whole product to change one string.
@@ -182,7 +243,21 @@ EXPOSE 19981
 HEALTHCHECK --interval=10s --timeout=5s --start-period=45s --retries=20 \
     CMD curl -fsS http://127.0.0.1:19980/api/health || exit 1
 
-# Runs as root on purpose: the API bind-mounts a host folder for the projects
-# and (git, editors, project scripts) must be able to write there whatever the
-# host UID is. Coworking containers are created by the API through the socket.
+# The entrypoint starts as root ONLY to reconcile the ownership of the bind
+# mounted folders (a non-root process cannot chown a host folder) and to join
+# the host's docker socket group. It then drops every privilege with setpriv and
+# supervisord/uvicorn/nginx run as CODX_UID:CODX_GID — the same identity the
+# coworking spaces and the host folders use, so nothing re-owns anything at
+# start (the 17 minute `lsiown -R /app` no longer has a reason to exist).
+#
+# The API does NOT run as root: supervisord/uvicorn/nginx run as CODX_UID:CODX_GID,
+# the same identity the coworking spaces and the host folders use. The entrypoint
+# only starts as root long enough to claim the bind mounted folders (recursively,
+# when they are not already that identity) and to join the host docker socket
+# group; it then drops every privilege with setpriv. The 17 minute
+# `lsiown -R /app` no longer has a reason to exist.
+#
+# Repairing ownership LATER does not need root: /etc/sudoers.d/codx-junior grants
+# `sudo -n chown` (written by the entrypoint from scripts/identity.sh) and
+# /usr/local/bin/codx-fix-permissions wraps the same migration.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/codx-junior-entrypoint.sh"]

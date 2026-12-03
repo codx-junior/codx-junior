@@ -18,7 +18,7 @@ def utc_now() -> datetime:
 
 # Capabilities a provider can declare
 ProviderCapability = Literal[
-    "image", "voice", "video", "capture", "assemble", "animation"
+    "image", "voice", "video", "capture", "assemble", "animation", "page"
 ]
 # Asset kinds stored under .codx/media/assets
 MediaKind = Literal["image", "audio", "video", "caption", "doc"]

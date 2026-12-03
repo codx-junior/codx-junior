@@ -1,10 +1,9 @@
 <script setup>
-import { computed, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { $storex } from '@/store'
 import { API } from '@/api/api'
 import Login from './components/user/Login.vue'
-import CompanyWizard from './components/company/CompanyWizard.vue'
 import WorkspaceWizard from './components/setup/WorkspaceWizard.vue'
 import SetupAssistantLauncher from './components/setup/SetupAssistantLauncher.vue'
 import SandboxWizard from './components/setup/SandboxWizard.vue'
@@ -19,6 +18,7 @@ import IncomingMeetInvitation from './components/meet/IncomingMeetInvitation.vue
 import VoiceCallOverlay from './components/voice/VoiceCallOverlay.vue'
 import FileViewerModal from './components/filebrowser/FileViewerModal.vue'
 import BootScreen from './components/boot/BootScreen.vue'
+import { bootHoldDelay } from './components/boot/bootHold.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +33,21 @@ function onAssistantChatCreated(chat) {
 }
 
 const uiReady = computed(() => $storex.ui.uiReady)
+
+// The boot screen is a designed moment, not a flash: a warm start can have the
+// store ready in 40 ms, and dropping the scene that fast reads as a glitch. It
+// is gated by the LATER of two things — the store being ready, and the floor
+// measured from page load (`./components/boot/bootHold.js`).
+const bootStartedAt = Date.now()
+const bootHoldDone = ref(false)
+let bootHoldTimer = null
+const bootHoldLeft = bootHoldDelay(bootStartedAt)
+if (bootHoldLeft <= 0) bootHoldDone.value = true
+else bootHoldTimer = setTimeout(() => { bootHoldDone.value = true }, bootHoldLeft)
+
+/** The product shell may paint: the store is ready AND the splash had its time. */
+const shellReady = computed(() => uiReady.value && bootHoldDone.value)
+
 const isLogin = computed(() => !$storex.users.user)
 // Install-time feature profile. 0.0.1 installs default to `core`: the company
 // shell (and this wizard) is hidden and the app starts in the project workspace.
@@ -59,59 +74,37 @@ const isSettingsSurface = computed(() => {
 })
 
 // ── First-run gate ─────────────────────────────────────────────────────────
-// A fresh installation has no company basics yet. Until the owner finishes the
-// company wizard the product must not be usable: every route (including a deep
-// link opened directly) is replaced by the blocking setup screen. The state is
-// server-side (`setup_required`), so a reload cannot bypass it and a configured
-// upgrade or a re-run from the company menu is never locked.
+// The PROJECT is the root of the product, so the only hard requirement is a
+// project. A company is optional content: it is never read here and never
+// blocks the shell, which is what lets a project-rooted installation unlock
+// without being asked for a company name. Until the installation has a project
+// every route (including a deep link opened directly) is replaced by the
+// workspace wizard; the state comes from the server, so a reload cannot bypass
+// it.
 const onboardingChecked = ref(false)
-const setupRequired = ref(false)
 const workspaceSetupRequired = ref(false)
-const setupError = ref('')
 let setupCheck = null
 
 /**
  * Read the installation setup state.
  *
- * @param {Boolean} force Re-read even when a check is already in flight.
  * @returns {Promise<void>}
  */
-function checkSetup(force = false) {
+function checkSetup() {
   if (isLogin.value) return Promise.resolve()
-  if (setupCheck && !force) return setupCheck
-  // Fail closed: while the state is being read (including a retry after an
-  // error) the shell stays hidden instead of flashing the product.
-  setupError.value = ''
+  if (setupCheck) return setupCheck
+  // While the state is being read the shell stays hidden instead of flashing
+  // the product.
   onboardingChecked.value = false
-  setupRequired.value = false
   setupCheck = (async () => {
     try {
-      // The feature profile decides whether the company shell exists at all.
-      // Load it first so a `core` install never flashes the company wizard.
-      await $storex.features?.ensureLoaded?.()
-      if (!companyEnabled.value) {
-        // Workspace mode: a project is the only hard requirement. A fresh
-        // install starts in the workspace wizard instead of an empty project
-        // list; the assistant inside stays available afterwards.
-        setupRequired.value = false
-        setupError.value = ''
-        try {
-          const projects = await API.projects.list(false)
-          workspaceSetupRequired.value = !(Array.isArray(projects) && projects.length > 0)
-        } catch (ex) {
-          // Fail toward the guided flow: the wizard can retry and explain.
-          workspaceSetupRequired.value = true
-        }
-        return
-      }
-      const status = await API.companies.onboarding()
-      setupRequired.value = Boolean(
-        status?.setup_required ?? status?.needs_setup
-      )
-    } catch (error) {
-      // Fail closed: an unknown setup state cannot silently unlock the app.
-      setupRequired.value = false
-      setupError.value = error?.message || 'Cannot read the installation setup state.'
+      // A fresh install starts in the workspace wizard instead of an empty
+      // project list; the setup assistant stays available afterwards.
+      const projects = await API.projects.list(false)
+      workspaceSetupRequired.value = !(Array.isArray(projects) && projects.length > 0)
+    } catch (ex) {
+      // Fail toward the guided flow: the wizard can retry and explain.
+      workspaceSetupRequired.value = true
     } finally {
       onboardingChecked.value = true
       setupCheck = null
@@ -120,26 +113,9 @@ function checkSetup(force = false) {
   return setupCheck
 }
 
-/** The wizard finished: unlock the shell and land on the company workspace. */
-async function onSetupDone() {
-  setupRequired.value = false
-  setupError.value = ''
-  onboardingChecked.value = true
-  await $storex.company.loadCompanies().catch(() => {})
-  // The company the owner just configured is the active one, even when the
-  // fresh-install default placeholder still exists next to it.
-  const company = $storex.company.activeCompany || $storex.company.defaultCompany
-  await router.replace(
-    company?.slug
-      ? { name: 'company-home', params: { companySlug: company.slug } }
-      : '/'
-  ).catch(() => {})
-}
-
 /** Workspace setup finished: unlock the project shell. */
 function onWorkspaceSetupDone() {
   workspaceSetupRequired.value = false
-  setupError.value = ''
   onboardingChecked.value = true
 }
 
@@ -147,9 +123,7 @@ function onWorkspaceSetupDone() {
 watch(isLogin, value => {
   if (value) {
     onboardingChecked.value = false
-    setupRequired.value = false
     workspaceSetupRequired.value = false
-    setupError.value = ''
     return
   }
   checkSetup()
@@ -160,7 +134,7 @@ const isMobile = computed(() => $storex.ui.isMobile)
 // a logged-in user on the right landing: the company home for `all` installs,
 // or the project workspace for the 0.0.1 `core` profile. Both `root` and the
 // company shell are full screen.
-const isCompanyRoute = computed(() => route.name === 'company-home' || route.name === 'root')
+const isCompanyRoute = computed(() => route.name === 'company-home')
 const isFullScreenRoute = computed(() => isCompanyRoute.value || route.meta?.fullScreen === true)
 
 /**
@@ -168,9 +142,9 @@ const isFullScreenRoute = computed(() => isCompanyRoute.value || route.meta?.ful
  * company, or the `/projects` bootstrap while the installation has no project.
  */
 function workspaceTarget() {
-  const company = $storex.company?.defaultCompany || $storex.company?.activeCompany
-  if (!company?.slug) return null
-  const all = $storex.company?.companyProjects || $storex.projects?.allProjects || []
+  const all = $storex.workspace?.projectsInScope?.length
+    ? $storex.workspace.projectsInScope
+    : $storex.projects?.allProjects || []
   const active = $storex.projects?.activeProject
   const project = (active && all.some(
     item => String(item.project_id) === String(active.project_id)
@@ -178,15 +152,13 @@ function workspaceTarget() {
     ? active
     : all[0]
   if (!project?.project_name) return null
-  return { companySlug: company.slug, projectName: project.project_name }
+  return { projectName: project.project_name }
 }
 
 async function enterDefaultHome() {
   if (isLogin.value) return
   await $storex.features?.ensureLoaded?.().catch(() => {})
-  await $storex.company.ensureLoaded().catch(() => {})
-  const company = $storex.company.activeCompany || $storex.company.defaultCompany
-  if (companyEnabled.value && !company?.slug) return
+  await $storex.workspace?.ensureLoaded?.().catch(() => {})
   if (route.name === 'legacy') {
     // Re-run the guard now that the user is known, so a legacy project URL
     // resolves to its workspace home instead of being dropped.
@@ -198,9 +170,8 @@ async function enterDefaultHome() {
     }).catch(() => {})
     return
   }
-  // A reload/deep link on a company URL ran the router guard before the user
-  // (and therefore the feature profile) was known. Once the profile resolves to
-  // workspace mode, leave the company shell.
+  // The PROJECT is the product root: `/` and `/projects` always land in the
+  // project workspace. Only a legacy `company-home` URL is re-resolved here.
   if (!companyEnabled.value && route.name === 'company-home') {
     const target = workspaceTarget()
     router.replace(
@@ -210,21 +181,7 @@ async function enterDefaultHome() {
     ).catch(() => {})
     return
   }
-  if (companyEnabled.value && route.name === 'workspace-projects') {
-    router.replace({
-      name: 'company-home',
-      params: { companySlug: company.slug }
-    }).catch(() => {})
-    return
-  }
   if (route.name !== 'root') return
-  if (companyEnabled.value) {
-    router.replace({
-      name: 'company-home',
-      params: { companySlug: company.slug }
-    }).catch(() => {})
-    return
-  }
   const target = workspaceTarget()
   router.replace(
     target
@@ -259,6 +216,10 @@ watchEffect(() => {
     ?.setAttribute('content', dark ? '#1f2937' : '#f3f4f6')
 })
 
+onBeforeUnmount(() => {
+  clearTimeout(bootHoldTimer)
+})
+
 onMounted(() => {
   // The launcher must never survive a reload.
   if (isMobile.value) $storex.ui.closeMobileMenu()
@@ -268,33 +229,19 @@ onMounted(() => {
 
 <template>
   <div
-    v-if="uiReady"
+    v-if="shellReady"
     class="relative h-full w-full bg-base-100"
     :data-theme="$ui.theme"
   >
     <Login v-if="isLogin" />
 
-    <!-- First-run gate: no product shell before the company basics exist. -->
+    <!-- First-run gate: no product shell before the installation has a project.
+         A company is optional content and never gates the workspace. -->
     <div v-else-if="!onboardingChecked" class="grid h-full w-full place-items-center bg-base-100" aria-busy="true">
       <p class="flex items-center gap-2 text-sm text-base-content/60">
         <span class="loading loading-spinner loading-sm"></span>Checking the installation…
       </p>
     </div>
-
-    <div v-else-if="setupError" class="grid h-full w-full place-items-center bg-base-100 p-4" role="alert">
-      <div class="rounded-box w-full max-w-[420px] border border-base-300 bg-base-100 p-5 text-center">
-        <i class="fa-solid fa-triangle-exclamation text-lg text-warning-ink"></i>
-        <h1 class="mt-2 text-base font-extrabold">Cannot read the setup state</h1>
-        <p class="mt-1 text-xs text-base-content/60">{{ setupError }}</p>
-        <button class="btn btn-primary btn-sm mt-4" @click="checkSetup(true)">Retry</button>
-      </div>
-    </div>
-
-    <template v-else-if="setupRequired && companyEnabled">
-      <div class="h-full w-full bg-base-100">
-        <CompanyWizard :open="true" mandatory @done="onSetupDone" />
-      </div>
-    </template>
 
     <template v-else-if="workspaceSetupRequired">
       <div class="h-full w-full bg-base-100">
@@ -402,7 +349,9 @@ onMounted(() => {
     </template>
   </div>
 
-  <!-- Boot: the app store is not ready yet. The screen is pure CSS (brand
-       gradient mark + status), so it paints immediately and costs no JS. -->
+  <!-- Boot: the splash owns the screen on every device until the store is
+       ready AND `BOOT_MIN_MS` has passed (`components/boot/bootHold.js`). The
+       scene is generated markup plus the cached favicon, so it paints with no
+       download and nothing to preload. -->
   <BootScreen v-else />
 </template>

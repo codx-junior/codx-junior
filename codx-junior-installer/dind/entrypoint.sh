@@ -68,6 +68,39 @@ export CODX_JUNIOR_DEBUG="${CODX_JUNIOR_DEBUG:-1}"
 # image inside the nested daemon, then let the inner installer mount the checkout
 # with the Vite dev server. The nested Traefik routing is unchanged, so the dev
 # instance keeps its domain/TLS deployment.
+
+# dev_image_stale IMAGE SRC -> true when IMAGE bakes a DIFFERENT entrypoint
+#
+# WHY: demo/Dockerfile.dev COPYs codx-junior-installer/demo/entrypoint.sh at
+# BUILD time. An image built before a change to that script keeps re-running the
+# old copy forever: `compose up`, a restart and even --force-recreate reuse what
+# is inside the image. That is how a migrated instance keeps starting as root
+# with everything else already fixed. Comparing the baked file with the checkout
+# is the only test that stays correct for any future entrypoint change, and it
+# costs one `docker create` + `docker cp` (the container is never started).
+#
+# A missing image also answers "stale", so one call decides whether to build.
+# Keep the shape `dev_image_stale() {` .. `}` at column 0: tests/
+# test_identity_migration.sh extracts this function to test it hermetically.
+dev_image_stale() {
+    local image="${1:-}" src="${2:-}" cid="" tmp="" rc=0
+    [[ -n "${image}" && -n "${src}" ]] || return 0
+    docker image inspect "${image}" >/dev/null 2>&1 || return 0
+    tmp="$(mktemp -d 2>/dev/null)" || return 0
+    cid="$(docker create "${image}" 2>/dev/null || true)"
+    if [[ -z "${cid}" ]]; then
+        rm -rf "${tmp}"
+        return 0
+    fi
+    if docker cp "${cid}:/usr/local/bin/codx-junior-entrypoint.sh" "${tmp}/baked" >/dev/null 2>&1 \
+        && [[ -s "${tmp}/baked" ]] \
+        && cmp -s "${tmp}/baked" "${src}/codx-junior-installer/demo/entrypoint.sh"; then
+        rc=1   # identical: the image was built from this checkout
+    fi
+    docker rm -f "${cid}" >/dev/null 2>&1 || true
+    rm -rf "${tmp}"
+    return "${rc}"
+}
 if [[ "${CODX_JUNIOR_DEV:-0}" == "1" ]]; then
     DEV_SRC="${CODX_DEV_SOURCE:-/data/dev/source}"
     if [[ -f "${DEV_SRC}/codx-junior-installer/demo/Dockerfile.dev" ]]; then
@@ -76,11 +109,19 @@ if [[ "${CODX_JUNIOR_DEV:-0}" == "1" ]]; then
         export CODX_SOURCE_DIR="${DEV_SRC}"
         export CODX_JUNIOR_SOURCE="${DEV_SRC}"
         DEV_IMAGE="${CODX_JUNIOR_IMAGE:-codxjuniorai/codx-junior:dev}"
-        if [[ "${CODX_DEV_REBUILD:-0}" == "1" ]] || ! docker image inspect "${DEV_IMAGE}" >/dev/null 2>&1; then
-            log "dev: building ${DEV_IMAGE} from ${DEV_SRC} (first run: pulls the base, runs npm ci; minutes)"
+        DEV_REASON=""
+        if [[ "${CODX_DEV_REBUILD:-0}" == "1" ]]; then
+            DEV_REASON="CODX_DEV_REBUILD=1"
+        elif dev_image_stale "${DEV_IMAGE}" "${DEV_SRC}"; then
+            DEV_REASON="it is missing, or its baked entrypoint differs from this checkout"
+        fi
+        if [[ -n "${DEV_REASON}" ]]; then
+            log "dev: building ${DEV_IMAGE} from ${DEV_SRC} (${DEV_REASON}; first run pulls the base and runs npm ci: minutes)"
             docker build -f "${DEV_SRC}/codx-junior-installer/demo/Dockerfile.dev" \
                 -t "${DEV_IMAGE}" "${DEV_SRC}" \
                 || warn "dev: the image build failed; the inner installer will retry it during 'up'"
+        else
+            log "dev: reusing ${DEV_IMAGE} (its entrypoint matches this checkout)"
         fi
         ARGS+=(--dev)
     else

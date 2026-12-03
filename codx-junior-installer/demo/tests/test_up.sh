@@ -36,6 +36,14 @@ exit 0
 SHIM_EOF
 chmod +x "$SHIM/docker"
 
+# up.sh only reaches the acceptance step once /api/health answers. A shim curl
+# makes that branch reachable without Docker and without a running server.
+cat > "$SHIM/curl" <<'SHIM_EOF'
+#!/usr/bin/env bash
+exit 0
+SHIM_EOF
+chmod +x "$SHIM/curl"
+
 n=0
 bad=0
 ok()          { n=$((n + 1)); printf 'ok %d - %s\n' "$n" "$1"; }
@@ -116,6 +124,43 @@ out=$(run "$d/up.sh" --no-wait)
 check_exit "a missing .env exits 2" "$?" "2"
 check_has "a missing .env is explained" "$out" ".env"
 check_lacks "a missing .env never starts the stack" "$(cat "$DOCKER_LOG")" "up -d"
+
+# 9 -- the bring-up ends with the M1 acceptance check, and its verdict counts
+#
+# The acceptance script is replaced by a stub so this stays a unit test of up.sh:
+# what is asserted is that the check is RUN against the stack URL, that a failed
+# check fails the command, and that exit 2 (no credentials) does not.
+d=$(demo_dir verify)
+cp "$ROOT_DIR/demo/.env.example" "$d/.env"
+mkdir -p "$d/tests"
+cat > "$d/tests/acceptance_m1.sh" <<'ACC_EOF'
+#!/usr/bin/env bash
+printf 'fake-acceptance %s\n' "$*"
+exit "${FAKE_ACCEPTANCE_RC:-0}"
+ACC_EOF
+run_verify() {
+  local rc=${1:-0}
+  [ $# -gt 0 ] && shift
+  PATH="$SHIM:$PATH" DOCKER_SHIM_LOG="$DOCKER_LOG" FAKE_ACCEPTANCE_RC="$rc" \
+    bash "$d/up.sh" "$@" 2>&1
+}
+
+out=$(run_verify 0)
+check_exit "up.sh exits 0 when the acceptance check passes" "$?" "0"
+check_has "up.sh runs the acceptance check on the stack URL" "$out" "fake-acceptance --base-url http://localhost:19981"
+check_has "up.sh reports the acceptance verdict" "$out" "acceptance passed"
+
+out=$(run_verify 1)
+check_exit "up.sh fails when the acceptance check fails" "$?" "1"
+check_has "a failed acceptance is explained" "$out" "acceptance FAILED"
+
+out=$(run_verify 2)
+check_exit "a skipped acceptance keeps the bring-up successful" "$?" "0"
+check_has "a skipped acceptance is explained" "$out" "acceptance skipped"
+
+out=$(run_verify 0 --no-verify)
+check_exit "--no-verify exits 0" "$?" "0"
+check_lacks "--no-verify skips the acceptance check" "$out" "fake-acceptance"
 
 printf '\n1..%d\n' "$n"
 if [ "$bad" -gt 0 ]; then

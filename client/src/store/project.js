@@ -5,9 +5,10 @@ import { v4 as uuidv4 } from 'uuid'
 import Fuse from 'fuse.js'
 import { ENTITY_STATUS } from './entityStatuses'
 import {
-  companyActiveProjectKey,
-  resolveCompanyActiveProject
-} from '@/utils/companyActiveProject'
+  activeProjectKey,
+  lastActiveProjectKey,
+  resolveActiveProject
+} from '@/utils/activeProject'
 
 export const namespaced = true
 
@@ -765,23 +766,28 @@ export const actions = actionTree(
 
       const rememberedProjectId = (() => {
         try {
-          return localStorage.getItem(companyActiveProjectKey(company.id)) || ''
+          return localStorage.getItem(activeProjectKey()) || ''
         } catch {
           return ''
         }
       })()
       const lastProjectId = (() => {
         try {
-          return localStorage.getItem('lastActiveProject') || ''
+          return localStorage.getItem(lastActiveProjectKey()) || ''
         } catch {
           return ''
         }
       })()
 
-      const { project, changed } = resolveCompanyActiveProject(state.allProjects, {
+      // The PROJECT is the scope authority now: the company document answers
+      // only while no project context is loaded (bootstrap).
+      const scopeProjectIds = $storex.workspace?.hasContext
+        ? ($storex.workspace.visibleProjectIds || [])
+        : (companyStore.visibleProjectIds || [])
+      const { project, changed } = resolveActiveProject(state.allProjects, {
         activeProjectId: state.activeProject?.project_id || '',
-        visibleProjectIds: companyStore.visibleProjectIds || [],
-        linkedProjectIds: companyStore.linkedProjectIds || [],
+        scopeProjectIds,
+        rootProjectId: $storex.workspace?.activeProjectId || '',
         rememberedProjectId,
         lastProjectId,
         preferRemembered: Boolean(payload.preferRemembered)
@@ -870,6 +876,17 @@ export const actions = actionTree(
           
           overlay?.completeStep('settings', 'Config ready')
 
+          // ── Project context: AWAITED ───────────────────────────────────────
+          // The PROJECT is the root of the product, so its context (the project
+          // plus the projects it owns) is loaded here, once. Every project
+          // screen reads its scope and content from `$storex.workspace`
+          // instead of resolving a company document first.
+          try {
+            await $storex.workspace?.select({ projectId: API.activeProject.project_id })
+          } catch (contextError) {
+            console.error('Error loading the project context', contextError)
+          }
+
           // ── Chat list: AWAITED ────────────────────────────────────────────
           // `/api/chats` brings the whole chat tree of the project and every
           // chat-driven surface (board columns, task cards, chat sidebar, the
@@ -892,6 +909,11 @@ export const actions = actionTree(
           await $storex.kanban.onActiveProjectChanged()
 
           $storex.projects.addRecentProject(state.activeProject)
+          // The same signal for the project pickers: the projects the user
+          // actually visits are listed first there (favorite, then recently
+          // visited). Recorded on the ONE switch every entry point uses, and
+          // persisted with the UI state.
+          $storex.ui.recordProjectVisit?.(state.activeProject?.project_id)
           state.workspaces = API.allWorkspaces
           $storex.ui.saveState()
 
@@ -1385,13 +1407,7 @@ export const actions = actionTree(
         const projectId = $storex.projects?.activeProject?.project_id
         if (projectId) {
           localStorage.setItem('lastActiveProject', projectId)
-          const companyId = $storex.company?.activeId
-          if (companyId) {
-            localStorage.setItem(
-              companyActiveProjectKey(companyId),
-              String(projectId)
-            )
-          }
+          localStorage.setItem(activeProjectKey(), String(projectId))
         }
       } catch (error) {
         console.error('Failed to save last active project:', error)
@@ -1399,17 +1415,13 @@ export const actions = actionTree(
     },
 
     /**
-     * Remember the active project of one company, so switching companies and
-     * coming back restores that company's own project instead of a project
-     * belonging to the company left behind.
+     * @deprecated The active project is remembered by the workspace (project
+     * keyed) now. Kept so the company screens still work while they migrate.
      */
-    async saveCompanyActiveProject(_, { companyId, projectId } = {}) {
-      if (!companyId || !projectId) return
+    async saveCompanyActiveProject(_, { projectId } = {}) {
+      if (!projectId) return
       try {
-        localStorage.setItem(
-          companyActiveProjectKey(companyId),
-          String(projectId)
-        )
+        localStorage.setItem(activeProjectKey(), String(projectId))
       } catch (error) {
         console.error('Failed to save company active project:', error)
       }

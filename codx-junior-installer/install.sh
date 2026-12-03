@@ -1843,12 +1843,51 @@ select_compose_files() {
     fi
 }
 
+# --- the container identity -------------------------------------------------
+# ONE (uid, gid) for the API and every coworking space: 1000:1000, the identity
+# the whole stack is built for (LinuxServer PUID/PGID templates, Kasmweb
+# kasm-user, vscode/dev containers, the DSH harness). An operator can pin a
+# different pair with CODX_UID/CODX_GID. Same rule as scripts/identity.sh and
+# the container entrypoint, so the three layers cannot disagree and nothing has
+# to chown when a space starts. The data folders are handed to this identity
+# (write_settings), and scripts/fix_permissions.sh migrates an existing host.
+CONTAINER_IDENTITY=""
+
+_identity_gid() {  # never the root group
+    if [[ "${1:-}" =~ ^[0-9]+$ && "${1}" != "0" ]]; then printf '%s' "$1"; else printf '1000'; fi
+}
+
+host_identity() {
+    local uid="" gid=""
+    if [[ -n "${CODX_UID:-}" ]]; then
+        printf '%s %s\n' "${CODX_UID}" "$(_identity_gid "${CODX_GID:-${CODX_UID}}")"
+        return 0
+    fi
+    # No pin: the stack standard. The owner of ${PROJECTS} is not consulted on
+    # purpose — an existing deployment is migrated to 1000:1000 by
+    # write_settings (root installer) or scripts/fix_permissions.sh, so the API,
+    # the spaces and the files never end up on different numbers.
+    printf '%s %s\n' 1000 1000
+}
+
+identity_uid() {
+    [[ -n "${CONTAINER_IDENTITY}" ]] || CONTAINER_IDENTITY="$(host_identity)"
+    printf '%s' "${CONTAINER_IDENTITY% *}"
+}
+
+identity_gid() {
+    [[ -n "${CONTAINER_IDENTITY}" ]] || CONTAINER_IDENTITY="$(host_identity)"
+    printf '%s' "${CONTAINER_IDENTITY#* }"
+}
+
 # --- environment passed to docker compose ----------------------------------
 COMPOSE_ENV=()
 build_compose_env() {
     COMPOSE_ENV=(
         "CODX_ENV_FILE=${ENV_FILE}"
         "CODX_DATA_DIR=${DATA_DIR}"
+        "CODX_UID=$(identity_uid)"
+        "CODX_GID=$(identity_gid)"
         "CODX_INSTANCE=${INSTANCE}"
         "CODX_JUNIOR_PROJECTS_PATH=${PROJECTS}"
         "CODX_JUNIOR_IMAGE=${IMAGE}"
@@ -1968,6 +2007,18 @@ write_settings() {
              "${DATA_DIR}/settings" "${DATA_DIR}/analytics"
     : >> "${ENV_FILE}"
     chmod 600 "${ENV_FILE}" 2>/dev/null || true
+
+    # The API drops root to this identity: hand it the folders it will write so
+    # the container boot has nothing to chown. An existing deployment can still
+    # have root-owned files inside; scripts/fix_permissions.sh migrates those.
+    if [[ "$(id -u)" == "0" ]]; then
+        chown "$(identity_uid):$(identity_gid)" \
+            "${DATA_DIR}" "${DATA_DIR}/settings" "${DATA_DIR}/analytics" \
+            "${PROJECTS}" 2>/dev/null \
+            || warn "could not chown ${DATA_DIR} / ${PROJECTS} to $(identity_uid):$(identity_gid)"
+    fi
+    set_env_var CODX_UID "$(identity_uid)" "${ENV_FILE}"
+    set_env_var CODX_GID "$(identity_gid)" "${ENV_FILE}"
 
     set_env_var CODX_ENV_FILE "${ENV_FILE}" "${ENV_FILE}"
     set_env_var CODX_DATA_DIR "${DATA_DIR}" "${ENV_FILE}"

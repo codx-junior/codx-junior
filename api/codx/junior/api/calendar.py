@@ -86,9 +86,18 @@ from codx.junior.events.collection_events import (
 from codx.junior.model.model import CodxUser
 from codx.junior.security.user_management import get_authenticated_user
 
+from . import require_role_feature
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/calendar", tags=["calendar"])
+# The calendar belongs to the ``calendar`` feature: the role of the account
+# decides whether it may use it. Every route already requires a credential, so
+# the gate is mandatory here.
+router = APIRouter(
+    prefix="/calendar",
+    tags=["calendar"],
+    dependencies=[Depends(require_role_feature("calendar"))],
+)
 
 
 # ---------------------------------------------------------------------------

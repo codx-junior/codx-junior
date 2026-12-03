@@ -11,7 +11,6 @@ import { API } from '@/api/api'
  * a goal in under a minute and let the team refine it.
  */
 const props = defineProps({
-  companyId: { type: String, required: true },
   snapshot: { type: Object, default: null },
   teamId: { type: String, default: '' },
   mission: { type: Object, default: null }
@@ -19,7 +18,7 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'saved'])
 
-const api = API.companies
+const api = API.workspace
 const saving = ref(false)
 const error = ref('')
 
@@ -106,9 +105,9 @@ async function save() {
       owner_name: ''
     }
     if (editing.value) {
-      await api.updateMission(props.companyId, props.mission.id, payload)
+      await api.updateMission(props.mission.id, payload)
     } else {
-      await api.addMission(props.companyId, {
+      await api.addMission({
         ...payload,
         status: form.project_id ? 'ready' : 'draft'
       })

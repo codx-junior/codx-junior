@@ -71,6 +71,45 @@ The default stays `<project>/.codx`, so existing installs keep working and the
 paths that sibling containers bind-mount (browser sessions, downloads) stay
 host-visible.
 
+## Destructive operations: banned, and one recorded door
+
+Low-level destructive primitives (a recursive delete, a filesystem wipe, an
+`rm -rf`) destroy data with no recovery, so they are **banned**: the command gate
+refuses them, and `run_command` never executes a refused command.
+
+The gate reads two layers, because a real session got around the first one:
+the inline `python -c "...shutil.rmtree..."` was refused, so the same call was
+rewritten into a "reusable provisioning script" and `python provision.py` looked
+clean.
+
+| Layer | Gate |
+|---|---|
+| the command line | `gate.guard_command` → `malicious.scan_command` |
+| the local scripts it executes | `gate.guard_execution` → `execution.executed_scripts` + `scanner.scan_executable_content` |
+
+Stored content is deliberately **not** flagged by those rules (a README or a
+fixture quoting `rm` must not turn every project scan red); only content that is
+about to RUN is.
+
+### The one door: a recorded human approval
+
+`ciso/approvals.py` implements the exception, and the exception is what makes the
+ban usable instead of making agents improvise:
+
+* only a `dangerous_operation` finding can be approved — a `malicious`,
+  `exfiltration`, `supply_chain` or `secret` finding has **no** approval path;
+* the approval is bound to the command **and** the sha256 of every script it
+  executes, so editing the script invalidates it;
+* it is spent by one use and expires (15 min default, 6 h maximum);
+* every transition (`requested`, `approved`, `denied`, `used`) is appended to
+  `.codx/ciso/approvals/approvals.jsonl` **and** to the harness audit journal as
+  a `ciso_approval` entry, so the CISO screen and the report can answer who
+  allowed what, when, and whether it was used.
+
+Surface: `GET /api/ciso/approvals`, `GET /api/ciso/approvals/{id}`,
+`POST /api/ciso/approvals/{id}` (`{approve, ttl, note}`), the **CISO › Approvals**
+tab, and the `approvals` block of `/api/ciso/overview`.
+
 ## Pre-commit security gate
 
 ```bash

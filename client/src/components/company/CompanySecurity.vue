@@ -14,17 +14,21 @@
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { API } from '@/api/api'
+import { $storex } from '@/store'
 import { formatDate, formatAge, severityClass } from '@/components/ciso/format'
 
 const props = defineProps({
-  companyId: { type: String, default: '' },
   // The company's linked project ids. The API already returns that list; the
   // prop is the reactive reload signal when a project is linked/unlinked while
   // the security section is open.
   projectIds: { type: Array, default: () => [] }
 })
 
-const api = API.companies
+const api = API.workspace
+// The workspace of the ACTIVE PROJECT. It is never a prop: the id comes from
+// the project context, so this panel cannot address another project's workspace.
+const workspaceId = computed(() => $storex.workspace.companyId)
+
 const loading = ref(false)
 const error = ref('')
 const payload = ref(null)
@@ -55,7 +59,7 @@ function cisoUrl(row, extra = '') {
 }
 
 async function load() {
-  if (!props.companyId) {
+  if (!workspaceId.value) {
     payload.value = null
     return
   }
@@ -63,7 +67,7 @@ async function load() {
   error.value = ''
   try {
     // No project scope: the API returns every project linked to the company.
-    payload.value = await api.security(props.companyId)
+    payload.value = await api.security()
   } catch (ex) {
     error.value = `Could not load company security: ${errorMessage(ex)}`
   } finally {
@@ -86,7 +90,7 @@ async function scan(row, scope) {
   error.value = ''
   notice.value = ''
   try {
-    const started = await api.scanSecurity(props.companyId, {
+    const started = await api.scanSecurity({
       projectId: row.project_id,
       scope,
       maxFiles: 300
@@ -115,7 +119,7 @@ function schedulePoll(attempts = 5) {
 }
 
 watch(
-  () => [props.companyId, (props.projectIds || []).join(',')],
+  () => [workspaceId.value, (props.projectIds || []).join(',')],
   () => load()
 )
 onMounted(load)

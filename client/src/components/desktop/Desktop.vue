@@ -1,6 +1,6 @@
 <script setup>
 import { DockviewVue } from 'dockview-vue'
-import { ALL_COMPONENTS } from '../../config/appComponentsMap.js'
+import { DESKTOP_PANEL_COMPONENTS } from '../../config/appComponentsMap.js'
 import GroupHeaderActions from './GroupHeaderActions.vue'
 </script>
 
@@ -30,7 +30,7 @@ import GroupHeaderActions from './GroupHeaderActions.vue'
 export default {
   name: 'Desktop',
   components: {
-    ...ALL_COMPONENTS,
+    ...DESKTOP_PANEL_COMPONENTS,
     groupHeaderActions: GroupHeaderActions
   },
   data() {

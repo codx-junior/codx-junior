@@ -22,7 +22,6 @@ import {
 const { t } = useCompanyI18n()
 
 const props = defineProps({
-  companyId: { type: String, required: true },
   snapshot: { type: Object, default: null },
   canManage: { type: Boolean, default: false },
   focusId: { type: String, default: '' }
@@ -30,7 +29,7 @@ const props = defineProps({
 
 const emit = defineEmits(['assistant', 'new-goal', 'edit-goal', 'refresh'])
 
-const api = API.companies
+const api = API.workspace
 const busy = ref(false)
 const filter = ref('all')
 const selectedId = ref('')
@@ -148,11 +147,11 @@ async function submitAction() {
   busy.value = true
   action.error = ''
   try {
-    if (action.type === 'approve') await api.approveMission(props.companyId, mission.id, action.value)
-    else if (action.type === 'deny') await api.denyMission(props.companyId, mission.id, action.value)
-    else if (action.type === 'accept') await api.acceptMission(props.companyId, mission.id, action.value)
-    else if (action.type === 'reject') await api.rejectMission(props.companyId, mission.id, action.value)
-    else if (action.type === 'cancel') await api.transitionMission(props.companyId, mission.id, 'cancelled')
+    if (action.type === 'approve') await api.approveMission(mission.id, action.value)
+    else if (action.type === 'deny') await api.denyMission(mission.id, action.value)
+    else if (action.type === 'accept') await api.acceptMission(mission.id, action.value)
+    else if (action.type === 'reject') await api.rejectMission(mission.id, action.value)
+    else if (action.type === 'cancel') await api.transitionMission(mission.id, 'cancelled')
     closeAction()
     emit('refresh')
     notify('Goal updated ✓', 'success')
@@ -166,7 +165,7 @@ async function submitAction() {
 async function dispatch(mission) {
   busy.value = true
   try {
-    await api.dispatchMission(props.companyId, mission.id)
+    await api.dispatchMission(mission.id)
     emit('refresh')
     notify('Goal dispatched to the team ✓', 'success')
   } catch (error) {
@@ -179,7 +178,7 @@ async function dispatch(mission) {
 async function transition(mission, status) {
   busy.value = true
   try {
-    await api.transitionMission(props.companyId, mission.id, status)
+    await api.transitionMission(mission.id, status)
     emit('refresh')
     notify('Goal moved ✓', 'success')
   } catch (error) {
@@ -192,7 +191,7 @@ async function transition(mission, status) {
 async function sync() {
   busy.value = true
   try {
-    await api.syncMissions(props.companyId)
+    await api.syncMissions()
     emit('refresh')
     notify('Progress synced from the project runs ✓', 'success')
   } catch (error) {

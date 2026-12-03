@@ -67,6 +67,15 @@ def test_the_warmed_reference_keeps_the_application_name_and_tag():
     )
 
 
+def test_the_warmed_reference_carries_the_identity():
+    """A derivative belongs to one identity: two uids cannot share it."""
+    assert warm.warm_image_ref(LSIO, 1001, 1000) == (
+        "codx-coworking/warm/vscodium-web-latest-u1001g1000:latest"
+    )
+    assert warm.warm_image_ref(LSIO, 1001, 1000) != warm.warm_image_ref(LSIO, 1000, 1000)
+    assert warm.warm_image_ref(LSIO, 1001, 1000) != warm.warm_image_ref(LSIO)
+
+
 # ---------------------------------------------------------------------------
 # The recipe
 # ---------------------------------------------------------------------------
@@ -75,7 +84,7 @@ def test_the_recipe_bakes_the_ownership_and_removes_the_recursive_chown():
 
     assert dockerfile.splitlines()[3].strip() == f"FROM {LSIO}"
     # ownership baked in, but only when the upstream image does not ship it
-    assert "stat -c '%U:%G' \"$app\"" in dockerfile
+    assert "stat -c '%u:%g' \"$app\"" in dockerfile
     assert "chown -R abc:abc \"$app\"" in dockerfile
     # the per-start recursive chown is replaced by the check
     assert "grep -q '^lsiown -R abc:abc /app'" in dockerfile
@@ -83,11 +92,24 @@ def test_the_recipe_bakes_the_ownership_and_removes_the_recursive_chown():
     assert f"COPY lsiown-if-needed {warm.HELPER_PATH}" in dockerfile
 
 
+def test_the_recipe_bakes_the_runtime_numbers_not_the_name():
+    """The image ships /app as root:0, so ``abc`` in the layers is uid 911."""
+    dockerfile = warm.warm_dockerfile(LSIO, 1001, 1000)
+
+    assert "1001:1000" in dockerfile
+    assert 'chown -R 1001:1000 "$app"' in dockerfile
+    # nothing compares names any more: LinuxServer remaps abc to PUID/PGID
+    assert "'%U:%G'" not in dockerfile
+
+
 def test_the_helper_skips_the_traversal_when_the_tree_is_already_owned():
     script = warm.helper_script()
 
     assert 'target="${!#}"' in script
-    assert "[ \"$(stat -c '%U:%G' \"$target\" 2>/dev/null)\" = \"abc:abc\" ]" in script
+    # numeric, because LinuxServer remaps ``abc`` to PUID/PGID at start
+    assert "want_uid=\"${PUID:-$(id -u abc 2>/dev/null || echo 0)}\"" in script
+    assert "want_gid=\"${PGID:-$(id -g abc 2>/dev/null || echo 0)}\"" in script
+    assert "[ \"$(stat -c '%u:%g' \"$target\" 2>/dev/null)\" = \"$want_uid:$want_gid\" ]" in script
     assert script.count("exit 0") == 1
     assert 'exec lsiown "$@"' in script
 
@@ -99,23 +121,48 @@ def test_the_helper_is_valid_bash(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_the_helper_does_not_run_the_chown_when_the_target_is_owned(tmp_path):
-    """The whole point: an already owned tree costs one stat, no traversal."""
+def _helper_with_fake_lsiown(tmp_path):
+    """Run the helper with a fake ``lsiown`` that records being called."""
     marker = tmp_path / "lsiown-called"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     (fake_bin / "lsiown").write_text(f"#!/bin/bash\ntouch {marker}\n", encoding="utf-8")
     (fake_bin / "lsiown").chmod(0o755)
-
-    app = tmp_path / "app"
-    app.mkdir()  # owned by the current user, never by abc:abc in a test
     helper = tmp_path / "lsiown-if-needed"
     helper.write_text(warm.helper_script(), encoding="utf-8")
     helper.chmod(0o755)
+    return helper, fake_bin, marker
 
-    env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}")
+
+def test_the_helper_does_not_run_the_chown_when_the_target_is_owned(tmp_path):
+    """The whole point: an already owned tree costs one stat, no traversal."""
+    app = tmp_path / "app"
+    app.mkdir()
+    helper, fake_bin, marker = _helper_with_fake_lsiown(tmp_path)
+    # The identity that will run is the one the tree is owned by: this is the
+    # deployment case (PUID=1001/PGID=1000 on the host we measured).
+    env = dict(
+        os.environ,
+        PATH=f"{fake_bin}:{os.environ['PATH']}",
+        PUID=str(os.stat(app).st_uid),
+        PGID=str(os.stat(app).st_gid),
+    )
     subprocess.run(["/bin/bash", str(helper), "-R", "abc:abc", str(app)], env=env, check=True)
-    # the target is not abc owned, so the real chown is delegated
+    assert not marker.exists()
+
+
+def test_the_helper_still_delegates_when_the_identity_changed(tmp_path):
+    """A tree owned by another uid (image 911, PUID 1001) must be re-owned."""
+    app = tmp_path / "app"
+    app.mkdir()
+    helper, fake_bin, marker = _helper_with_fake_lsiown(tmp_path)
+    env = dict(
+        os.environ,
+        PATH=f"{fake_bin}:{os.environ['PATH']}",
+        PUID="424242",
+        PGID="424242",
+    )
+    subprocess.run(["/bin/bash", str(helper), "-R", "abc:abc", str(app)], env=env, check=True)
     assert marker.exists()
 
 
@@ -136,7 +183,11 @@ def test_an_already_built_warmed_image_is_used(tmp_path):
 def test_a_missing_warmed_image_never_blocks_the_start(monkeypatch):
     """The space starts on the original image and the build runs in background."""
     scheduled = []
-    monkeypatch.setattr(warm, "schedule_warm_build", lambda image, runner=None: scheduled.append(image))
+    monkeypatch.setattr(
+        warm,
+        "schedule_warm_build",
+        lambda image, uid=0, gid=0, runner=None: scheduled.append(image),
+    )
 
     def runner(args):
         return _result(1, stderr="no such image")
@@ -186,9 +237,9 @@ def test_the_container_start_runs_the_warmed_image():
     from codx.junior.browser.docker_browser_manager import DockerBrowserManager
 
     source = inspect.getsource(DockerBrowserManager.start_container)
-    assert "warm_image_for(image)" in source
+    assert "warm_image_for(image, uid=uid, gid=gid)" in source
     # resolved BEFORE the container is created, otherwise it is decoration
-    assert source.index("warm_image_for(image)") < source.index("self._run_container(")
+    assert source.index("warm_image_for(image, uid=uid") < source.index("self._run_container(")
 
 
 def test_a_warming_error_can_never_stop_a_coworking_space(monkeypatch):

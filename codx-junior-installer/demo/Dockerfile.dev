@@ -33,6 +33,12 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY --from=client-deps /build/client/node_modules /home/codx-junior/node_modules
 COPY codx-junior-installer/demo/supervisord.dev.conf /etc/supervisord.conf
 
+# The base image is a PUBLISHED tag, so its baked entrypoint can be older than
+# the checkout. Copy ours explicitly: a dev rebuild must always run the current
+# identity resolution + privilege drop instead of whatever :latest shipped.
+COPY codx-junior-installer/demo/entrypoint.sh /usr/local/bin/codx-junior-entrypoint.sh
+RUN chmod +x /usr/local/bin/codx-junior-entrypoint.sh
+
 ENV CODX_JUNIOR_DEV=1 \
     DEBUG=1 \
     CODX_JUNIOR_API_RELOAD=1 \

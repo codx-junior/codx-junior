@@ -39,11 +39,9 @@ test('the router accepts the tickets company section', () => {
 test('the client API covers the ticket lifecycle and the assistant chat', () => {
   for (const method of [
     'tickets(companyId',
-    'ticketSummary(companyId',
     'ticket(companyId',
     'createTicket(companyId',
     'commentTicket(companyId',
-    'configureTicket(companyId',
     'queueTicket(companyId',
     'runTicket(companyId',
     'cancelTicket(companyId',
@@ -51,6 +49,14 @@ test('the client API covers the ticket lifecycle and the assistant chat', () => 
     'assistantChat(companyId'
   ]) {
     assert.ok(apiSource.includes(method), `missing ${method}`)
+  }
+  // The workbench reads its counts from the project context snapshot, so the
+  // home-widget summary route and the raw autonomy configure route are gone.
+  for (const removed of ['ticketSummary(companyId', 'configureTicket(companyId']) {
+    assert.ok(
+      !apiSource.includes(removed),
+      `${removed} must be gone: no screen calls it`
+    )
   }
 })
 

@@ -12,12 +12,15 @@ import { isAppEnabled, isFeatureEnabled } from '@/config/features'
 // installation exposes, in both product shells. Entries whose install feature
 // is inactive (0.0.1 core) are filtered out instead of leading to a dead
 // screen. See config/features.js for the app → feature map.
-function openCompanyWorkspace() {
-  const company = $storex.company?.activeCompany || $storex.company?.defaultCompany
-  if (!company?.slug) return
+// The company screens are RE-HOMED on the project: teams, missions and the
+// portfolio are the project's own content (`<project>/.codx/company`), so they
+// open inside the project shell instead of an installation-wide dashboard.
+function openCompanyWorkspace(section) {
+  const projectName = $storex.projects?.activeProject?.project_name
+  if (!projectName) return
   $storex.$router.push({
-    name: 'company-home',
-    params: { companySlug: company.slug }
+    name: 'project-company',
+    params: section ? { projectName, section } : { projectName }
   })
 }
 
@@ -26,12 +29,7 @@ function openProjects() {
 }
 
 function openCompanySettings() {
-  const company = $storex.company?.activeCompany || $storex.company?.defaultCompany
-  if (!company?.slug) return
-  $storex.$router.push({
-    name: 'company-home',
-    params: { companySlug: company.slug, section: 'settings' }
-  })
+  openCompanyWorkspace('settings')
 }
 
 // New chat = harness mode (brief → agent run → delivery), same destination as

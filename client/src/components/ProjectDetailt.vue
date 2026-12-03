@@ -48,7 +48,7 @@ import Modal from './Modal.vue'
 
       <!-- Content -->
       <div class="flex flex-col gap-4">
-        <!-- Ordered sections: Parent Project -> Child Projects -> More/Recent (or Search Results) -->
+        <!-- Ordered sections: Favorites -> Parent Project -> Child Projects -> More/Recent (or Search Results) -->
         <div class="flex flex-col gap-4 max-h-96 overflow-y-auto scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent pr-2">
           <div
             v-for="section in sections"
@@ -102,6 +102,24 @@ import Modal from './Modal.vue'
                   <span class="ml-auto text-base-content/30">{{ formatLastUpdate(project) }}</span>
                 </div>
               </div>
+
+              <!-- Favorite star: one click, the same persisted list the sidebar
+                   pins. A span, not a button — the row is already a button and
+                   starring must never switch the project. -->
+              <span
+                role="button"
+                tabindex="0"
+                class="shrink-0 -mt-1 -mr-1 p-1 rounded transition-colors"
+                :class="isFavorite(project) ? 'text-warning' : 'text-base-content/25 hover:text-warning'"
+                :title="isFavorite(project) ? 'Remove from favorites' : 'Add to favorites'"
+                :aria-pressed="isFavorite(project) ? 'true' : 'false'"
+                @click.stop="toggleFavorite(project)"
+                @auxclick.stop
+                @keydown.enter.stop.prevent="toggleFavorite(project)"
+                @keydown.space.stop.prevent="toggleFavorite(project)"
+              >
+                <i class="text-sm" :class="isFavorite(project) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
+              </span>
             </button>
           </div>
 
@@ -136,6 +154,11 @@ import Modal from './Modal.vue'
 
 <script>
 import moment from 'moment'
+import {
+  favoriteProjects,
+  orderProjects,
+  prioritizeWithinRank
+} from '@/utils/projectOrdering'
 
 export default {
   props: {
@@ -187,6 +210,26 @@ export default {
       return this.$projects?.allProjects || []
     },
 
+    // Starred projects (persisted with the UI state). The same list the sidebar
+    // quick switcher pins: starring here pins there.
+    favoriteIds() {
+      return this.$storex.ui?.favoriteProjectIds || []
+    },
+
+    // Projects the user visited, most recent first (see
+    // `ui.recordProjectVisit`, fed by the canonical project switch).
+    recentIds() {
+      return this.$storex.ui?.recentProjectIdsList || []
+    },
+
+    // Starred projects the current search keeps visible
+    favorites() {
+      return favoriteProjects(
+        this.allProjects.filter(project => this.matchesSearch(project)),
+        this.favoriteIds
+      )
+    },
+
     // Parent of the current project (path based), if any
     parentProject() {
       const current = this.project
@@ -215,14 +258,18 @@ export default {
       )
     },
 
-    // Every project that is not the current one, its parent nor its children
+    // Every project that is not the current one, its parent, its children nor a
+    // favorite (favorites get their own section at the top, never a duplicate)
     otherProjects() {
       const excluded = new Set(
         [this.project?.project_id, this.parentProject?.project_id]
           .concat(this.childProjects.map(p => p.project_id))
           .filter(Boolean)
+          .map(String)
       )
-      return this.allProjects.filter(p => !excluded.has(p.project_id))
+      return this.allProjects.filter(p =>
+        !excluded.has(String(p.project_id)) && !this.isFavorite(p)
+      )
     },
 
     // Total count of "other" projects (used by the More option)
@@ -230,10 +277,13 @@ export default {
       return this.otherProjects.length
     },
 
-    // Limited list of the other projects (fully expanded when More is used)
+    // Limited list of the other projects (fully expanded when More is used).
+    // Most recently visited first, so the projects of the day are at the top of
+    // the visible list instead of hidden behind "More Projects".
     otherProjectsToDisplay() {
-      if (this.showAllProjects) return this.otherProjects
-      return this.otherProjects.slice(0, this.displayLimit)
+      const ordered = orderProjects(this.otherProjects, { recentIds: this.recentIds })
+      if (this.showAllProjects) return ordered
+      return ordered.slice(0, this.displayLimit)
     },
 
     isSearching() {
@@ -242,7 +292,8 @@ export default {
 
     // When searching, filter ALL projects and rank them by how close the NAME is
     // to the query: exact name first, then name prefix, then name substring and
-    // finally path/tag-only matches. The store order is kept inside every group.
+    // finally path/tag-only matches. Inside the same rank the user's own signals
+    // decide (favorite, then recently visited), never over the match quality.
     searchResults() {
       const query = this.searchQuery.trim().toLowerCase()
       // 0 = exact name, 1 = name starts with the query, 2 = name contains it,
@@ -259,10 +310,19 @@ export default {
         if (!this.matchesSearch(project)) return
         groups[rank(project)].push(project)
       })
-      return [].concat(...groups)
+      return [].concat(...groups.map(group => prioritizeWithinRank(group, this.userPriority)))
     },
 
-    // Ordered sections shown top down: Parent -> Children -> More (or Search Results)
+    // The user signals both the ordering helpers and the star understand
+    userPriority() {
+      return {
+        favoriteIds: this.favoriteIds,
+        recentIds: this.recentIds
+      }
+    },
+
+    // Ordered sections shown top down: Favorites -> Parent -> Children -> More
+    // (or Search Results)
     sections() {
       if (this.isSearching) {
         return [{
@@ -275,8 +335,18 @@ export default {
 
       const sections = []
 
+      // 0) Starred by the user: always the first thing the picker offers
+      if (this.favorites.length) {
+        sections.push({
+          key: 'favorites',
+          label: 'Favorites',
+          icon: 'fa-solid fa-star',
+          projects: this.favorites
+        })
+      }
+
       // 1) Current project parent (if any)
-      if (this.parentProject) {
+      if (this.parentProject && !this.isFavorite(this.parentProject)) {
         sections.push({
           key: 'parent',
           label: 'Parent Project',
@@ -286,12 +356,13 @@ export default {
       }
 
       // 2) Current project children (if any)
-      if (this.childProjects.length) {
+      const childProjects = this.childProjects.filter(project => !this.isFavorite(project))
+      if (childProjects.length) {
         sections.push({
           key: 'children',
           label: 'Child Projects',
           icon: 'fa-solid fa-sitemap',
-          projects: this.childProjects
+          projects: childProjects
         })
       }
 
@@ -342,6 +413,18 @@ export default {
       this.showAllProjects = false
       this.searchQuery = ''
       this.$emit('close')
+    },
+
+    // Star / unstar: one click, one persisted list, no dialog to confirm
+    isFavorite(project) {
+      const id = String(project?.project_id ?? '')
+      if (!id) return false
+      return (this.favoriteIds || []).map(String).includes(id)
+    },
+
+    toggleFavorite(project) {
+      if (project?.project_id === undefined || project?.project_id === null) return
+      this.$storex.ui.togglePinProject(project.project_id)
     },
 
     // `event` is forwarded with the selection so the parent decides what a

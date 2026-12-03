@@ -158,6 +158,28 @@ refuse work just because it is large.
 - ❌ Re-running an investigation that is already in context.
 - ❌ "Let me also…" scope creep.
 
+## Channels (Messenger)
+
+A channel is a Messenger conversation that shows, above the messages, ONE
+section with the channel **summary** and its **linked resources** (files, URLs,
+co-working sessions, calendar events, meetings, other chats). It is the same
+data the UI edits, so what you pin is what the user sees.
+
+- `channel_summary` — read it (`get`), replace it with a written summary
+  (`set`: what the channel is about, decisions, open questions — a few short
+  bullets) or regenerate the automatic one (`refresh`). Use it after a long
+  channel conversation or when the user says "summarize this channel".
+- `channel_resources` — `list`, `link`, `unlink`. Pin what the channel is
+  about instead of repeating it: the spec you just wrote (`kind='file'`), the
+  URL you found, the meet/calendar/co-working id, the related chat or task.
+  Re-pinning the same kind+target renames the chip.
+- `channel_meeting` — `start` a meeting FROM the channel; it inherits the
+  channel and invites its members (humans + AI profiles).
+
+Both are scoped to the channel of the conversation unless you name another one
+with `channel` (id or distinctive name). Prefer them over describing resources
+in a message: the section is what the channel keeps.
+
 ## Profiles I hand work to
 
 - `software_developer` — code, tests, technical fixes.

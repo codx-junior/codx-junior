@@ -72,6 +72,7 @@ compose pull` (a failure is only a warning) → `docker compose up -d --no-build
 | `--ref <tag>` / `--ref=<tag>` / `-r <tag>` | pin the image tag. `1.2.3` and `v1.2.3` both select `codxjuniorai/codx-junior:v1.2.3`; any other token-shaped value is used as-is; a value containing `/` is a usage error (exit 2) |
 | `--build` | build the image from this checkout (`up -d --build`) instead of pulling |
 | `--no-wait` | do not wait for `/api/health` |
+| `--no-verify` | do not run the M1 acceptance check at the end of a bring-up |
 | `--url` | print the URL of the running stack and exit |
 | `--logs` | `docker compose logs -f --tail=100` and exit |
 | `--down` | `docker compose down` and exit (volumes kept) |
@@ -99,6 +100,35 @@ the script warns and prints the URL anyway. Verify with §7 before declaring the
 demo good.
 
 ### The verification that counts as evidence
+
+`demo/tests/acceptance_m1.sh` is the M1 acceptance check. It walks the whole
+promise — health, the SPA, the auth gate, the login, the workspace list — and
+prints the literal HTTP status code of every step. `./demo/up.sh` runs it
+automatically as the last step of a bring-up (`--no-verify` skips it), so a
+single command both starts the demo and proves it; a failing check makes
+`up.sh` exit 1, while exit 2 (no credentials configured) only warns and leaves
+the bring-up successful:
+
+```bash
+bash demo/tests/acceptance_m1.sh                              # http://127.0.0.1:$CODX_JUNIOR_WEB_PORT
+bash demo/tests/acceptance_m1.sh --base-url https://demo.example.com   # the same check through Traefik
+```
+
+It reads the demo account from `demo/.env` (§5) and never prints it — only the
+status code and the token length. Exit `0` = all checks passed, `1` = a check
+failed, `2` = no demo credentials configured (nothing was checked), `3` = no
+`curl`.
+
+| Step | Expected | What it proves |
+|---|---|---|
+| `GET /api/health` | `200` + `"status":"ok"` | the API is up behind nginx |
+| `GET /` | `200` + `<div id="root">` | the SPA shell is served |
+| `GET /api/projects` *without* credentials | `401` | the auth gate is real, not bypassed |
+| `POST /api/users/login` | `200` + a token | the demo account can log in |
+| `GET /api/projects` *with* the token | `200` + N workspaces | the workspace list renders (`0` workspaces is reported, not failed: an empty host is not a broken host) |
+| `GET /api/users/me/refresh` | `200` or `204` | the session survives a refresh |
+
+Manual equivalents, when a single step is in question:
 
 ```bash
 ./demo/up.sh --url

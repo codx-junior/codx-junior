@@ -60,7 +60,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
@@ -92,9 +92,18 @@ from codx.junior.meets.store import MeetStoreError
 from codx.junior.security.user_management import get_optional_authenticated_user
 from codx.junior.voice.speech import SpeechSynthesizer, SpeechUnavailable
 
+from . import require_role_feature
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/meets", tags=["meets"])
+# Meetings belong to the ``meetings`` feature: the role of the account decides
+# whether it may open them. Optional because the participant helpers read the
+# user optionally today (a guest joining by link keeps working).
+router = APIRouter(
+    prefix="/meets",
+    tags=["meets"],
+    dependencies=[Depends(require_role_feature("meetings", optional=True))],
+)
 
 #: Maximum size of an uploaded meeting recording (200 MB).
 MAX_RECORDING_BYTES = 200 * 1024 * 1024

@@ -6,11 +6,13 @@ import { analyticsModule } from './modules/analytics'
 import { logsModule } from './modules/logs'
 import { viewsModule } from './modules/views'
 import { chatsModule } from './modules/chats'
+import { channelsModule } from './modules/channels'
 import { orchestrationModule } from './modules/orchestration'
 import { teamsModule } from './modules/teams'
 import { effortsModule } from './modules/efforts'
 import { actorsModule } from './modules/actors'
 import { companiesModule } from './modules/companies'
+import { workspaceModule } from './modules/workspace'
 import { featuresModule } from './modules/features'
 import { tasksModule } from './modules/tasks'
 import { mcpModule } from './modules/mcp'
@@ -569,6 +571,23 @@ const initializeAPI = ({ project, user } = {}) => {
         })
         return API.allProjects
       },
+      /**
+       * The project context: the project itself, the projects it owns (its
+       * isolation scope: itself, its descendants and the projects linked to
+       * it) and their content. The PROJECT is the root of the product, so every
+       * project screen resolves its scope from here instead of through a
+       * company document.
+       *
+       * @param {String} projectId Project id or name.
+       * @param {Object} options `includeContent: false` for the slim payload.
+       * @returns {Promise<Object|null>}
+       */
+      context(projectId, { includeContent = true } = {}) {
+        const id = String(projectId || '').trim()
+        if (!id) return Promise.resolve(null)
+        const query = includeContent ? '' : '?include_content=false'
+        return API.get(`/api/projects/${encodeURIComponent(id)}/context${query}`)
+      },
       create(projectPath) {
         return API.post('/api/projects?project_path=' + encodeURIComponent(projectPath), {})
       },
@@ -817,6 +836,19 @@ const initializeAPI = ({ project, user } = {}) => {
     },
 
     /**
+     * Messenger channels: the summary and the linked (pinned) resources a
+     * channel shows next to its messages, plus starting a meeting from it.
+     * Same manager as the `channel_*` assistant tools.
+     * See api/modules/channels.js and codx/junior/api/channels.py.
+     */
+    get channels() {
+      if (!API._channelsModule) {
+        API._channelsModule = channelsModule(API)
+      }
+      return API._channelsModule
+    },
+
+    /**
      * Durable orchestration runs: create/start/pause/stop and read the plan
      * detail. Live progress arrives on the `codx-junior-orchestration` socket
      * event. See api/modules/orchestration.js.
@@ -892,6 +924,22 @@ const initializeAPI = ({ project, user } = {}) => {
         API._companiesModule = companiesModule(API)
       }
       return API._companiesModule
+    },
+
+    /**
+     * The workspace content of the project the app is rooted in: teams,
+     * missions, tickets, spaces, chats and members.
+     *
+     * Same operations as `companies` minus the leading document id, which is
+     * resolved from the project context (`$storex.workspace.companyId`). A
+     * screen therefore has no id to pass and no way to address another
+     * project's workspace. See api/modules/workspace.js.
+     */
+    get workspace() {
+      if (!API._workspaceModule) {
+        API._workspaceModule = workspaceModule(API.companies)
+      }
+      return API._workspaceModule
     },
 
     /**

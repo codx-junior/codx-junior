@@ -7,6 +7,19 @@ Storage layout (one folder per company, mirroring ``.codx`` projects)::
     <companies_root>/<company_id>/journal.jsonl  # append-only event journal
     <companies_root>/<company_id>/logo.png       # brand asset (optional)
 
+Project-owned documents
+-----------------------
+A company document that **belongs to a project** (``Company.project_path``) is
+stored inside that project instead of the global root::
+
+    <project>/.codx/company/<company_id>/company.json
+
+The project is the root of the product, so its content (teams, missions,
+spaces, journal) travels with the project: ``git clone``, backup or move the
+project folder and its company content goes with it. The mapping lives in
+``<companies_root>/_owners.json`` so a document can be located from its id
+alone, before any document is read.
+
 Why one folder per company
 --------------------------
 * The id (not the name) is the folder name, so renaming a company never moves
@@ -49,6 +62,12 @@ LOGO_BASENAME = "logo"
 
 #: Extensions a stored logo file may use.
 LOGO_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")
+
+#: Index file mapping a project-owned company id to its project root.
+OWNERS_FILE = "_owners.json"
+
+#: Folder inside a project that holds its company documents.
+PROJECT_COMPANY_FOLDER = os.path.join(".codx", "company")
 
 #: Environment variable that overrides the companies root (tests, containers).
 COMPANIES_PATH_ENV = "CODX_JUNIOR_COMPANIES_PATH"
@@ -142,6 +161,126 @@ class CompanyStore:
         )
         self._locks: Dict[str, threading.RLock] = {}
         self._locks_guard = threading.Lock()
+        self._owners_cache: Optional[Dict[str, str]] = None
+        self._owners_stamp: Optional[tuple] = None
+
+    # -- project ownership -------------------------------------------------
+
+    @property
+    def owners_path(self) -> str:
+        """Path of the ``_owners.json`` index (id -> project root)."""
+        return os.path.join(self.root_path, OWNERS_FILE)
+
+    def _owners(self) -> Dict[str, str]:
+        """
+        Return the ``company id -> project root`` index.
+
+        The file is cached by ``(mtime, size)`` so the resolution of a company
+        folder does not re-read the index on every call, while a concurrent
+        writer (another API worker) is still picked up.
+        """
+        try:
+            stat = os.stat(self.owners_path)
+            stamp = (stat.st_mtime, stat.st_size)
+        except OSError:
+            self._owners_cache = {}
+            self._owners_stamp = None
+            return {}
+        if self._owners_cache is not None and stamp == self._owners_stamp:
+            return self._owners_cache
+        try:
+            with open(self.owners_path, "r", encoding="utf-8") as owners_file:
+                payload = json.load(owners_file)
+            index = {
+                str(key): os.path.abspath(os.path.expanduser(str(value)))
+                for key, value in (payload or {}).items()
+                if key and value
+            }
+        except Exception as ex:  # pragma: no cover - defensive
+            logger.warning("Company: unreadable owners index: %s", ex)
+            index = {}
+        self._owners_cache = index
+        self._owners_stamp = stamp
+        return index
+
+    def _write_owners(self, index: Dict[str, str]) -> None:
+        """Persist the owners index atomically."""
+        try:
+            _atomic_write(
+                self.owners_path,
+                json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False),
+            )
+        except OSError as ex:
+            raise CompanyStoreError(f"Owners index could not be saved: {ex}") from ex
+        self._owners_cache = dict(index)
+        try:
+            stat = os.stat(self.owners_path)
+            self._owners_stamp = (stat.st_mtime, stat.st_size)
+        except OSError:  # pragma: no cover - defensive
+            self._owners_stamp = None
+
+    def owner_of(self, company_id: str) -> str:
+        """Return the project root that owns *company_id* (empty when global)."""
+        return self._owners().get((company_id or "").strip(), "")
+
+    def register_owner(self, company_id: str, project_path: str) -> str:
+        """
+        Bind a company document to the project that owns it.
+
+        Args:
+            company_id: Company id.
+            project_path: Root folder of the owning project.
+
+        Returns:
+            The folder the document will be stored in.
+        """
+        company_id = (company_id or "").strip()
+        if not company_id or not project_path:
+            return self.company_dir(company_id)
+        project_root = os.path.abspath(os.path.expanduser(project_path))
+        index = dict(self._owners())
+        if index.get(company_id) != project_root:
+            index[company_id] = project_root
+            self._write_owners(index)
+        return self.company_dir(company_id)
+
+    def forget_owner(self, company_id: str) -> None:
+        """Drop the ownership binding of a company document."""
+        company_id = (company_id or "").strip()
+        index = dict(self._owners())
+        if company_id and company_id in index:
+            index.pop(company_id)
+            self._write_owners(index)
+
+    def owned_ids(self) -> List[str]:
+        """Return every company id bound to a project."""
+        return sorted(self._owners().keys())
+
+    def owner_of_project(self, project_id: str) -> Optional[Company]:
+        """
+        Return the company document owned by *project_id*.
+
+        The reverse lookup the project context uses before creating anything: it
+        only loads documents already bound to a project, so an installation with
+        a single global document costs nothing.
+
+        Args:
+            project_id: codx-junior project id.
+
+        Returns:
+            The owned document, or ``None`` when the project has none yet.
+        """
+        project_id = (project_id or "").strip()
+        if not project_id:
+            return None
+        for company_id in self.owned_ids():
+            try:
+                company = self.load(company_id)
+            except CompanyStoreError:
+                continue
+            if company.project_id == project_id and company.status != "archived":
+                return company
+        return None
 
     # -- paths -------------------------------------------------------------
 
@@ -149,8 +288,10 @@ class CompanyStore:
         """
         Return the folder of a company.
 
-        The id is validated before touching the filesystem: an id containing a
-        path separator could escape the root.
+        A project-owned document lives in ``<project>/.codx/company/<id>``; any
+        other document lives under the companies root. The id is validated
+        before touching the filesystem: an id containing a path separator could
+        escape the root.
 
         Args:
             company_id: Company id.
@@ -169,6 +310,9 @@ class CompanyStore:
             or "\\" in company_id
         ):
             raise ValueError(f"invalid company id: {company_id!r}")
+        owner = self.owner_of(company_id)
+        if owner:
+            return os.path.join(owner, PROJECT_COMPANY_FOLDER, company_id)
         return os.path.join(self.root_path, company_id)
 
     def company_path(self, company_id: str) -> str:
@@ -285,14 +429,32 @@ class CompanyStore:
             Company ids sorted by folder modification time (newest first), then
             name for a stable order.
         """
-        if not os.path.isdir(self.root_path):
-            return []
         entries: List[tuple] = []
-        for name in os.listdir(self.root_path):
-            if not os.path.isfile(os.path.join(self.root_path, name, COMPANY_FILE)):
+        seen: set = set()
+        if os.path.isdir(self.root_path):
+            for name in os.listdir(self.root_path):
+                folder = os.path.join(self.root_path, name)
+                if not os.path.isfile(os.path.join(folder, COMPANY_FILE)):
+                    continue
+                try:
+                    mtime = os.path.getmtime(folder)
+                except OSError:
+                    mtime = 0.0
+                entries.append((mtime, name))
+                seen.add(name)
+        # Project-owned documents are not under the root: they are resolved
+        # through the owners index so the catalogue stays complete.
+        for name in self.owned_ids():
+            if name in seen:
                 continue
             try:
-                mtime = os.path.getmtime(os.path.join(self.root_path, name))
+                folder = self.company_dir(name)
+            except ValueError:  # pragma: no cover - defensive
+                continue
+            if not os.path.isfile(os.path.join(folder, COMPANY_FILE)):
+                continue
+            try:
+                mtime = os.path.getmtime(folder)
             except OSError:
                 mtime = 0.0
             entries.append((mtime, name))
@@ -345,6 +507,18 @@ class CompanyStore:
         if not company.id:
             company.id = new_id("company")
         company.updated_at = now_iso()
+        project_path = str(getattr(company, "project_path", "") or "").strip()
+        previous_dir = ""
+        try:
+            previous_dir = self.company_dir(company.id)
+        except ValueError:  # pragma: no cover - defensive
+            previous_dir = ""
+        if project_path:
+            self.register_owner(company.id, project_path)
+        elif self.owner_of(company.id):
+            # The project was detached from the document: it goes back to the
+            # global root on the next write.
+            self.forget_owner(company.id)
         path = self.company_path(company.id)
         payload = company.model_dump()
         try:
@@ -353,6 +527,12 @@ class CompanyStore:
             raise CompanyStoreError(
                 f"Company '{company.id}' could not be saved: {ex}"
             ) from ex
+        # Ownership can move a document into a project: the previous folder is
+        # removed so a stale copy is never listed twice.
+        if previous_dir and os.path.abspath(os.path.dirname(path)) != os.path.abspath(
+            previous_dir
+        ):
+            shutil.rmtree(previous_dir, ignore_errors=True)
         return company
 
     def delete(self, company_id: str) -> None:
@@ -369,6 +549,7 @@ class CompanyStore:
         if not os.path.isdir(folder):
             raise CompanyNotFound(f"Company '{company_id}' not found")
         shutil.rmtree(folder)
+        self.forget_owner(company_id)
         logger.info("Company deleted: %s", company_id)
 
     # -- journal -----------------------------------------------------------

@@ -6,7 +6,7 @@ import logging
 import os
 import importlib
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from fastapi import Depends, HTTPException, Request
 
@@ -23,6 +23,78 @@ def require_admin(user: CodxUser = Depends(get_authenticated_user)) -> CodxUser:
         logger.error("Access denied for user: %s", user.username if user else "anonymous")
         raise HTTPException(status_code=403, detail="Access denied. Admins only.")
     return user
+
+
+def require_role_feature(feature_id: str, optional: bool = False):
+    """
+    Build a FastAPI dependency that gates a surface on the caller's role.
+
+    The role of the account (see :mod:`codx.junior.security.user_roles`) decides
+    which product surfaces it may use, so the backend refuses what the shell
+    hides. The feature id is a manifest id (``teams``, ``meetings``,
+    ``calendar``...).
+
+    Args:
+        feature_id: Manifest feature id the surface belongs to.
+        optional: When ``True`` an anonymous caller passes. Used by routers that
+            are public today (the channel and the meeting endpoints read the
+            user optionally): the gate only restricts *authenticated* accounts,
+            so enabling roles cannot break an existing client.
+
+    Returns:
+        An async dependency returning the resolved user (or ``None``).
+
+    Example:
+        ``router = APIRouter(dependencies=[Depends(require_role_feature("calendar"))])``
+    """
+
+    async def dependency(request: Request) -> Optional[CodxUser]:
+        from codx.junior.security.user_management import (
+            get_optional_authenticated_user,
+        )
+        from codx.junior.security.user_roles import (
+            role_for_user,
+            role_allows_feature,
+        )
+
+        # Resolved here (not with ``Depends``) so the gate can also be used from
+        # a router-level dependency list without duplicating the auth path.
+        user = get_optional_authenticated_user(request)
+        if user is None:
+            if optional:
+                return None
+            raise HTTPException(
+                status_code=401,
+                detail={
+                    "code": "auth_required",
+                    "message": "Authentication is required to use this section.",
+                },
+            )
+
+        if not role_allows_feature(getattr(user, "role", ""), feature_id):
+            profile = role_for_user(user)
+            logger.warning(
+                "Access denied: user '%s' (role '%s') tried the '%s' surface",
+                getattr(user, "username", ""),
+                profile.id,
+                feature_id,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "role_feature_denied",
+                    "feature": feature_id,
+                    "role": profile.id,
+                    "message": (
+                        f"The role '{profile.name}' does not grant access to "
+                        f"'{feature_id}'."
+                    ),
+                },
+            )
+        return user
+
+    dependency.__name__ = f"require_role_feature_{feature_id}"
+    return dependency
 
 def get_current_session(request: Request) -> CODXJuniorSession:
     """

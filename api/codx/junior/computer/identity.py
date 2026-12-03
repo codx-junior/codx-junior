@@ -6,7 +6,7 @@ A coworking space writes two kinds of places: its own image trees (``/app``,
 the host.  When the numbers differ between the layers someone has to ``chown``
 in between, and that is where the minutes go:
 
-* the API runs as **root**, so it creates files nobody else can write;
+* the API used to run as **root**, so it created files nobody else could write;
 * LinuxServer images run their app as ``abc`` remapped to ``PUID``/``PGID``;
 * Kasmweb images are built for uid ``1000`` and ignore ``PUID``;
 * a DSH harness hard-codes ``1000:1000`` and refuses anything else;
@@ -22,18 +22,29 @@ Because the image ships ``root:root`` the s6 init script's
 tree **on every start** — an overlayfs copy-up of 326 MB, 17 minutes here.
 
 The rule this module encodes: **one pair of numbers, resolved once, propagated
-everywhere** — the container user (``PUID``/``PGID``, ``--user``), the image
-build (baked ownership) and the warm derivative's name.  The resolution order
-is:
+everywhere** — the API process, the container user (``PUID``/``PGID``,
+``--user``), the image build (baked ownership) and the warm derivative's name.
+The resolution order is:
 
 1. ``CODX_COMPUTER_UID``/``CODX_COMPUTER_GID`` (an operator pinning a host);
-2. the owner of the project folder — the human who owns the bind mounts;
-3. ``1000:1000``, the uid of the first user on a standard Linux host and the
-   value Kasmweb and the DSH harnesses expect.
+2. ``CODX_UID``/``CODX_GID``, the identity the container was started with (the
+   installer writes it, the image declares it, the spaces must reuse it);
+3. the API's **own** process identity, when it is not root (after the phase-2
+   drop this is already step 2);
+4. ``1000:1000`` — the standard.
 
-``1000:1000`` is therefore the product default and only a *different* host owner
-moves it.  The group ``0`` is never propagated: a container running with the
-root group can write files it has no business writing.
+``1000:1000`` is the identity of the whole stack: the LinuxServer templates
+(``PUID``/``PGID``), Kasmweb (``kasm-user``), the vscode/dev containers and the
+DSH harness are all built for it, so it is the value codx-junior adopts rather
+than one it negotiates.  The **owner of the host folders is deliberately not
+consulted**: a host whose folders belong to another uid (1001 on this machine)
+is migrated to 1000:1000 once (``scripts/fix_permissions.sh``) instead of
+starting every container on a private number.  The group ``0`` is never
+propagated: a container running with the root group can write files it has no
+business writing.
+
+``scripts/identity.sh`` implements the same rule in bash for the container
+entrypoint and the migration script; both must stay in sync.
 """
 
 from __future__ import annotations
@@ -50,6 +61,13 @@ DEFAULT_GID = 1000
 #: by the human that will use the spaces, e.g. a NAS mount).
 UID_ENV = "CODX_COMPUTER_UID"
 GID_ENV = "CODX_COMPUTER_GID"
+
+#: The identity the API container itself signs in with (image ``ENV``, written
+#: by the installer into ``docker-compose.yaml``).  Once the entrypoint drops
+#: root this IS the process identity; while running as root it tells the spaces
+#: which numbers the host folders and the API files already use.
+CONTAINER_UID_ENV = "CODX_UID"
+CONTAINER_GID_ENV = "CODX_GID"
 
 #: Kasmweb images run KasmVNC as uid 1000; the images that can be re-identified
 #: keep that uid and only share the project group.
@@ -82,8 +100,8 @@ def project_owner(paths: Iterable[Optional[str]]) -> Optional[Tuple[int, int]]:
     """
     Return the ``(uid, gid)`` owning the first project folder not owned by root.
 
-    The API image runs as root, so ``os.getuid()`` cannot identify the human:
-    the folders bind mounted from the host can.
+    Diagnostics only: it reports what the migration will re-own.  The identity
+    is the stack standard (1000:1000), never the folder owner.
     """
     for candidate in paths:
         if not candidate:
@@ -102,22 +120,27 @@ def resolve_user(paths: Iterable[Optional[str]] = ()) -> Tuple[int, int]:
     Return the ``(uid, gid)`` the containers of this host must run as.
 
     Args:
-        paths: Project folders inspected for their owner, in priority order
-            (only used when the API itself runs as root).
+        paths: Accepted for API compatibility and used only as a diagnostic;
+            the folder owner never decides the identity.
     """
     env_uid = _env_int(UID_ENV)
     env_gid = _env_int(GID_ENV)
+
     if env_uid is not None:
         return env_uid, safe_gid(env_gid) if env_gid is not None else DEFAULT_GID
 
+    container_uid = _env_int(CONTAINER_UID_ENV)
+    if container_uid is not None:
+        container_gid = _env_int(CONTAINER_GID_ENV)
+        return container_uid, safe_gid(
+            env_gid if env_gid is not None else container_gid
+        )
+
     uid, gid = os.getuid(), os.getgid()
     if uid != 0:
-        # The API runs as the human: its own numbers are the truth.
+        # Phase 2: the API already runs as the identity the entrypoint chose.
         return uid, env_gid if env_gid is not None else safe_gid(gid)
 
-    owner = project_owner(paths)
-    if owner:
-        return owner[0], env_gid if env_gid is not None else owner[1]
     return DEFAULT_UID, env_gid if env_gid is not None else DEFAULT_GID
 
 

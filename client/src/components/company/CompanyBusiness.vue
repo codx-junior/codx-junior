@@ -16,14 +16,13 @@ import { DEAL_STAGES, dealStageMeta, formatDate, formatMoney } from './companyMe
 const { t } = useCompanyI18n()
 
 const props = defineProps({
-  companyId: { type: String, required: true },
   snapshot: { type: Object, default: null },
   canManage: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(['assistant', 'refresh'])
 
-const api = API.companies
+const api = API.workspace
 const saving = ref(false)
 const targetOpen = ref(false)
 const dealOpen = ref(false)
@@ -138,7 +137,7 @@ function businessPayload(patch = {}) {
 async function persist(payload) {
   saving.value = true
   try {
-    await api.update(props.companyId, { business: payload })
+    await api.update({ business: payload })
     emit('refresh')
     return true
   } catch (error) {

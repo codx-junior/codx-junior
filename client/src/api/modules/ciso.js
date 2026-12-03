@@ -145,5 +145,30 @@ export const cisoModule = (API) => ({
   /** Recent CISO gate verdicts (ciso_verdict journal entries). */
   activity({ limit = 100 } = {}) {
     return API.get(`/api/ciso/activity?limit=${limit}`)
+  },
+
+  /**
+   * Destructive-operation approvals: pending requests and recent decisions.
+   *
+   * A low-level destructive primitive (a recursive delete, inline or hidden in a
+   * generated script) is refused by the command gate. This is the only door:
+   * approving here lifts exactly one execution of that command, bound to the
+   * sha256 of the scripts it runs, and the decision is recorded for the CISO
+   * report (who, when, and whether the approval was used).
+   *
+   * @returns {Promise<{summary: object, pending: object[], history: object[]}>}
+   */
+  approvals({ limit = 50 } = {}) {
+    return API.get(`/api/ciso/approvals?limit=${limit}`)
+  },
+
+  /**
+   * Approve or deny one pending request.
+   *
+   * @param {string} requestId
+   * @param {object} payload - { approve, ttl, note }
+   */
+  decideApproval(requestId, payload = {}) {
+    return API.post(`/api/ciso/approvals/${encodeURIComponent(requestId)}`, payload)
   }
 })

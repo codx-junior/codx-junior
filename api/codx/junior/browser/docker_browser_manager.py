@@ -76,6 +76,7 @@ from typing import Any, Optional, List, Tuple
 from urllib.parse import urlparse
 
 from codx.junior.browser.model import BrowserSession, SharedFolder, normalize_size
+from codx.junior.computer import identity
 from codx.junior.computer.images import browser_image_profile, web_app_image_profile
 from codx.junior.traefik.discovery import DISCOVERY_LABEL, discovery_labels
 
@@ -1149,10 +1150,11 @@ class DockerBrowserManager:
         # the derivative does not exist yet the original image is used and the
         # build runs in background (see codx.junior.computer.warm).
         warm_image = None
+        uid, gid = self._runtime_user()
         try:
             from codx.junior.computer.warm import warm_image_for
 
-            warm_image = warm_image_for(image)
+            warm_image = warm_image_for(image, uid=uid, gid=gid)
         except Exception as ex:  # pragma: no cover - warming never blocks a start
             logger.warning("Cannot resolve the warmed image for %s: %s", image, ex)
         if warm_image and warm_image != image:
@@ -2929,40 +2931,31 @@ class DockerBrowserManager:
         """
         Return the ``(uid, gid)`` the session containers must run as.
 
-        LinuxServer images run their app as ``PUID``/``PGID``.  The API image
-        runs as root, so ``os.getuid()`` cannot identify the human user: the
-        project owner is used instead.  That is what lets the browser write its
-        profile (created here as root) and the shared project folders.  ``1000``
-        is the fallback for a root-owned/unknown project; a container is never
-        started as UID 0 implicitly.
+        One identity for every layer: the container (``PUID``/``PGID`` or
+        ``--user``), the files the API creates for it, and the warmed image
+        that bakes the ownership into its layers.  The resolution order lives
+        in :mod:`codx.junior.computer.identity` (``CODX_COMPUTER_UID``/``GID``,
+        then the owner of the project folders, then ``1000:1000``); a container
+        is never started as UID 0 implicitly and the root group is never
+        propagated.
         """
-        uid, gid = os.getuid(), os.getgid()
-        if uid != 0:
-            return uid, gid
-        owner = self._project_owner()
-        if owner and owner[0] != 0:
-            return owner[0], owner[1] or 1000
-        return 1000, 1000
+        return identity.resolve_user(self._identity_paths())
+
+    def _identity_paths(self) -> List[str]:
+        """Folders whose owner identifies the human behind the bind mounts."""
+        return [path for path in (self.project_root_path, self.browser_sessions_path) if path]
 
     def _container_user(self, session: Optional[BrowserSession] = None) -> Tuple[int, int]:
         """
         Return the ``(uid, gid)`` the container of *session* runs as.
 
-        Kasmweb images are built around uid 1000 and ignore ``PUID``; every
-        other LinuxServer image follows the project owner (see
-        :meth:`_runtime_user`).  The group is always the project's so shared
-        folders stay writable.
+        LinuxServer images accept any identity through ``PUID``/``PGID``;
+        Kasmweb images are built around uid 1000 and ignore ``PUID``, so they
+        keep that uid (``CODX_COMPUTER_KASM_UID``) and share the project group
+        so the bind mounted folders stay writable.
         """
-        project_uid, project_gid = self._runtime_user()
-        if session is not None and (session.image_provider or "").lower() == "kasmweb":
-            try:
-                kasm_uid = int(
-                    (os.environ.get("CODX_COMPUTER_KASM_UID") or "").strip() or 1000
-                )
-            except ValueError:
-                kasm_uid = 1000
-            return kasm_uid, project_gid
-        return project_uid, project_gid
+        provider = session.image_provider if session is not None else None
+        return identity.container_user(provider, self._runtime_user())
 
     def _user_env_args(self, session: BrowserSession) -> List[str]:
         """Return the ``PUID``/``PGID`` env args of the container of *session*."""

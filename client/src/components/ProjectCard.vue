@@ -45,6 +45,24 @@ import moment from 'moment'
           </div>
         </div>
       </div>
+
+      <!-- Favorite star: the project goes to the top of every picker (and of
+           the sidebar quick switcher — it is the same list). A span, not a
+           button: the row is already a button, and clicking the star must not
+           select the project. -->
+      <span
+        role="button"
+        tabindex="0"
+        class="shrink-0 p-1.5 rounded-lg transition-colors cursor-pointer"
+        :class="isFavorite ? 'text-warning' : 'text-base-content/30 hover:text-warning'"
+        :title="isFavorite ? 'Remove from favorites' : 'Add to favorites'"
+        :aria-pressed="isFavorite ? 'true' : 'false'"
+        @click.stop="$emit('toggle-favorite', project)"
+        @keydown.enter.stop.prevent="$emit('toggle-favorite', project)"
+        @keydown.space.stop.prevent="$emit('toggle-favorite', project)"
+      >
+        <i class="text-sm" :class="isFavorite ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
+      </span>
     </button>
   </div>
 </template>
@@ -63,9 +81,14 @@ export default {
     currentProject: {
       type: Object,
       default: null
+    },
+    // Starred by the user: listed in the Favorites section of every picker
+    isFavorite: {
+      type: Boolean,
+      default: false
     }
   },
-  emits: ['select', 'open-folder'],
+  emits: ['select', 'open-folder', 'toggle-favorite'],
   computed: {
     lastAccessText() {
       if (!this.project?.last_access_time) return null

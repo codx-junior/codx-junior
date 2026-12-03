@@ -239,8 +239,13 @@ def default_image_registry() -> ProviderRegistry:
     ``animation`` capability: the registry is capability keyed, so the ``image``
     resolution order is untouched while the animated channel rides along with
     the same offline Pillow stack.
+
+    ``LocalPageProvider`` follows the same rule under ``page``: a rich html
+    report is the only channel that needs no model, no network and not even
+    Pillow, so it is always available.
     """
     from codx.junior.media.providers.animation_local import LocalAnimationProvider
+    from codx.junior.media.providers.html_page import LocalPageProvider
     from codx.junior.media.providers.image_local import (
         ComfyUICoverProvider,
         LocalCoverProvider,
@@ -250,6 +255,7 @@ def default_image_registry() -> ProviderRegistry:
     registry.register(LocalCoverProvider())
     registry.register(ComfyUICoverProvider())
     registry.register(LocalAnimationProvider())
+    registry.register(LocalPageProvider())
     return registry
 
 

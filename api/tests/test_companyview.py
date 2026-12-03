@@ -32,34 +32,36 @@ def test_the_shell_owns_the_company_sections(section):
     assert f"id: '{section}'" in read(SHELL)
 
 
-def test_the_shell_has_no_active_project_selector():
-    """A company aggregates every project it links: there is no top-bar
-    selector that scopes the shell to one project, and no project outside the
-    company is offered."""
+def test_the_shell_scope_selector_lists_the_project_scope():
+    """A project owns its workspace: the shell offers the projects of ITS scope
+    (itself, its descendants and its linked projects) and never the company
+    catalogue of the installation."""
     source = read(SHELL)
     assert "cp-project-select" not in source, (
-        "the company shell does not scope every screen to one active project"
+        "the shell still does not scope every screen to one active project"
     )
-    assert "onSelectProject" not in source, (
-        "no selector scopes every company screen to one project"
+    assert "$storex.workspace.projectsInScope" in source, (
+        "the scope selector reads the project context"
     )
     assert "companyProjectOptions" not in source, (
         "the removed selector no longer leaks inherited child projects as options"
     )
-    assert "$storex.company.linkedProjects" in source, (
-        "company surfaces read the projects the company defines"
-    )
-    assert "$storex.company.linkedProjectIds" in source, (
-        "company-wide actions use every linked project"
+    assert "const companies = computed(() => $storex.company.companies)" not in source, (
+        "the shell never iterates a company catalogue"
     )
 
 
-def test_company_panels_are_company_wide():
-    """Security and the calendar widget aggregate every linked project instead
-    of following a single active project chosen in the shell."""
+def test_company_panels_are_scope_wide():
+    """Security and the calendar widget aggregate every project of the scope
+    instead of following a single active project chosen in the shell."""
     security = read(CLIENT / "src" / "components" / "company" / "CompanySecurity.vue")
     calendar = read(CLIENT / "src" / "components" / "company" / "CompanyCalendar.vue")
     assert "props.projectId" not in security.replace("props.projectIds", "")
-    assert "api.security(props.companyId)" in security
+    assert "api.security(props.companyId)" not in security, (
+        "the panel never addresses a company document by id"
+    )
+    assert "api.security()" in security, (
+        "the bound workspace id is injected by API.workspace"
+    )
     assert "projects: [projectId.value]" not in calendar
     assert "projects: projectIds.value" in calendar

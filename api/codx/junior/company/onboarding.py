@@ -2,14 +2,14 @@
 Installation onboarding — the "New company" wizard state.
 
 When the installation exposes the company shell (``--features all`` /
-``--full-featured``) codx-junior renders the *company mode* and runs a short
-wizard that guides the owner through the first company, its projects and the
-basic AI settings. On a fresh installation the wizard is a **gate**: the owner
-must define the company basics and finish it before the product can be used.
-The default 0.0.1 ``core`` profile hides the company OS, so the gate stays
-open and the app starts in the project workspace. The wizard stays
-**re-runnable** at any time from the company menu, and an installation
-whose default company was already configured (an upgrade) is never locked out.
+``--full-featured``) codx-junior renders the *company mode*: a short wizard
+guides the owner through the company, its projects and the basic AI settings.
+The wizard is **not** a gate. The PROJECT is the root of the product, so an
+installation unlocks as soon as it has a project (``/api/setup/status``) and a
+company-less install is fully usable: this module answers
+``setup_required=False`` for every shape of the document so a first run is
+never held behind "define your company". The wizard stays **re-runnable** at
+any time from the company screen.
 
 Where the state lives
 ---------------------
@@ -277,10 +277,13 @@ def company_configured(company: Optional[Dict[str, Any]]) -> bool:
     counts = company.get("counts") or {}
     if counts.get("teams") or counts.get("missions"):
         return True
-    # Editing the project list turns auto-sync off; that is a deliberate setup
-    # decision even when the name and description are still the placeholders.
-    if not company.get("auto_sync_projects") or not company.get("all_projects"):
-        return True
+    # The project policy is NOT a setup signal any more. The PROJECT is the
+    # root of the product, so a workspace document links its own projects and
+    # does not mirror the installation: `all_projects` and
+    # `auto_sync_projects` are both False on a FRESH install. Reading them as
+    # "the owner configured this" made every new installation look set up and
+    # closed the wizard gate forever. Only a human edit counts: a real
+    # description, a brand, a configured name or actual content.
     name = str(company.get("name") or "").strip().lower()
     names = set(DEFAULT_COMPANY_NAMES)
     configured_name = str(os.environ.get(DEFAULT_COMPANY_NAME_ENV) or "").strip().lower()
@@ -293,22 +296,21 @@ def build_status(companies: Optional[List[Dict[str, Any]]] = None) -> Dict[str, 
     """
     Build the payload the wizard renders.
 
-    The product is locked while the installation needs its first company:
+    The company is **not** a first-run requirement. The PROJECT is the root of
+    the product: an installation is usable as soon as it has a project, and
+    that gate lives in ``/api/setup/status`` (``needs_setup = no projects``).
+    A company is optional content the owner edits from the project's company
+    screen, so this wizard never blocks the shell and never asks for a company
+    name before the product can be used.
 
-    * there is no company at all, or
-    * the default company is still the auto-provisioned placeholder (``ACME``
-      in older releases, ``codx-junior`` now) that the owner has not set up,
-      and the wizard was **not finished**.
+    ``setup_required`` therefore always answers ``False`` and ``skippable``
+    always ``True``. Both keys stay in the payload because older clients still
+    read them: answering ``False`` is what unlocks a project-rooted,
+    company-less installation instead of holding it behind "define your
+    company".
 
-    ``completed`` is the only status that opens the gate. A legacy ``skipped``
-    document (written by a previous release) does not: on a fresh installation
-    the owner must finish the wizard so the company basics are defined. An
-    installation whose default company is already configured (an upgrade) is
-    never locked out. The wizard can always be re-run from the company menu.
-
-    The gate only exists when the installation exposes the company shell. The
-    0.0.1 ``core`` feature profile hides the company OS, so the product starts
-    in the project workspace and this wizard must never block it.
+    ``completed``, ``default_configured`` and ``company_mode`` remain
+    informational: they describe the stored document, they gate nothing.
 
     Args:
         companies: Company summaries (the wizard offers to *configure* an
@@ -316,7 +318,7 @@ def build_status(companies: Optional[List[Dict[str, Any]]] = None) -> Dict[str, 
 
     Returns:
         A dict with ``state``, the ``steps`` catalog, the ``companies``
-        summaries, ``needs_setup``/``setup_required`` (the gate is closed),
+        summaries, ``needs_setup``/``setup_required`` (always open),
         ``company_mode``, ``completed``, ``has_companies``,
         ``default_company``, ``default_configured`` and ``path`` (where the
         document lives).
@@ -347,28 +349,26 @@ def build_status(companies: Optional[List[Dict[str, Any]]] = None) -> Dict[str, 
     completion_valid = completed and (
         not completed_company_id or completed_company is not None
     )
-    # The gate is authoritative: while it is closed the product cannot be used.
-    # Finishing the wizard is the ONLY way to open it on a fresh installation.
-    # An installation that already has a configured default company (an upgrade)
-    # is never locked out, even if its onboarding document predates the wizard.
-    #
-    # 0.0.1 hides the company OS by default (`core` feature profile). In that
-    # mode there is no company wizard to finish, so the gate stays open and the
-    # shell starts in the project workspace.
+    # The company is no longer a gate. The PROJECT is the root of the product
+    # and `/api/setup/status` owns the real first-run requirement (a project
+    # exists). This flag answers False for every shape of the document — no
+    # company, the auto-provisioned placeholder, a legacy `skipped` one — so a
+    # company-less, project-rooted installation unlocks instead of being asked
+    # for a company name it does not need. The wizard stays reachable from the
+    # company screen as an ordinary editor.
     company_mode = company_feature_enabled()
-    setup_required = company_mode and (
-        no_companies or (not completion_valid and not default_configured)
-    )
+    setup_required = False
     return {
         "state": state,
         "steps": STEP_CATALOG,
         "companies": companies,
-        # `needs_setup` is the original name used by the shell to open the
-        # wizard; it now also means "the product is locked".
+        # `needs_setup` is the original name the shell used to open the wizard;
+        # both keys stay for older clients and always answer False: the PROJECT
+        # is the gate now, a company document never is.
         "needs_setup": setup_required,
         "setup_required": setup_required,
-        # The shell uses this to avoid treating a workspace-mode install as a
-        # company install with an unanswered wizard.
+        # The shell uses this to know whether the company OS exists at all.
+        # It never gates the workspace.
         "company_mode": company_mode,
         "completed": completion_valid and not no_companies,
         "skippable": not setup_required,

@@ -1,10 +1,17 @@
 """
 REST surface of the company entity (``/api/companies``).
 
-The company is **global** (one company can own projects across the
-installation), so these endpoints do not require a project session. They do
-require an authenticated user; destructive/write operations are limited to the
-company owner or an admin.
+A company document is **project-owned content**, not a global entity: since the
+project became the root of the product, a document lives in
+``<project>/.codx/company`` and belongs to the project that owns it. These
+endpoints therefore run under the same PROJECT ISOLATION as every other
+surface (see :func:`enforce_project_isolation`): a request that carries a
+project context may only read or write the documents of that project's
+isolation scope — itself, its descendants and the projects linked to it. The
+installation-wide catalogue the company era relied on is gone.
+
+An authenticated user is still required; destructive/write operations are
+additionally limited to the company owner or an admin.
 
 Route map
 ---------
@@ -23,14 +30,10 @@ POST   /api/companies/{id}/logo                upload the logo (multipart 'file'
 DELETE /api/companies/{id}/logo                remove the logo
 
 GET    /api/companies/{id}/snapshot            dashboard payload (incl. members)
-GET    /api/companies/{id}/journal             audit journal
 GET    /api/companies/{id}/security            CISO posture of linked projects
 POST   /api/companies/{id}/security/scan       start a project CISO scan
 
-GET    /api/companies/{id}/members             human roster + company roles
-POST   /api/companies/{id}/members             add/onboard a person (company admin)
-PUT    /api/companies/{id}/members/{username}  change role/title (company admin)
-DELETE /api/companies/{id}/members/{username}  remove a person (company admin)
+GET    /api/companies/{id}/actors              autonomous actors of linked projects
 POST   /api/companies/{id}/assistant/chat      real ChatView conversation (codx-junior profile)
 
 GET    /api/companies/{id}/tickets             company ticket queues (see company_tickets.py)
@@ -38,37 +41,20 @@ POST   /api/companies/{id}/tickets             place a ticket (unattended by def
 GET    /api/companies/{id}/tickets/{ticket}    ticket delivery evidence + conversation
 POST   /api/companies/{id}/tickets/{ticket}/review  accept / request changes
 
-POST   /api/companies/{id}/org-units           add org unit
-PUT    /api/companies/{id}/org-units/{unit}    update org unit
-DELETE /api/companies/{id}/org-units/{unit}    delete org unit
-
-POST   /api/companies/{id}/teams               add team
-PUT    /api/companies/{id}/teams/{team}        update team
-DELETE /api/companies/{id}/teams/{team}        delete team
-GET    /api/companies/{id}/teams/{team}        resolved roster
-POST   /api/companies/{id}/teams/{team}/members
-DELETE /api/companies/{id}/teams/{team}/members
-PUT    /api/companies/{id}/teams/{team}/lead
-
 POST   /api/companies/{id}/projects            link project
 PUT    /api/companies/{id}/projects            replace the project list
 DELETE /api/companies/{id}/projects/{project}  unlink project
 
 GET    /api/companies/{id}/spaces              coworking spaces (company files)
 POST   /api/companies/{id}/spaces              create a space
-GET    /api/companies/{id}/spaces/{space}      one space
-PUT    /api/companies/{id}/spaces/{space}      update mappings/presentation
-DELETE /api/companies/{id}/spaces/{space}      delete a space
 GET    /api/companies/{id}/spaces/{space}/files  virtual file browser
 GET    /api/companies/{id}/spaces/{space}/file   stream/preview one file
 POST   /api/companies/{id}/spaces/{space}/folders  create a company folder
 POST   /api/companies/{id}/spaces/{space}/upload   upload a company file
-PUT    /api/companies/{id}/spaces/{space}/file     write a text file
 DELETE /api/companies/{id}/spaces/{space}/file     delete a company file
 
 POST   /api/companies/{id}/missions            add mission
 PUT    /api/companies/{id}/missions/{mission}  update mission
-DELETE /api/companies/{id}/missions/{mission}  delete mission
 POST   /api/companies/{id}/missions/{mission}/dispatch
 POST   /api/companies/{id}/missions/{mission}/accept
 POST   /api/companies/{id}/missions/{mission}/reject
@@ -76,8 +62,16 @@ POST   /api/companies/{id}/missions/{mission}/transition
 POST   /api/companies/{id}/missions/sync       mirror runs onto missions
 
 PUT    /api/companies/{id}/autonomy            configure the autopilot
-POST   /api/companies/{id}/cycle               run one cycle now
 ```
+
+Only the routes a screen or an agent actually consumes are served here. The
+row-level CRUD of teams, org units, members and missions, the audit journal,
+the home-widget ticket summary, the autonomy cycle, `/companies/lookup` and
+the raw space-file write were removed once the project-scoped client stopped
+calling them (the client addresses a workspace through `API.workspace`, never
+by document id). Those operations remain available through the
+`company_management` tool, which drives `CompanyManager` directly instead of
+over HTTP.
 
 Diagram
 -------
@@ -130,10 +124,53 @@ from codx.junior.security.user_management import (
 )
 from codx.junior.company.assistant_chat import ensure_assistant_chat
 from codx.junior.company.onboarding import build_status, merge_state
+from codx.junior.project.context import (
+    assert_company_in_project_scope,
+    is_company_in_project_scope,
+)
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+
+def _request_settings(request: Request) -> Any:
+    """The settings of the project the request runs in, when it has one."""
+    session = getattr(request.state, "codx_junior_session", None)
+    return getattr(session, "settings", None)
+
+
+def enforce_project_isolation(request: Request) -> None:
+    """
+    PROJECT ISOLATION gate for the whole company surface.
+
+    The company routes are addressed by ``company_id`` and every one of them
+    used to be reachable from any project of the installation: the document was
+    global and only *user* permissions were checked. That is the hole this gate
+    closes. It reads the ``company_id`` the route matched, resolves the project
+    the request runs in and refuses a document that is not owned by that
+    project's isolation scope.
+
+    It is mounted as a router-level dependency, so a new company route is
+    isolated by construction instead of by remembering to call a helper.
+
+    Notes:
+        It deliberately does NOT depend on ``get_authenticated_user``: the
+        logo route is a public ``<img src>`` target and must stay readable. The
+        per-route authorization helpers keep owning user permissions; this gate
+        owns the project boundary.
+    """
+    company_id = str((getattr(request, "path_params", None) or {}).get("company_id") or "")
+    if not company_id:
+        return
+    settings = _request_settings(request)
+    if settings is None:
+        return
+    try:
+        assert_company_in_project_scope(company_id, settings)
+    except PermissionError as ex:
+        raise HTTPException(status_code=403, detail=str(ex)) from ex
+
+
+router = APIRouter(dependencies=[Depends(enforce_project_isolation)])
 
 
 # ---------------------------------------------------------------------------
@@ -419,44 +456,7 @@ class SpaceFolderCreateRequest(BaseModel):
     name: str = Field(description="New folder name")
 
 
-class SpaceFileWriteRequest(BaseModel):
-    """Create/replace a text file inside the company files of a space."""
 
-    path: str = Field(description="File path relative to the space root")
-    content: str = ""
-
-
-class CompanyMemberRequest(BaseModel):
-    """
-    Add (or onboard) a human member of a company.
-
-    Company admins can either enroll an existing codx-junior user (no password)
-    or create the account on the fly (password required by the security
-    manager).
-    """
-
-    username: str = Field(description="Login name")
-    role: str = Field(
-        default="member", description="Company role: admin | manager | member"
-    )
-    title: str = ""
-    email: str = ""
-    password: str = ""
-    user_role: str = Field(
-        default="user",
-        description="Global role for a newly created account (user by default)",
-    )
-
-
-class CompanyMemberUpdateRequest(BaseModel):
-    """Change the company role/title of an existing member."""
-
-    role: Optional[str] = None
-    title: Optional[str] = None
-
-
-# ---------------------------------------------------------------------------
-# Helpers
 # ---------------------------------------------------------------------------
 
 
@@ -612,53 +612,86 @@ def _company_payload(request: CompanyCreateRequest) -> Dict[str, Any]:
 
 @router.get("/companies")
 def api_list_companies(
+    request: Request,
     include_archived: bool = Query(default=True),
     user: Optional[CodxUser] = Depends(get_authenticated_user),
 ):
     """
-    List every company (summary payload).
+    List the companies this request may see (summary payload).
 
-    On a fresh installation this provisions the default company — linked to
-    every discovered project — so the product always has a company as its
-    top-level element. The provisioning is idempotent.
+    The catalogue is PROJECT-SCOPED. With a project context the answer is the
+    documents that project's isolation scope owns — normally exactly one, its
+    own — so a request running in ``codx-junior-it`` can never enumerate the
+    containers of its neighbours.
+
+    Nothing is provisioned on a read. ``ensure_default_company`` used to run
+    here and mirrored every discovered project into a single installation-wide
+    document, which is what made "the company" a shadow catalogue instead of a
+    boundary.
     """
+    settings = _request_settings(request)
     manager = _manager()
-    try:
-        manager.ensure_default_company(actor=_actor(user))
-    except Exception as ex:  # bootstrap must not make the company list unusable
-        logger.warning("Could not provision the default company: %s", ex)
     companies = _run(
         lambda: manager.list_companies(
             include_archived=include_archived,
             ensure_default=False,
         )
     )
+    if settings is not None:
+        # PROJECT ISOLATION: only what the scope owns. There is no `is_default`
+        # bypass: an installation-wide document is out of every project's scope.
+        return [
+            item for item in companies
+            if is_company_in_project_scope(item, settings)
+        ]
     if user is not None and getattr(user, "role", "") != "admin":
         memberships = {
             item.company_id for item in (getattr(user, "companies", None) or [])
         }
         if memberships:
-            # The default company is installation-wide and must never disappear
-            # from the switcher; other companies are membership-scoped.
             companies = [
-                item for item in companies
-                if item.get("is_default") or item.get("id") in memberships
+                item for item in companies if item.get("id") in memberships
             ]
     return companies
 
 
 @router.get("/companies/references")
 def api_company_references(
+    request: Request,
     project_id: Optional[str] = Query(default=None),
     user: Optional[CodxUser] = Depends(get_authenticated_user),
 ):
     """
     Return the catalogs a company editor needs.
 
+    The project picker is PROJECT-SCOPED: a request running inside a project is
+    offered the projects of its isolation scope, never the whole installation
+    catalogue (that catalogue is what leaked neighbours into the editor).
+
     Declared before ``/companies/{company_id}`` so "references" is never parsed
     as a company id.
     """
-    return _run(lambda: _manager().references(project_id=project_id))
+    payload = _run(lambda: _manager().references(project_id=project_id))
+    settings = _request_settings(request)
+    if settings is None or not isinstance(payload, dict):
+        return payload
+    scope = {
+        str(getattr(project, "project_id", "") or "")
+        for project in (settings.get_isolation_scope() or [])
+    }
+    scope.add(str(getattr(settings, "project_id", "") or ""))
+    scope.discard("")
+    projects = payload.get("projects")
+    if isinstance(projects, list):
+        payload = {
+            **payload,
+            "projects": [
+                item for item in projects
+                if isinstance(item, dict)
+                and str(item.get("project_id") or item.get("id") or "") in scope
+            ],
+        }
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -672,17 +705,27 @@ def api_company_references(
 
 @router.get("/companies/onboarding")
 def api_company_onboarding(
+    request: Request,
     user: Optional[CodxUser] = Depends(get_authenticated_user),
 ):
-    """Return the onboarding state, its steps and the companies to configure."""
-    manager = _manager()
-    try:
-        manager.ensure_default_company(actor=_actor(user))
-    except Exception as ex:  # bootstrap must not break the wizard
-        logger.warning("Could not provision the default company: %s", ex)
+    """
+    Return the onboarding state, its steps and the companies to configure.
+
+    The wizard is scoped like the catalogue: inside a project it only ever
+    offers that project's own document. It no longer provisions anything —
+    reading the wizard state must not create an installation-wide document.
+    """
+    settings = _request_settings(request)
     companies = _run(
-        lambda: manager.list_companies(include_archived=False, ensure_default=False)
+        lambda: _manager().list_companies(
+            include_archived=False, ensure_default=False
+        )
     )
+    if settings is not None:
+        companies = [
+            item for item in companies
+            if is_company_in_project_scope(item, settings)
+        ]
     return build_status(companies)
 
 
@@ -738,11 +781,27 @@ def api_save_company_onboarding(
 @router.post("/companies", status_code=201)
 def api_create_company(
     payload: CompanyCreateRequest,
+    request: Request,
     user: Optional[CodxUser] = Depends(get_authenticated_user),
 ):
-    """Create a company, optionally seeded from a starter template."""
+    """
+    Create a company, optionally seeded from a starter template.
+
+    Inside a project the new document is bound to that project immediately, so
+    it is part of the project's isolation scope from the first read: a document
+    that belonged to nobody would be out of every project's scope and the
+    request that just created it could not read it back.
+    """
     manager = _manager()
     company_payload = _company_payload(payload)
+    settings = _request_settings(request)
+    if settings is not None:
+        company_payload["project_id"] = str(
+            getattr(settings, "project_id", "") or ""
+        )
+        company_payload["project_path"] = str(
+            getattr(settings, "project_path", "") or ""
+        )
     # The creator owns the company unless an explicit owner is supplied. The
     # ``owner`` field is what the authorization helpers, the UI badge and the
     # assistant use; the membership (below) is the role index.
@@ -771,21 +830,6 @@ def api_create_company(
             # the company.owner field still grants admin rights.
             logger.exception("Could not enroll '%s' in company '%s'", username, created.id)
     return created
-
-
-@router.get("/companies/lookup")
-def api_company_lookup(
-    project_id: str = Query(default=""),
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """
-    Return the companies that can see *project_id*.
-
-    The canonical company routes are ``/<companySlug>`` and
-    ``/<companySlug>/workspace/<projectName>/...``. Legacy project URLs use
-    this lookup to find the owning company before redirecting.
-    """
-    return _run(lambda: _manager().lookup_companies_for_project(project_id))
 
 
 @router.get("/companies/{company_id}")
@@ -1141,169 +1185,6 @@ def api_company_actors(
     return _run(lambda: _manager().actor_snapshot(company_id))
 
 
-@router.get("/companies/{company_id}/journal")
-def api_company_journal(
-    company_id: str,
-    limit: int = Query(default=100, ge=1, le=1000),
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Return the audit journal (newest last)."""
-    return _run(lambda: _manager().journal(company_id, limit=limit))
-
-
-# ---------------------------------------------------------------------------
-# People / company users
-# ---------------------------------------------------------------------------
-
-
-@router.get("/companies/{company_id}/members")
-def api_company_members(
-    company_id: str,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Return the human roster of a company (with company roles)."""
-    manager = _manager()
-    company = _run(lambda: manager.get_company(company_id))
-    return {
-        "company_id": company.id,
-        "members": _run(lambda: manager.company_members(company)),
-        "can_add_users": (
-            not (company.owner or "")
-            or _company_role(company, user) == COMPANY_ROLE_ADMIN
-        ),
-    }
-
-
-@router.post("/companies/{company_id}/members", status_code=201)
-def api_add_company_member(
-    company_id: str,
-    payload: CompanyMemberRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """
-    Add a human to the company.
-
-    A company admin may either enroll an existing user or create the account on
-    the fly (``password`` supplied). This is the endpoint behind the People view
-    and the assistant's "add user" form.
-    """
-    manager = _manager()
-    company = _run(lambda: manager.get_company(company_id))
-    _assert_company_admin(company, user)
-    if payload.role not in COMPANY_ROLES:
-        raise HTTPException(status_code=400, detail=f"invalid company role '{payload.role}'")
-    if payload.user_role not in ("user", "manager", "company_admin"):
-        raise HTTPException(status_code=400, detail=f"invalid user role '{payload.user_role}'")
-    security = UserSecurityManager()
-    created = _run(
-        lambda: security.create_company_user(
-            company_id=company.id,
-            username=payload.username,
-            password=payload.password,
-            email=payload.email,
-            role=payload.role,
-            title=payload.title,
-            user_role=payload.user_role,
-        )
-    )
-    return {
-        **created,
-        "members": _run(lambda: manager.company_members(company)),
-    }
-
-
-@router.put("/companies/{company_id}/members/{username}")
-def api_update_company_member(
-    company_id: str,
-    username: str,
-    payload: CompanyMemberUpdateRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Change the role/title of an existing company member."""
-    manager = _manager()
-    company = _run(lambda: manager.get_company(company_id))
-    _assert_company_admin(company, user)
-    security = UserSecurityManager()
-    if payload.role is not None and payload.role not in COMPANY_ROLES:
-        raise HTTPException(status_code=400, detail=f"invalid company role '{payload.role}'")
-    current = next(
-        (
-            member
-            for member in _run(lambda: manager.company_members(company))
-            if member["username"] == username
-        ),
-        None,
-    )
-    if current is None:
-        raise HTTPException(status_code=404, detail=f"User '{username}' is not a company member")
-    new_role = payload.role or current.get("company_role") or "member"
-    if current.get("owner") and new_role != COMPANY_ROLE_ADMIN:
-        raise HTTPException(
-            status_code=409,
-            detail="The company owner always stays an admin. Transfer ownership first.",
-        )
-    if current.get("company_role") == COMPANY_ROLE_ADMIN and new_role != COMPANY_ROLE_ADMIN:
-        admins = [
-            member for member in _run(lambda: manager.company_members(company))
-            if member.get("company_role") == COMPANY_ROLE_ADMIN
-        ]
-        if len(admins) <= 1:
-            raise HTTPException(
-                status_code=409,
-                detail="The last company admin must stay an admin. Promote another admin first.",
-            )
-    membership = _run(
-        lambda: security.add_company_member(
-            company_id=company.id,
-            username=username,
-            role=payload.role or current.get("company_role") or "member",
-            title=payload.title if payload.title is not None else current.get("title", ""),
-        )
-    )
-    return {
-        "membership": membership,
-        "members": _run(lambda: manager.company_members(company)),
-    }
-
-
-@router.delete("/companies/{company_id}/members/{username}")
-def api_delete_company_member(
-    company_id: str,
-    username: str,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """
-    Remove a human from the company.
-
-    The owner and the last company admin cannot be removed, so a company can
-    never end up without someone able to administer it.
-    """
-    manager = _manager()
-    company = _run(lambda: manager.get_company(company_id))
-    _assert_company_admin(company, user)
-    if username == company.owner:
-        raise HTTPException(
-            status_code=409,
-            detail="The company owner cannot be removed. Transfer ownership first.",
-        )
-    members = _run(lambda: manager.company_members(company))
-    target = next((member for member in members if member["username"] == username), None)
-    if target is None:
-        raise HTTPException(status_code=404, detail=f"User '{username}' is not a company member")
-    if target.get("company_role") == COMPANY_ROLE_ADMIN:
-        admins = [member for member in members if member.get("company_role") == COMPANY_ROLE_ADMIN]
-        if len(admins) <= 1:
-            raise HTTPException(
-                status_code=409,
-                detail="The last company admin cannot be removed. Promote another admin first.",
-            )
-    removed = _run(lambda: UserSecurityManager().remove_company_member(company.id, username))
-    return {
-        "removed": removed,
-        "members": _run(lambda: manager.company_members(company)),
-    }
-
-
 # ---------------------------------------------------------------------------
 # Assistant
 # ---------------------------------------------------------------------------
@@ -1364,25 +1245,6 @@ def api_create_company_chat(
     )
 
 
-@router.put("/companies/{company_id}/chats/{chat_id}")
-def api_update_company_chat(
-    company_id: str,
-    chat_id: str,
-    payload: ChatUpdateRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Update a company channel."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.update_company_chat(
-            company_id,
-            chat_id,
-            payload.model_dump(exclude_unset=True),
-            actor=_actor(user),
-        )
-    )
-
-
 @router.post("/companies/{company_id}/chats/{chat_id}/sync-members")
 def api_sync_company_chat_members(
     company_id: str,
@@ -1408,174 +1270,6 @@ def api_delete_company_chat(
     manager, _ = _run(lambda: _get_editable(company_id, user))
     return _run(
         lambda: manager.delete_company_chat(company_id, chat_id, actor=_actor(user))
-    )
-
-
-# ---------------------------------------------------------------------------
-# Organization
-# ---------------------------------------------------------------------------
-
-
-@router.post("/companies/{company_id}/org-units", status_code=201)
-def api_add_org_unit(
-    company_id: str,
-    payload: OrgUnitRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Add a department/function to the organization."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.add_org_unit(
-            company_id, payload.model_dump(exclude_unset=True), actor=_actor(user)
-        )
-    )
-
-
-@router.put("/companies/{company_id}/org-units/{unit_id}")
-def api_update_org_unit(
-    company_id: str,
-    unit_id: str,
-    payload: OrgUnitRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Update an org unit."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.update_org_unit(
-            company_id,
-            unit_id,
-            payload.model_dump(exclude_unset=True),
-            actor=_actor(user),
-        )
-    )
-
-
-@router.delete("/companies/{company_id}/org-units/{unit_id}")
-def api_delete_org_unit(
-    company_id: str,
-    unit_id: str,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Delete an org unit (children and teams are detached)."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.delete_org_unit(company_id, unit_id, actor=_actor(user))
-    )
-
-
-# ---------------------------------------------------------------------------
-# Teams
-# ---------------------------------------------------------------------------
-
-
-@router.post("/companies/{company_id}/teams", status_code=201)
-def api_add_team(
-    company_id: str,
-    payload: TeamRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Add a hybrid team."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.add_team(
-            company_id, payload.model_dump(exclude_unset=True), actor=_actor(user)
-        )
-    )
-
-
-@router.get("/companies/{company_id}/teams/{team_id}")
-def api_resolve_team(
-    company_id: str,
-    team_id: str,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Return a team with its resolved roster and availability."""
-    return _run(lambda: _manager().resolve_team(company_id, team_id))
-
-
-@router.put("/companies/{company_id}/teams/{team_id}")
-def api_update_team(
-    company_id: str,
-    team_id: str,
-    payload: TeamRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Update a team (including a full roster replacement)."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.update_team(
-            company_id,
-            team_id,
-            payload.model_dump(exclude_unset=True),
-            actor=_actor(user),
-        )
-    )
-
-
-@router.delete("/companies/{company_id}/teams/{team_id}")
-def api_delete_team(
-    company_id: str,
-    team_id: str,
-    force: bool = Query(default=False),
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Delete a team (refuses while it owns open missions unless forced)."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.delete_team(
-            company_id, team_id, actor=_actor(user), force=force
-        )
-    )
-
-
-@router.post("/companies/{company_id}/teams/{team_id}/members")
-def api_add_team_members(
-    company_id: str,
-    team_id: str,
-    payload: MembersRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Add/update humans and AI profiles in a team."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.add_team_members(
-            company_id, team_id, payload.members, actor=_actor(user)
-        )
-    )
-
-
-@router.delete("/companies/{company_id}/teams/{team_id}/members")
-def api_remove_team_members(
-    company_id: str,
-    team_id: str,
-    members: str = Query(
-        default="", description="Comma separated member references"
-    ),
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Remove members from a team."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    refs = [ref.strip() for ref in (members or "").split(",") if ref.strip()]
-    return _run(
-        lambda: manager.remove_team_members(
-            company_id, team_id, refs, actor=_actor(user)
-        )
-    )
-
-
-@router.put("/companies/{company_id}/teams/{team_id}/lead")
-def api_set_team_lead(
-    company_id: str,
-    team_id: str,
-    payload: LeadRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Change a team lead."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.set_team_lead(
-            company_id, team_id, payload.kind, payload.name, actor=_actor(user)
-        )
     )
 
 
@@ -1677,22 +1371,6 @@ def api_update_mission(
             mission_id,
             payload.model_dump(exclude_unset=True),
             actor=_actor(user),
-        )
-    )
-
-
-@router.delete("/companies/{company_id}/missions/{mission_id}")
-def api_delete_mission(
-    company_id: str,
-    mission_id: str,
-    force: bool = Query(default=False),
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Delete a mission (running missions require force)."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    return _run(
-        lambda: manager.delete_mission(
-            company_id, mission_id, actor=_actor(user), force=force
         )
     )
 
@@ -1830,20 +1508,6 @@ def api_update_autonomy(
     )
 
 
-@router.post("/companies/{company_id}/cycle")
-def api_run_cycle(
-    company_id: str,
-    payload: CycleRequest = None,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Run one autonomy cycle (human-triggered unless the autopilot is due)."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    force = True if payload is None else payload.force
-    return _run(
-        lambda: manager.cycle(company_id, actor=_actor(user), force=force)
-    )
-
-
 # ---------------------------------------------------------------------------
 # Coworking spaces (company files + virtual project folders)
 # ---------------------------------------------------------------------------
@@ -1904,17 +1568,6 @@ def api_create_company_space(
             company_id, payload.model_dump(), actor=_actor(user)
         )
     )
-
-
-@router.get("/companies/{company_id}/spaces/{space_id}")
-def api_get_company_space(
-    company_id: str,
-    space_id: str,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Return one space with its mapped projects and folders."""
-    manager = _space_read(company_id, user)
-    return _run(lambda: manager.get_space(company_id, space_id))
 
 
 @router.put("/companies/{company_id}/spaces/{space_id}")
@@ -2033,23 +1686,6 @@ async def api_company_space_upload(
     try:
         return manager.space_upload(
             company_id, space_id, path, file.filename or "file", content
-        )
-    except Exception as ex:
-        raise _space_fail(ex)
-
-
-@router.put("/companies/{company_id}/spaces/{space_id}/file")
-def api_company_space_write_file(
-    company_id: str,
-    space_id: str,
-    payload: SpaceFileWriteRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-):
-    """Create or replace a text file in the company files of a space."""
-    manager, _ = _run(lambda: _get_editable(company_id, user))
-    try:
-        return manager.space_write_text(
-            company_id, space_id, payload.path, payload.content
         )
     except Exception as ex:
         raise _space_fail(ex)

@@ -64,6 +64,62 @@ The host delegation is the same code: `./install.sh --mode local --dev` runs thi
 installer, and `--dev` together with a proxy falls back to the legacy host
 overlay.
 
+## Migrating an instance to the 1000:1000 identity
+
+The stack runs as **one** identity: `CODX_UID`/`CODX_GID` when you pin them,
+otherwise `1000:1000` (`scripts/identity.sh`). An instance created before that
+change keeps running as **root**, and re-creating the container does not change
+it: `codx-junior-installer/demo/Dockerfile.dev` COPYs the entrypoint at **build**
+time, so the container re-runs whatever script was baked into the image months
+ago. `docker restart` and `compose down && up` keep the old one — that is why
+the instance looks healthy and is still root.
+
+One command migrates a whole instance: it stops the stack, hands the state, the
+projects tree and the **mounted checkout** to the identity (the API writes
+`.codx` there, Vite writes `client/node_modules/.vite`), rebuilds the image and
+recreates the container.
+
+```bash
+./dev-install-shared.sh --rebuild-all        # this stack (dev/docker-compose.dev-shared.yaml)
+./dev-install.sh --rebuild-all               # the codx-junior-installer/demo stack
+```
+
+It ends with `Identity ok: supervisord runs as 1000:1000`, or it stops with the
+reason. Re-running the normal installer does the image half by itself: an image
+whose baked entrypoint predates the identity is rebuilt instead of reused.
+`./install.sh --mode local --dev` delegates to this installer, so it inherits
+the same behaviour.
+
+Check any instance at any time:
+
+```bash
+./dev-install-shared.sh --status              # expected identity vs running uid
+docker top codx-junior-dev -o user,comm       # supervisord must NOT be root
+docker logs codx-junior-dev 2>&1 | grep -E 'Identity:|Dev source:|Dropping to'
+```
+
+The first start after the migration re-owns the image caches (`~/.cache`,
+`~/.local`) that the root era filled, so it takes minutes. Every later start
+costs one `stat()` per path.
+
+For a **DIND dev** instance (`install.sh --mode dind --dev`) the same rule
+applies one level down, and there the dev image belongs to the **nested**
+daemon, not to your host one. `dind/entrypoint.sh` compares the entrypoint baked
+in `codxjuniorai/codx-junior:dev` with `codx-junior-installer/demo/entrypoint.sh`
+from the mounted checkout and rebuilds when they differ, so a plain re-run is
+enough and a root-era image can never be reused:
+
+```bash
+./install.sh --mode dind --dev --traefik slave --domain dev.example.com \
+    --proxy-network docker_default --instance codx-dev
+bash scripts/fix_permissions.sh --apply <instance-data>/dev/source \
+    <instance-data>/projects <instance-data>/settings
+```
+
+`CODX_DEV_REBUILD=1` (or `--build`) still forces that build, and the wrapper
+logs its decision — look for `dev: rebuilding …` / `dev: reusing …` in
+`docker logs <instance>`.
+
 ## The daily loop
 
 ```bash
@@ -150,11 +206,14 @@ which is why this stack mounts its own `dev/supervisord.dev-shared.conf`
   `client/vite.config.ts`
   (`watch: { ignored: ['**/.codx/**'], usePolling: true, interval: 300 }`).
   `.codx` is ignored already because the control plane writes there constantly.
-* **Ownership.** The container runs as root, so files it creates in the shared
-  checkout are root-owned (`.codx` indexes, Vite's `client/node_modules/.vite`).
-  Python bytecode is redirected to `/home/codx-junior/.pycache`, outside the
-  mount. If your other writers run as a normal user and must rewrite those
-  files, run the container as that uid or `chown` them.
+* **Ownership.** The container runs as the stack identity (`CODX_UID`/
+  `CODX_GID`, else 1000:1000) and the entrypoint claims every path it writes: the
+  state folders, the projects tree and — because it is a bind mount — the shared
+  checkout itself (`.codx` indexes, Vite's `client/node_modules/.vite`). Files it
+  creates there belong to that identity, not to root, so a host writer must use
+  the same uid or `chown` what it owns; `--rebuild-all` migrates a tree that
+  another user left behind. Python bytecode is redirected to
+  `/home/codx-junior/.pycache`, outside the mount.
 * **Python dependencies** come from the image venv. After a `pyproject.toml`
   change: `--sync-deps` (pip into the running container, lost on recreate) or
   rebuild the dev image. Node dependencies live in the shared

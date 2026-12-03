@@ -16,7 +16,6 @@ import { useCompanyI18n } from './i18n'
  * channel list, the owning team and the project that hosts the messages.
  */
 const props = defineProps({
-  companyId: { type: String, required: true },
   snapshot: { type: Object, default: null },
   canManage: { type: Boolean, default: false },
   teamId: { type: String, default: '' },
@@ -25,7 +24,11 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'changed'])
 
-const api = API.companies
+const api = API.workspace
+// The workspace of the ACTIVE PROJECT. It is never a prop: the id comes from
+// the project context, so this panel cannot address another project's workspace.
+const workspaceId = computed(() => $storex.workspace.companyId)
+
 const { t } = useCompanyI18n()
 
 const loading = ref(true)
@@ -113,7 +116,7 @@ function errorMessage(error) {
 async function loadChats({ selectFirst = false, selectId = '' } = {}) {
   loading.value = true
   try {
-    chats.value = await api.listChats(props.companyId)
+    chats.value = await api.listChats()
     const target = selectId
       ? visibleChats.value.find(item => item.chat_id === selectId)
       : null
@@ -192,7 +195,7 @@ async function createChannel() {
   }
   busy.value = true
   try {
-    await api.createChat(props.companyId, {
+    await api.createChat({
       name: form.name.trim(),
       description: form.description,
       team_id: form.team_id,
@@ -217,7 +220,7 @@ async function syncMembers() {
   if (!activeRef.value) return
   busy.value = true
   try {
-    await api.syncChatMembers(props.companyId, activeRef.value.chat_id)
+    await api.syncChatMembers(activeRef.value.chat_id)
     notify('Members synced from the team ✓', 'success')
     await loadChats()
     if (activeChat.value) {
@@ -237,7 +240,7 @@ async function removeChannel() {
   }
   busy.value = true
   try {
-    await api.deleteChat(props.companyId, activeRef.value.chat_id)
+    await api.deleteChat(activeRef.value.chat_id)
     activeChat.value = null
     activeRef.value = null
     await loadChats({ selectFirst: true })
@@ -250,7 +253,7 @@ async function removeChannel() {
   }
 }
 
-watch(() => [props.teamId, props.companyId, props.chatId], async () => {
+watch(() => [props.teamId, workspaceId.value, props.chatId], async () => {
   activeChat.value = null
   activeRef.value = null
   await loadChats({ selectFirst: !props.chatId, selectId: props.chatId })

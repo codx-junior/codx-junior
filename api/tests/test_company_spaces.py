@@ -384,11 +384,13 @@ def test_http_browser_reads_the_company_files_and_the_virtual_project(tmp_path, 
         )
         assert folder.status_code == 201, folder.text
 
-        written = client.put(
-            f"/api/companies/{company_id}/spaces/{space_id}/file",
-            json={"path": "docs/brief.txt", "content": "company brief"},
+        # The raw text-write route (`PUT .../spaces/{id}/file`) was removed: no
+        # screen or agent called it. The capability is still in the manager, so
+        # the file is written through it and the HTTP read paths below prove the
+        # browser contract that every consumer actually uses.
+        _manager(tmp_path, catalog).space_write_text(
+            company_id, space_id, "docs/brief.txt", "company brief"
         )
-        assert written.status_code == 200, written.text
 
         listed = client.get(
             f"/api/companies/{company_id}/spaces/{space_id}/files",

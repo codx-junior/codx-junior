@@ -223,31 +223,49 @@ def _owned_project(tmp_path, uid=1234, gid=5678):
 
 
 @requires_root
-def test_the_container_user_is_the_project_owner(tmp_path, monkeypatch):
+def test_the_container_user_is_the_stack_standard(tmp_path, monkeypatch):
+    for name in ("CODX_COMPUTER_UID", "CODX_COMPUTER_GID", "CODX_UID", "CODX_GID"):
+        monkeypatch.delenv(name, raising=False)
     manager = _manager(tmp_path, monkeypatch)
     project, uid, gid = _owned_project(tmp_path)
     manager.project_root_path = str(project)
 
-    # The API runs as root: os.getuid() is 0 and cannot identify the human.
-    assert manager._runtime_user() == (uid, gid)
+    # The folder owner (1234 here, 1001 on the deployment) does NOT decide the
+    # identity: 1000:1000 is what every image of the stack is built for, and the
+    # folders are migrated to it instead.
+    assert manager._runtime_user() == (1000, 1000)
 
     session = BrowserSession(name="Browser")
     session.id = SESSION_ID
     env = manager._user_env_args(session)
-    assert f"PUID={uid}" in env and f"PGID={gid}" in env
+    assert "PUID=1000" in env and "PGID=1000" in env
 
 
 @requires_root
-def test_kasm_keeps_its_uid_but_uses_the_project_group(tmp_path, monkeypatch):
+def test_an_operator_pin_still_moves_the_container_user(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    project, uid, gid = _owned_project(tmp_path)
+    manager.project_root_path = str(project)
+    monkeypatch.setenv("CODX_COMPUTER_UID", str(uid))
+    monkeypatch.setenv("CODX_COMPUTER_GID", str(gid))
+    assert manager._runtime_user() == (uid, gid)
+
+
+@requires_root
+def test_kasm_keeps_its_uid_and_uses_the_standard_group(tmp_path, monkeypatch):
+    for name in ("CODX_COMPUTER_UID", "CODX_COMPUTER_GID", "CODX_UID", "CODX_GID"):
+        monkeypatch.delenv(name, raising=False)
     manager = _manager(tmp_path, monkeypatch)
     project, _, gid = _owned_project(tmp_path)
     manager.project_root_path = str(project)
     session = BrowserSession(name="Kasm", kind="linux", image_provider="kasmweb")
 
+    # Kasmweb is built around uid 1000 and ignores PUID, so it already matches
+    # the standard identity and needs no derivative.
     monkeypatch.setenv("CODX_COMPUTER_KASM_UID", "1000")
-    assert manager._container_user(session) == (1000, gid)
+    assert manager._container_user(session) == (1000, 1000)
     monkeypatch.setenv("CODX_COMPUTER_KASM_UID", "not-a-number")
-    assert manager._container_user(session) == (1000, gid)
+    assert manager._container_user(session) == (1000, 1000)
 
 
 @requires_root
@@ -267,11 +285,15 @@ def test_the_profile_tree_is_handed_to_the_container_user(tmp_path, monkeypatch)
     session.downloads_path = str(downloads)
     session.downloads_own_mount = False
 
-    assert manager._ensure_session_writable(session, str(profile)) == (uid, gid)
+    expected_uid, expected_gid = manager._runtime_user()
+    assert manager._ensure_session_writable(session, str(profile)) == (
+        expected_uid,
+        expected_gid,
+    )
 
-    # Chromium (running as the project owner) can now write its profile. A
+    # Chromium (running as the container user) can now write its profile. A
     # root-owned profile made it exit with
     # "chrome_crashpad_handler: --database is required".
-    assert os.stat(profile).st_uid == uid
-    assert os.stat(preferences).st_uid == uid
-    assert os.stat(downloads).st_uid == uid
+    assert os.stat(profile).st_uid == expected_uid
+    assert os.stat(preferences).st_uid == expected_uid
+    assert os.stat(downloads).st_uid == expected_uid

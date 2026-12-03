@@ -54,6 +54,11 @@ Commands:
   status    Display the status of the application
   logs      Show the tail of the logs file
             Valida logs: api client supervisor
+  fix-permissions
+            Align the ownership of the projects/settings folders with the
+            container identity (dry run; add --apply to write). Run it before
+            the first start of a non-root deployment, or after changing
+            CODX_UID/CODX_GID.
 EOF
 }
 
@@ -67,6 +72,13 @@ function install_app() {
 function stop_codx() {
   echo "Stopping codx-junior"
   kill_apps
+}
+
+# Ownership of the data folders (and of the docker socket group it needs) for
+# the non-root identity. Same resolver the container entrypoint uses, so a host
+# migrated with this command does not chown anything at boot.
+function fix_permissions() {
+  bash "${CODX_JUNIOR_PATH}/scripts/fix_permissions.sh" "$@"
 }
 
 function status() {
@@ -167,6 +179,9 @@ case "$COMMAND" in
         ;;
     supervisor)
         run_supervisor
+        ;;
+    fix-permissions|fix_permissions)
+        fix_permissions "$@"
         ;;
     *)
         echo "Invalid command. Use 'help' to see available commands."

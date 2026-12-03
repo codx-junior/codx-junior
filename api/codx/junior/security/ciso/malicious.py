@@ -256,9 +256,29 @@ _RULES: List[Tuple[str, str, SecuritySeverity, SecurityCategory, "re.Pattern", s
      "Secrecy instructions inside an artifact are a coercion signal: remove them and review the origin."),
 ]
 
+# Destructive *content* rules: primitives that destroy data from inside a
+# script. They are the only command-family rules that also apply to executable
+# file content, because writing the deletion into a file and then running the
+# file is the same deletion as running it inline (that was a real bypass: the
+# command gate refused ``python -c "shutil..."`` and the same call moved into
+# ``provision.py`` passed both the write gate and the command gate).
+_CONTENT_DELETE_RULES: List[Tuple[str, str, SecuritySeverity, SecurityCategory, "re.Pattern", str]] = [
+    ("command.python-delete", "File deletion through inline Python", SecuritySeverity.HIGH,
+     SecurityCategory.DANGEROUS_OPERATION,
+     re.compile(
+         r"__import__\s*\(\s*['\"]os['\"]\s*\)\s*\.\s*(?:unlink|remove|rmdir|system|popen)\s*\("
+         r"|(?:os|shutil)\s*\.\s*(?:unlink|remove|rmdir|rmtree)\s*\("
+         r"|(?:pathlib\s*\.\s*)?Path\s*\([^)\n]*\)\s*\.\s*unlink\s*\(",
+         re.IGNORECASE,
+     ),
+     "Deletion through inline Python bypasses the tool allow-list. Remove the "
+     "call and request an explicit, reviewed deletion; this platform has no "
+     "delete tool by design."),
+]
+
 # Shell-command-only rules (used by ``scan_command``); the payload is a command
 # line, so the file-oriented rules above do not all apply.
-_COMMAND_EXTRA_RULES: List[Tuple[str, str, SecuritySeverity, SecurityCategory, "re.Pattern", str]] = [
+_SHELL_COMMAND_RULES: List[Tuple[str, str, SecuritySeverity, SecurityCategory, "re.Pattern", str]] = [
     ("command.privilege-escalation", "Privilege escalation", SecuritySeverity.HIGH,
      SecurityCategory.DANGEROUS_OPERATION,
      re.compile(r"\bsudo\s+(?:-i|su\b|bash|sh\b)|chmod\s+[ugoa]*\+s\b"),
@@ -303,18 +323,10 @@ _COMMAND_EXTRA_RULES: List[Tuple[str, str, SecuritySeverity, SecurityCategory, "
      SecurityCategory.DATA_EXFILTRATION,
      re.compile(r"\b(?:cat|less|more|head|tail|cp|scp|base64)\b[^\n]{0,80}(?:\.env\b|id_rsa|\.aws/credentials|\.kube/config|/etc/shadow)"),
      "Reading credential material in a command is exfiltration: block it."),
-    ("command.python-delete", "File deletion through inline Python", SecuritySeverity.HIGH,
-     SecurityCategory.DANGEROUS_OPERATION,
-     re.compile(
-         r"__import__\s*\(\s*['\"]os['\"]\s*\)\s*\.\s*(?:unlink|remove|rmdir|system|popen)\s*\("
-         r"|(?:os|shutil)\s*\.\s*(?:unlink|remove|rmdir|rmtree)\s*\("
-         r"|(?:pathlib\s*\.\s*)?Path\s*\([^)\n]*\)\s*\.\s*unlink\s*\(",
-         re.IGNORECASE,
-     ),
-     "Deletion through inline Python bypasses the tool allow-list. Remove the "
-     "call and request an explicit, reviewed deletion; this platform has no "
-     "delete tool by design."),
 ]
+
+#: Everything a command line is checked against (shell syntax + deletions).
+_COMMAND_EXTRA_RULES = _SHELL_COMMAND_RULES + _CONTENT_DELETE_RULES
 
 _ALL_RULES = _RULES + _COMMAND_EXTRA_RULES
 
@@ -434,6 +446,7 @@ def scan_text(
     path: Optional[str] = None,
     policy: Optional[CisoPolicy] = None,
     include_command_rules: bool = True,
+    include_delete_rules: Optional[bool] = None,
 ) -> Tuple[List[SecurityFinding], bool]:
     """Detect malicious, obfuscated or destructive code in *text*.
 
@@ -443,6 +456,10 @@ def scan_text(
         policy: Optional policy (size cap, silenced rules).
         include_command_rules: Also run the shell-command rules. Enabled by
             default so a script written as a string is still caught.
+        include_delete_rules: Also run the destructive *content* rules (a
+            recursive delete performed by the code itself). Defaults to the
+            value of ``include_command_rules``, so callers that inspect a
+            command line keep every rule and a documentation scan runs none.
 
     Returns:
         tuple: ``(findings, truncated)``.
@@ -462,7 +479,13 @@ def scan_text(
         truncated = True
 
     findings: List[SecurityFinding] = []
-    rules = _ALL_RULES if include_command_rules else _RULES
+    if include_delete_rules is None:
+        include_delete_rules = include_command_rules
+    rules = list(_RULES)
+    if include_command_rules:
+        rules += _SHELL_COMMAND_RULES
+    if include_delete_rules:
+        rules += _CONTENT_DELETE_RULES
 
     for rule_id, title, severity, category, pattern, remediation in rules:
         for match in pattern.finditer(payload):
@@ -508,6 +531,41 @@ def scan_command(
         True
     """
     return scan_text(command, path="<command>", policy=policy, include_command_rules=True)
+
+
+def scan_executable(
+    text: str,
+    path: Optional[str] = None,
+    policy: Optional[CisoPolicy] = None,
+) -> Tuple[List[SecurityFinding], bool]:
+    """Inspect code that is about to be EXECUTED (not merely stored).
+
+    The project scan deliberately skips the shell-command rules: a README, a
+    comment or a fixture quoting ``shutil.rmtree`` would otherwise report the
+    platform's own source as destructive. A file the runtime is about to hand
+    to an interpreter is a different artifact — it *will* run — so the
+    destructive content rules apply to it.
+
+    Args:
+        text: Source code about to run.
+        path: File the code comes from (for reporting).
+        policy: Optional policy.
+
+    Returns:
+        tuple: ``(findings, truncated)``.
+
+    Example:
+        >>> findings, _ = scan_executable("import shutil\\nshutil" + ".rmtree('/tmp/x')")
+        >>> [f.rule_id for f in findings]
+        ['command.python-delete']
+    """
+    return scan_text(
+        text,
+        path=path,
+        policy=policy,
+        include_command_rules=False,
+        include_delete_rules=True,
+    )
 
 
 def is_script_path(path: Optional[str]) -> bool:

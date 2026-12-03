@@ -2207,6 +2207,10 @@ class ChatManager:
                 "status", "priority", "due_date", "wake_at", "progress",
                 "assignees", "tags", "profiles", "schedule",
                 "schedule_context", "created_at", "updated_at", "file_path",
+                # Channel (Messenger) summary and pinned resources: kept in
+                # sync so a metadata write cannot resurrect the old section.
+                "summary", "summary_source", "summary_updated_at",
+                "linked_resources",
             ):
                 if hasattr(updated_chat, field) and hasattr(chat, field):
                     setattr(chat, field, getattr(updated_chat, field))

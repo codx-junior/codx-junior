@@ -11,11 +11,9 @@ Route map
 ---------
 ```text
 GET    /api/companies/{id}/tickets                 queues + projects + counts
-GET    /api/companies/{id}/tickets/summary         counts only (home widget)
 GET    /api/companies/{id}/tickets/{ticket_id}     ticket + messages + autonomy
 POST   /api/companies/{id}/tickets                 place a ticket on a project
 POST   /api/companies/{id}/tickets/{ticket_id}/comment
-POST   /api/companies/{id}/tickets/{ticket_id}/configure
 POST   /api/companies/{id}/tickets/{ticket_id}/queue
 POST   /api/companies/{id}/tickets/{ticket_id}/run
 POST   /api/companies/{id}/tickets/{ticket_id}/cancel
@@ -36,6 +34,7 @@ from codx.junior.api.company import (
     _company_role,
     _manager,
     _run,
+    enforce_project_isolation,
 )
 from codx.junior.company.tickets import CompanyTicketError, CompanyTicketService
 from codx.junior.model.model import CodxUser
@@ -44,7 +43,9 @@ from codx.junior.security.user_management import get_authenticated_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# Project isolation is mounted at the router level: every ticket route is
+# addressed by ``company_id`` and must answer only for the caller's scope.
+router = APIRouter(dependencies=[Depends(enforce_project_isolation)])
 
 
 # ---------------------------------------------------------------------------
@@ -87,19 +88,6 @@ class CompanyTicketCommentRequest(BaseModel):
     """Body of the comment endpoint."""
 
     comment: str = Field(description="Message appended to the ticket conversation.")
-
-
-class CompanyTicketConfigureRequest(BaseModel):
-    """Body of the autonomy configuration endpoint (all fields optional)."""
-
-    enabled: Optional[bool] = None
-    profile: Optional[str] = None
-    auto_accept: Optional[bool] = None
-    max_rounds: Optional[int] = None
-    max_runtime_minutes: Optional[int] = None
-    budget_cxjcoins: Optional[float] = None
-    validation: Optional[Dict[str, Any]] = None
-    accept: Optional[bool] = None
 
 
 class CompanyTicketReviewRequest(BaseModel):
@@ -200,17 +188,6 @@ def api_company_tickets(
     )
 
 
-@router.get("/companies/{company_id}/tickets/summary")
-def api_company_tickets_summary(
-    company_id: str,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-) -> Dict[str, Any]:
-    """Return only the counts the company home renders."""
-    company = _company(company_id)
-    _assert_can_read(company, user)
-    return _call(lambda: _service(user).summary(company))
-
-
 @router.get("/companies/{company_id}/tickets/{ticket_id}")
 def api_company_ticket(
     company_id: str,
@@ -248,20 +225,6 @@ def api_company_comment_ticket(
     company = _company(company_id)
     _assert_can_manage(company, user)
     return _call(lambda: _service(user).comment(company, ticket_id, payload.comment))
-
-
-@router.post("/companies/{company_id}/tickets/{ticket_id}/configure")
-def api_company_configure_ticket(
-    company_id: str,
-    ticket_id: str,
-    payload: CompanyTicketConfigureRequest,
-    user: Optional[CodxUser] = Depends(get_authenticated_user),
-) -> Dict[str, Any]:
-    """Configure the autonomous run of one ticket (profile, budgets, gate)."""
-    company = _company(company_id)
-    _assert_can_manage(company, user)
-    options = payload.model_dump(exclude_unset=True)
-    return _call(lambda: _service(user).configure(company, ticket_id, **options))
 
 
 @router.post("/companies/{company_id}/tickets/{ticket_id}/queue")

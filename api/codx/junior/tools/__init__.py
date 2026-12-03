@@ -78,6 +78,14 @@ from .voice_tools import (
     voice_switch_chat,
     VOICE_SWITCH_CHAT_TOOL_JSON,
 )
+from .channel_tools import (
+    channel_resources,
+    channel_summary,
+    channel_meeting,
+    CHANNEL_RESOURCES_TOOL_JSON,
+    CHANNEL_SUMMARY_TOOL_JSON,
+    CHANNEL_MEETING_TOOL_JSON,
+)
 from .ui_tools import (
     ui_action,
     ui_map,
@@ -125,6 +133,7 @@ from .repository_tools import (
     repository_commit_message,
 )
 from .image_tools import explain_image, generate_image
+from .page_tools import generate_page
 from .profile_tools import (
     profile_management,
     list_profiles,
@@ -442,6 +451,7 @@ __all__ = [
     "autonomy_management",
     "explain_image",
     "generate_image",
+    "generate_page",
     "tutorial_definition",
     "create_chapter",
     "modify_chapter",
@@ -511,6 +521,9 @@ __all__ = [
     "quality_fix",
     "quality_feedback",
     "quality_policy",
+    "channel_resources",
+    "channel_summary",
+    "channel_meeting",
     "start_computer",
     "computer_action",
     "computer_screenshot",
@@ -1046,6 +1059,54 @@ TOOLS = [
         },
         "tags": ["content", "image", "generation", "creative"],
         "tool_call": generate_image
+    },
+    {
+        "tool_json": {
+            "type": "function",
+            "function": {
+                "name": "generate_page",
+                "description": (
+                    "Render a rich, self-contained html report page from a json script and "
+                    "return its delivery doors. The script is page.v1: title, optional "
+                    "subtitle/kicker, optional meta pairs and bounded sections of kind "
+                    "text/kpis/steps/bars/table/callout (the {title, subtitle, steps[]} "
+                    "shorthand is accepted too). The page is offline (inline css/js, no "
+                    "network request), css animated and print stable, so a print or a PDF "
+                    "shows the finished state. The answer always contains the script as text "
+                    "plus one url per door: chat (poster + link), poster, print, sealed "
+                    "(offline download), data (script as json) and file. Use it for reports, "
+                    "follow up summaries, sprint/status overviews and any answer with "
+                    "numbers, order or layout instead of a long markdown message. When the "
+                    "user asks for a report, OFFER this rich page and, once accepted, hand "
+                    "back the html report link (/api/media/pages/<id>); a PDF or the print "
+                    "door is only for an explicit request for a file."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "script": {
+                            "type": "object",
+                            "description": (
+                                "The page.v1 script: {\"title\": str, \"subtitle\": str, "
+                                "\"kicker\": str, \"meta\": [[label, value]], \"sections\": "
+                                "[{\"kind\": \"text|kpis|steps|bars|table|callout\", "
+                                "\"title\": str, \"text\": str, \"items\": [...], "
+                                "\"columns\": [...], \"rows\": [[...]]}]} (max 12 sections)"
+                            )
+                        }
+                    },
+                    "required": ["script"]
+                }
+            }
+        },
+        "settings": {
+            "async": True,
+            "is_async": True,
+            "project_settings": True,
+            "scope": "chat",
+        },
+        "tags": ["content", "report", "page", "html", "generation"],
+        "tool_call": generate_page
     },
     {
         "tool_json": {
@@ -2368,6 +2429,57 @@ TOOLS = [
         ).dict(),
         "tags": ["settings", "configuration", "assistant", "apply", "confirmation"],
         "tool_call": settings_apply,
+    },
+    # -- Messenger channels -------------------------------------------------
+    # A channel (Chat with mode='channel') shows ONE section with its summary
+    # and its pinned resources, and can start a meeting. The UI
+    # (client/src/components/messenger/MessengerChannelResources.vue) calls the
+    # same ChannelManager through /api/channels, so the assistant and the panel
+    # can never drift apart.
+    {
+        "tool_json": CHANNEL_RESOURCES_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="chat",
+            cache=False,
+            parallel=False,
+        ).dict(),
+        "tags": [
+            "channel", "messenger", "resources", "pin", "links", "files",
+            "meet", "calendar", "chat",
+        ],
+        "tool_call": channel_resources,
+    },
+    {
+        "tool_json": CHANNEL_SUMMARY_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="chat",
+            cache=False,
+            parallel=False,
+        ).dict(),
+        "tags": ["channel", "messenger", "summary", "recap", "digest", "notes"],
+        "tool_call": channel_summary,
+    },
+    {
+        "tool_json": CHANNEL_MEETING_TOOL_JSON,
+        "settings": {
+            "async": True,
+            "is_async": True,
+            "project_settings": True,
+            "session": True,
+            "dual_response": True,
+            "scope": "chat",
+            "cache": False,
+            "parallel": False,
+            "timeout_seconds": 120,
+        },
+        "tags": ["channel", "messenger", "meeting", "meet", "call", "video"],
+        "tool_call": channel_meeting,
     },
 ]
 

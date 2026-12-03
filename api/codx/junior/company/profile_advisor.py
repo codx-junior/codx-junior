@@ -133,7 +133,7 @@ GIT_TOOLS = [
     "get_file_last_version", "create_pr_branch", "close_pr", "abandon_pr",
     "restore_changes",
 ]
-CREATIVE_TOOLS = ["generate_image", "explain_image"]
+CREATIVE_TOOLS = ["generate_image", "explain_image", "generate_page"]
 
 
 ROLES: Dict[str, Dict[str, Any]] = {

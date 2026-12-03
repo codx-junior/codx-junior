@@ -342,6 +342,7 @@ def collect_findings(
     policy: Optional[CisoPolicy] = None,
     detectors: Optional[Iterable[str]] = None,
     include_injection: bool = True,
+    executable: bool = False,
 ) -> Tuple[List[SecurityFinding], bool]:
     """Run every detector over *text* and return the merged findings.
 
@@ -351,6 +352,9 @@ def collect_findings(
         policy: Effective policy.
         detectors: Optional subset of ``{"secrets", "malicious", "injection"}``.
         include_injection: Run the stored-injection detector (default: True).
+        executable: The payload is code that is about to RUN, so the
+            destructive content rules apply (see
+            :func:`codx.junior.security.ciso.malicious.scan_executable`).
 
     Returns:
         tuple: ``(findings, truncated)``.
@@ -375,9 +379,17 @@ def collect_findings(
         # thousands of false positives. Commands are inspected by
         # ``malicious.scan_command`` at the command gate, where the payload is
         # actually a command.
-        code_findings, code_truncated = malicious.scan_text(
-            text, path=path, policy=policy, include_command_rules=False
-        )
+        if executable:
+            # Code that is about to run is a different artifact: the destructive
+            # content rules apply, because moving a deletion into a file (and
+            # running the file) is the same deletion as running it inline.
+            code_findings, code_truncated = malicious.scan_executable(
+                text, path=path, policy=policy
+            )
+        else:
+            code_findings, code_truncated = malicious.scan_text(
+                text, path=path, policy=policy, include_command_rules=False
+            )
         findings += code_findings
         truncated = truncated or code_truncated
 
@@ -441,6 +453,59 @@ def scan_content(
         domain=domain,
         policy=policy,
         redacted_text=redacted,
+        rules_evaluated=RULE_COUNT,
+        truncated=truncated,
+    )
+
+
+def scan_executable_content(
+    text: str,
+    path: Optional[str] = None,
+    policy: Optional[CisoPolicy] = None,
+    domain: SecurityDomain = SecurityDomain.COMMAND,
+    detectors: Optional[Iterable[str]] = None,
+) -> SecurityVerdict:
+    """Scan code that the runtime is about to hand to an interpreter.
+
+    This is the close of the *move-it-into-a-file* bypass: the command gate
+    inspects the command line, so writing the destructive call into a script and
+    running the script looked clean to both the file-write gate (which does not
+    apply the shell rules to stored content) and the command gate (which only
+    sees ``python provision.py``). A script that is about to execute is
+    inspected with the destructive content rules, in the ``command`` domain, so
+    it is blocked exactly like the inline version.
+
+    Args:
+        text: Source about to run.
+        path: File it comes from (project relative, used for reporting).
+        policy: Effective policy.
+        domain: Integration point (``command`` by default: it is executing).
+        detectors: Optional detector subset.
+
+    Returns:
+        SecurityVerdict: Decision for the script content.
+
+    Example:
+        >>> code = "import shutil\\nshutil" + ".rmtree('/var/data')"
+        >>> scan_executable_content(code, path="provision.py").blocked
+        True
+    """
+    policy = policy or CisoPolicy()
+    if not policy.is_domain_enabled(domain):
+        return evaluate([], domain=domain, policy=policy, rules_evaluated=0)
+
+    findings, truncated = collect_findings(
+        text,
+        path=path,
+        policy=policy,
+        detectors=detectors or {"secrets", "malicious"},
+        include_injection=False,
+        executable=True,
+    )
+    return evaluate(
+        findings,
+        domain=domain,
+        policy=policy,
         rules_evaluated=RULE_COUNT,
         truncated=truncated,
     )

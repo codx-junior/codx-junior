@@ -1,5 +1,6 @@
 <script setup>
 import UserSecuritySettings from './UserSecuritySettings.vue'
+import RoleProfiles from './RoleProfiles.vue'
 </script>
 
 <template>
@@ -20,6 +21,10 @@ import UserSecuritySettings from './UserSecuritySettings.vue'
           <i class="fa-solid fa-plus"></i> New User
         </button>
       </div>
+
+      <!-- Role profiles: feature access, tool restrictions, chat security and
+           limits per role (the API enforces what this screen edits). -->
+      <RoleProfiles />
 
       <!-- Stats bar -->
       <div class="grid grid-cols-3 gap-3">

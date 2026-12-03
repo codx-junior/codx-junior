@@ -14,6 +14,7 @@
 #   ./up.sh --ref v1.2.3        pin a published image tag
 #   ./up.sh --list-providers    show the provider values .env accepts
 #   ./up.sh --url               print the URL of a running stack
+#   ./up.sh --no-verify         skip the M1 acceptance check that runs last
 #   ./up.sh --logs              follow the stack logs
 #   ./up.sh --down              stop the stack
 #
@@ -31,6 +32,7 @@ WEB_PORT=19981
 ACTION="up"
 BUILD=0
 WAIT=1
+VERIFY=1
 REF=""
 
 die()  { printf 'up.sh: error: %s\n' "$*" >&2; exit 1; }
@@ -56,10 +58,14 @@ Usage: ${0##*/} [options]
   --logs              Follow the stack logs, then exit.
   --down              Stop the stack, then exit.
   --no-wait           Do not wait for the stack to answer on /api/health.
+  --no-verify         Skip the M1 acceptance check that runs after bring-up.
   -h, --help          Show this help, then exit.
 
 demo/.env is created from demo/.env.example on the first run and holds ONE
 provider and ONE API key. The web UI is published on port ${WEB_PORT}.
+
+The last step of a bring-up is demo/tests/acceptance_m1.sh: health, the SPA,
+the auth gate, the login and the workspace list, each with its HTTP status.
 EOF
 }
 
@@ -156,6 +162,7 @@ while [ $# -gt 0 ]; do
     --ref=*)           REF="${1#*=}"; shift ;;
     --build)           BUILD=1; shift ;;
     --no-wait)         WAIT=0; shift ;;
+    --no-verify)       VERIFY=0; shift ;;
     -r)                [ $# -ge 2 ] || usage_error "-r needs a tag"
                        REF="$2"; shift 2 ;;
     --url)             ACTION="url"; shift ;;
@@ -225,9 +232,38 @@ else
 fi
 
 url="http://localhost:$(host_port)"
+healthy=1
 if [ "$WAIT" = "1" ]; then
-  wait_for_health "http://127.0.0.1:$(host_port)/api/health" || true
+  wait_for_health "http://127.0.0.1:$(host_port)/api/health" || healthy=0
 fi
 
 info "web UI: $url"
+
+# A stack that answers is not yet a deliverable: the M1 promises are only met
+# when the auth gate, the login and the workspace list are observable. The last
+# step of a bring-up is therefore the acceptance check itself, so that one
+# command both starts the demo and proves it.
+if [ "$VERIFY" = "1" ] && [ "$WAIT" = "1" ]; then
+  if [ "$healthy" = "1" ]; then
+    if [ ! -f "${SCRIPT_DIR}/tests/acceptance_m1.sh" ]; then
+      warn "acceptance check missing at ${SCRIPT_DIR}/tests/acceptance_m1.sh; skipping it"
+    else
+      info "running the M1 acceptance check (--no-verify skips it)"
+      rc=0
+      bash "${SCRIPT_DIR}/tests/acceptance_m1.sh" --base-url "$url" || rc=$?
+      case $rc in
+        0) info "acceptance passed: health, SPA, auth gate, login, workspace list" ;;
+        2)
+          warn "acceptance skipped: no demo credentials in $ENV_FILE (nothing was checked)"
+          warn "set CODX_JUNIOR_ADMIN_USER and CODX_JUNIOR_ADMIN_PASSWORD there, then run '${0##*/}' again"
+          ;;
+        3) warn "acceptance skipped: curl is not installed" ;;
+        *) die "acceptance FAILED (exit $rc): the stack answers but M1 is not demonstrated -- see the checks above" ;;
+      esac
+    fi
+  else
+    warn "skipping the acceptance check: the stack did not become healthy"
+  fi
+fi
+
 printf '%s\n' "$url"

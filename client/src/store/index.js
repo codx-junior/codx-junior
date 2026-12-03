@@ -3,11 +3,11 @@ import {
   useAccessor,
 } from 'typed-vuex'
 import { API } from '../api/api'
-
 import * as session from './session'
 import * as projects from './project'
 import * as ui from './ui'
 import * as users from './users'
+import * as workspace from './workspace'
 import * as company from './company'
 import * as features from './features'
 import * as profiles from './profiles'
@@ -26,12 +26,13 @@ import * as orchestration from './orchestration'
 import * as harness from './harness'
 import * as voice from './voice'
 import * as commitLog from './commitLog'
-
+import { setWorkspaceScope } from '../api/modules/workspace'
 const modules = { 
   session,
   projects,
   ui,
   users,
+  workspace,
   company,
   features,
   profiles,
@@ -73,6 +74,14 @@ storex.init = async () => {
 }
 storex.store = store
 storex.api = API
+
+// `API.workspace` resolves its document id from the project context, so every
+// workspace call is confined to the project the app is rooted in. The binding is
+// a registration (not an import) so the API layer never depends on the store.
+setWorkspaceScope({
+  resolve: () => storex.workspace.companyId,
+  ensure: () => storex.workspace.ensureLoaded()
+})
 
 export default storex.store
 export const $storex = storex

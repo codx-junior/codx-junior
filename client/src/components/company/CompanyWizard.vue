@@ -6,22 +6,22 @@ import { $storex } from '@/store'
 /**
  * New company wizard — the first thing a fresh installation runs.
  *
- * codx-junior renders the company mode as soon as it is installed, so the very
- * first screen is this assistant: it walks the owner through the first company,
- * the projects the company works with and the basic AI settings, then hands the
- * workspace over already configured.
+ * The company is optional content of a PROJECT, so this assistant is an editor,
+ * not a first-run gate: it walks the owner through the company basics, the
+ * projects the company works with and the basic AI settings, and it is opened
+ * from the project's company screen whenever the owner wants to change them.
  *
  * Rules the product promises
  * --------------------------
- * • On a fresh installation the wizard is a **gate**: it cannot be closed or
- *   skipped as a whole, and the product is not usable until the owner finishes
- *   it (`mandatory`, or `setup_required` from `/api/companies/onboarding`).
+ * • The wizard never blocks. It is a plain editor: it reads no setup gate from
+ *   the server and has no blocking mode, so it can always be closed or skipped
+ *   and nothing in the workspace waits for it.
  * • The Projects step starts with **every discovered project selected**, so
  *   finishing the wizard never leaves the company with an empty project list.
  * • The wizard can be re-run at any time from the company menu; a re-run is a
  *   normal assistant and may be closed. It never depends on a local flag.
  * • The state stays on the server (`/api/companies/onboarding`), so a reload
- *   resumes where the wizard stopped, and only a real finish opens the gate.
+ *   resumes where the wizard stopped.
  */
 const props = defineProps({
   /** Render the wizard. The parent owns visibility. */
@@ -35,12 +35,7 @@ const props = defineProps({
   /** Discovered projects (company references) used by the Projects step. */
   projects: { type: Array, default: () => [] },
   /** Profile/person catalogs, kept for the summary. */
-  references: { type: Object, default: () => ({}) },
-  /**
-   * Force the first-run gate. The parent uses it on a fresh installation; when
-   * omitted the wizard reads `setup_required` from the onboarding payload.
-   */
-  mandatory: { type: Boolean, default: false }
+  references: { type: Object, default: () => ({}) }
 })
 const emit = defineEmits(['close', 'done'])
 
@@ -66,10 +61,6 @@ const companies = ref([])
 const projectCatalog = ref([])
 const models = ref([])
 const modelsError = ref('')
-// `setup_required` is the server-side first-run gate. It is true until the
-// owner finishes the wizard on a fresh installation; a configured upgrade or a
-// re-run from the company menu is not locked.
-const setupRequired = ref(false)
 
 const form = ref({
   mode: 'new', // 'new' | 'existing'
@@ -90,8 +81,6 @@ const progress = computed(() => ((stepIndex.value + 1) / STEP_ORDER.length) * 10
 const existingCompanies = computed(() => companies.value || [])
 const canCreate = computed(() => form.value.name.trim().length > 1)
 const stepMeta = computed(() => STEP_META[step.value] || STEP_META.welcome)
-/** The wizard is a blocking gate while the installation has no company yet. */
-const mandatory = computed(() => props.mandatory || setupRequired.value)
 /** True when the owner kept every catalog project selected (the default). */
 const allProjectsSelected = computed(() => {
   const catalog = projectCatalog.value.map(projectKey).filter(Boolean)
@@ -120,9 +109,6 @@ async function load() {
     const onboarding = await API.companies.onboarding()
     state.value = onboarding?.state || null
     companies.value = onboarding?.companies || []
-    setupRequired.value = Boolean(
-      onboarding?.setup_required ?? onboarding?.needs_setup
-    )
     // The first-run wizard configures the company the installation already
     // provisions; creating a second one is a company-menu action, not a way to
     // leave the fresh-install placeholder behind. A re-run keeps both options.
@@ -133,12 +119,10 @@ async function load() {
     // back to it. Only pending steps are resumed.
     const resolved = stepId => ['done', 'skipped'].includes(remembered[stepId] || '')
     const firstPending = STEP_ORDER.find(stepId => !resolved(stepId))
-    // A mandatory wizard always re-confirms the company basics: when there is
-    // no pending step (for example a legacy `skipped` document) it starts at
-    // the company step instead of jumping straight to the finish screen.
-    step.value = firstPending && firstPending !== 'review'
-      ? firstPending
-      : (mandatory.value ? 'company' : 'welcome')
+    // A pending step is resumed; otherwise the editor opens on the welcome
+    // screen. There is no "must re-confirm the company" branch: nothing waits
+    // for this wizard, so it always starts from the beginning.
+    step.value = firstPending && firstPending !== 'review' ? firstPending : 'welcome'
     const configured = existingCompanies.value.find(item => item.id === state.value?.company_id)
     const preferred = existingCompanies.value.find(item => item.is_default) || existingCompanies.value[0]
     if (configured) form.value.companyId = configured.id
@@ -323,10 +307,9 @@ async function next() {
 
 async function skipStep() {
   const current = step.value
-  // The company step is the one thing the wizard must collect; a mandatory
-  // wizard also never skips the review because that would finish it without
-  // applying the company and its projects.
-  if (current === 'company' || (mandatory.value && current === 'review')) return
+  // The company step is the one thing the wizard collects, so it is not
+  // skippable; every other step is (a skipped step is stored as resolved).
+  if (current === 'company') return
   saving.value = true
   error.value = ''
   try {
@@ -344,7 +327,6 @@ async function skipStep() {
 }
 
 async function skipWizard() {
-  if (mandatory.value) return
   saving.value = true
   error.value = ''
   try {
@@ -442,8 +424,7 @@ async function applyProjects(companyId) {
 }
 
 function close() {
-  // The first-run gate has exactly one exit: Start working.
-  if (mandatory.value) return
+  // Always closable: the wizard is an editor, never a gate.
   emit('close')
 }
 
@@ -459,15 +440,11 @@ watch(() => props.open, value => { if (value) load() }, { immediate: true })
     aria-label="New company wizard"
   >
     <div class="rounded-box border border-base-300 bg-base-100 shadow-sm w-full max-w-[720px] overflow-hidden p-0">
-      <!-- Header: progress + close (only on an optional re-run, never on the gate) -->
+      <!-- Header: progress + close (the wizard is an editor, always closable) -->
       <div class="flex items-start justify-between gap-3 border-b border-base-300 p-4">
         <div class="min-w-0">
           <p class="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-base-content/40">
             Setup assistant
-            <span
-              v-if="mandatory"
-              class="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold normal-case tracking-normal text-accent-ink"
-            >Required</span>
           </p>
           <h2 class="mt-1 flex items-center gap-2 text-base font-extrabold">
             <i :class="stepMeta.icon" class="text-sm text-accent-ink"></i>
@@ -476,7 +453,6 @@ watch(() => props.open, value => { if (value) load() }, { immediate: true })
           <p class="mt-1 text-xs text-base-content/60">{{ stepMeta.hint }}</p>
         </div>
         <button
-          v-if="!mandatory"
           class="btn btn-ghost btn-sm btn-square !h-7 !w-7"
           aria-label="Close the wizard"
           @click="close"
@@ -497,8 +473,9 @@ watch(() => props.open, value => { if (value) load() }, { immediate: true })
         <!-- 1 · Welcome ------------------------------------------------------ -->
         <div v-else-if="step === 'welcome'" class="space-y-3">
           <p class="text-sm leading-relaxed">
-            codx-junior is installed and running in <strong>company mode</strong>. A company owns
-            projects, hybrid teams of people and AI profiles, and the missions they execute.
+            This workspace belongs to a <strong>project</strong>. A company is the optional
+            container it keeps around its linked projects: hybrid teams of people and AI profiles,
+            and the missions they execute.
           </p>
           <ul class="space-y-2 text-xs text-base-content/60">
             <li class="flex gap-2"><i class="fa-solid fa-check mt-0.5 text-[11px] text-accent-ink"></i>
@@ -508,27 +485,15 @@ watch(() => props.open, value => { if (value) load() }, { immediate: true })
             <li class="flex gap-2"><i class="fa-solid fa-check mt-0.5 text-[11px] text-accent-ink"></i>
               Set the default AI model for its teams.</li>
           </ul>
-          <p
-            class="rounded-xl border p-3 text-xs"
-            :class="mandatory
-              ? 'border-accent/40 bg-accent/10 text-base-content/80'
-              : 'border-base-300 bg-base-200 text-base-content/60'"
-          >
-            <template v-if="mandatory">
-              This installation is <strong>not ready yet</strong>: define your company and finish
-              this assistant to start using codx-junior. The whole workspace stays locked until you
-              press <strong>Start working</strong> on the last step.
-            </template>
-            <template v-else>
-              You can run this assistant again at any time from the company menu →
-              <strong>Setup assistant</strong>.
-            </template>
+          <p class="rounded-xl border border-base-300 bg-base-200 p-3 text-xs text-base-content/60">
+            You can run this assistant again at any time from the company menu →
+            <strong>Setup assistant</strong>. Nothing in the workspace waits for it.
           </p>
         </div>
 
         <!-- 2 · Company ------------------------------------------------------ -->
         <div v-else-if="step === 'company'" class="space-y-3">
-          <div v-if="existingCompanies.length && !mandatory" class="flex flex-wrap gap-2">
+          <div v-if="existingCompanies.length" class="flex flex-wrap gap-2">
             <button
               class="btn btn-xs"
               :class="{ 'btn-active': form.mode === 'existing' }"
@@ -671,28 +636,21 @@ watch(() => props.open, value => { if (value) load() }, { immediate: true })
             </dl>
           </div>
           <p class="text-xs text-base-content/60">
-            <template v-if="mandatory">
-              <strong>Start working</strong> saves the company, links
-              {{ allProjectsSelected ? 'all projects' : 'the selected projects' }} and unlocks the
-              workspace for the first time. Teams, missions and the autopilot are configured from
-              there afterwards.
-            </template>
-            <template v-else>
-              Finishing opens the company workspace. Teams, missions and the autopilot are
-              configured from there — nothing is locked in by this wizard.
-            </template>
+            Finishing saves the company and links
+            {{ allProjectsSelected ? 'all projects' : 'the selected projects' }}. Teams, missions
+            and the autopilot are configured afterwards — nothing is locked in by this wizard.
           </p>
         </div>
 
         <div v-if="error" class="mt-3 flex flex-wrap items-center gap-2 text-xs text-error-ink">
           <span>{{ error }}</span>
-          <button v-if="mandatory" class="btn btn-xs" :disabled="loading" @click="load">Retry</button>
+          <button class="btn btn-xs" :disabled="loading" @click="load">Retry</button>
         </div>
       </div>
 
-      <!-- Footer: the first-run gate has no skip exit; optional re-runs can be
-           dismissed. The company step is never skipped because it owns the
-           company basics the wizard exists to collect. -->
+      <!-- Footer: the wizard can always be dismissed. The company step is never
+           skipped because it owns the company basics the wizard exists to
+           collect. -->
       <div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 p-3">
         <div class="flex items-center gap-2">
           <button
@@ -702,7 +660,7 @@ watch(() => props.open, value => { if (value) load() }, { immediate: true })
           >
             <i class="fa-solid fa-arrow-left text-[11px]"></i> Back
           </button>
-          <button v-if="!mandatory" class="btn btn-xs" :disabled="saving" @click="skipWizard">
+          <button class="btn btn-xs" :disabled="saving" @click="skipWizard">
             Skip setup
           </button>
         </div>

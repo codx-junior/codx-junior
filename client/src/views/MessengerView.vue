@@ -1,6 +1,7 @@
 <script setup>
 import MessengerChannelList from '@/components/messenger/MessengerChannelList.vue'
 import MessengerGroupInfo from '@/components/messenger/MessengerGroupInfo.vue'
+import MessengerChannelResources from '@/components/messenger/MessengerChannelResources.vue'
 import ChatView from '@/views/ChatView.vue'
 import { countChannelUnread } from '@/utils/chatUnread'
 </script>
@@ -98,23 +99,68 @@ import { countChannelUnread } from '@/utils/chatUnread'
       <transition name="fade">
         <div
           v-if="!activeChat"
-          class="flex-1 flex flex-col items-center justify-center gap-6 text-base-content/50"
+          class="relative flex-1 min-h-0 flex flex-col text-base-content/50"
         >
           <div
             class="absolute inset-0 pointer-events-none"
             style="background: radial-gradient(ellipse 60% 40% at 50% 50%, rgba(99,102,241,0.08) 0%, transparent 70%)"
           ></div>
-          <i class="fas fa-hashtag text-5xl relative z-10"></i>
-          <div class="text-center relative z-10">
-            <p class="text-base text-base-content/70 font-medium">Select a channel to start chatting</p>
-            <p class="text-sm text-base-content/50 mt-1">or create a new group channel</p>
-          </div>
-          <button
-            class="btn btn-sm bg-primary/20 hover:bg-primary/30 text-primary border-primary/30 border relative z-10"
-            @click="showNewGroupModal = true"
+          <!-- Mobile home: EVERY channel of the project, most recent activity
+               first, in one scrollable list — so opening a conversation never
+               requires the channel drawer. Channels without messages keep the
+               end of the list instead of being hidden. The section header
+               sticks to the top while the list scrolls. -->
+          <div
+            v-if="isMobile && mobileHomeChannels.length"
+            class="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 pb-6"
           >
-            <i class="fas fa-plus mr-2"></i> New Channel
-          </button>
+            <div class="sticky top-0 z-10 flex items-center justify-between gap-2 bg-base-100/90 px-1 py-2 backdrop-blur-md">
+              <span class="text-[11px] font-semibold uppercase tracking-wide text-base-content/40">Channels</span>
+              <span class="text-[11px] tabular-nums text-base-content/40">
+                {{ mobileHomeChannels.length }} · recent first
+              </span>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <button
+                v-for="item in mobileHomeChannels"
+                :key="item.id"
+                type="button"
+                class="flex items-center gap-3 px-2 py-2.5 rounded-xl text-left w-full transition-colors active:bg-base-content/5"
+                @click="openChat(item.chat)"
+              >
+                <div class="shrink-0 w-9 h-9 rounded-lg bg-base-content/10 text-base-content/70 flex items-center justify-center text-xs font-bold">
+                  {{ item.initials }}
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-sm font-medium text-base-content truncate">{{ item.name }}</span>
+                    <span class="text-[10px] text-base-content/50 shrink-0 tabular-nums">{{ item.time }}</span>
+                  </div>
+                  <div class="text-[11px] text-base-content/50 truncate mt-0.5">{{ item.snippet }}</div>
+                </div>
+                <span
+                  v-if="item.unread > 0"
+                  class="shrink-0 min-w-[18px] h-[18px] rounded-full bg-primary text-primary-content text-[9px] font-bold flex items-center justify-center px-1"
+                >{{ item.unread > 9 ? '9+' : item.unread }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- No channel at all (or desktop): the plain invitation -->
+          <div v-else class="relative z-10 flex-1 flex flex-col items-center justify-center gap-6">
+            <i class="fas fa-hashtag text-5xl"></i>
+            <div class="text-center">
+              <p class="text-base text-base-content/70 font-medium">Select a channel to start chatting</p>
+              <p class="text-sm text-base-content/50 mt-1">or create a new group channel</p>
+            </div>
+            <button
+              class="btn btn-sm bg-primary/20 hover:bg-primary/30 text-primary border-primary/30 border"
+              @click="showNewGroupModal = true"
+            >
+              <i class="fas fa-plus mr-2"></i> New Channel
+            </button>
+          </div>
         </div>
       </transition>
 
@@ -127,11 +173,15 @@ import { countChannelUnread } from '@/utils/chatUnread'
            every task-only control: subtasks, project context, status, cost,
            tags, template flags, chat mode selector, browser session. -->
       <transition name="fade">
+        <div v-if="activeChat" class="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
+        <!-- Channel section: the auto summary and the linked resources live in
+             ONE panel above the conversation. It also starts meetings from the
+             channel (source='channel'). See ChannelManager / /api/channels. -->
+        <MessengerChannelResources :chat="activeChat" />
         <ChatView
-          v-if="activeChat"
           :chat="activeChat"
           channel-mode
-          class="flex-1 w-full h-full"
+          class="flex-1 w-full min-h-0"
         >
           <template #sidebar-actions>
             <button
@@ -147,6 +197,7 @@ import { countChannelUnread } from '@/utils/chatUnread'
             </button>
           </template>
         </ChatView>
+        </div>
       </transition>
     </div>
 
@@ -351,6 +402,13 @@ import { countChannelUnread } from '@/utils/chatUnread'
 </template>
 
 <script>
+import {
+  channelActivityTime,
+  channelSnippet,
+  channelsByRecency,
+  formatChannelTime
+} from '@/utils/channelPreview'
+
 export default {
   emits: ['settings', 'account-settings'],
   data() {
@@ -383,6 +441,22 @@ export default {
     },
     channels() {
       return this.$storex.chats.channels
+    },
+    // Channel home of the phone: the FULL channel list, most recently active
+    // first (channels without messages last), with the last message of each
+    // one. The list scrolls, so no channel is ever behind a "see all" tap.
+    mobileHomeChannels() {
+      const counts = this.unreadCounts || {}
+      return channelsByRecency(this.channels)
+        .map(chat => ({
+          chat,
+          id: chat.id,
+          name: chat.name || 'Channel',
+          initials: this.getInitials(chat.name),
+          snippet: channelSnippet(chat, { maxLength: 70 }),
+          time: formatChannelTime(channelActivityTime(chat)),
+          unread: counts[chat.id] || 0
+        }))
     },
     activeChat() {
       if (!this.activeChatId) return null

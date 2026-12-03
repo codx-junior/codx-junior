@@ -23,6 +23,10 @@ Endpoints
     ``POST   /api/ciso/tasks``                    remediation task, codx-junior profile,
                                                   started immediately
     ``GET    /api/ciso/activity``                 gate journal + statistics
+    ``GET    /api/ciso/approvals``                destructive-operation approvals
+                                                  (pending + decisions)
+    ``GET    /api/ciso/approvals/{request_id}``   one approval request
+    ``POST   /api/ciso/approvals/{request_id}``   approve/deny it (recorded)
 
 Scans are project-scoped (``?codx_path=`` or the ``x-codx-path`` header, as every
 other router). Mutations are authenticated when authentication is configured;
@@ -917,5 +921,95 @@ def ciso_reset_policy(
     """Remove the project policy overrides (back to the defaults)."""
     try:
         return ciso_service.reset_policy(_settings(request))
+    except Exception as ex:
+        raise _map_error(ex)
+
+
+# ---------------------------------------------------------------------------
+# Approvals: recorded human exceptions for destructive operations
+# ---------------------------------------------------------------------------
+class ApprovalDecision(BaseModel):
+    """Human decision on a pending destructive-operation request."""
+
+    approve: bool = Field(
+        default=True, description="True approves one use, False denies the request"
+    )
+    ttl: Optional[int] = Field(
+        default=None,
+        description="Lifetime of an approval in seconds (default 900, max 21600)",
+    )
+    note: Optional[str] = Field(
+        default=None, description="Justification, stored with the decision"
+    )
+
+
+@router.get("/approvals")
+def ciso_approvals(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    _user: Optional[CodxUser] = Depends(get_authenticated_user),
+) -> Dict[str, Any]:
+    """Destructive operations waiting for a human, plus the recent decisions.
+
+    A low-level destructive primitive (a recursive delete written inline or
+    inside a generated script) is refused by the command gate. The only way
+    through is an approval recorded here: it names the rule that blocked it, the
+    command, the sha256 of every script it executes, who asked, who decided and
+    whether it was used. That is also what the CISO report reads.
+    """
+    from codx.junior.security.ciso import approvals as ciso_approvals_service
+
+    settings = _settings(request)
+    return {
+        "summary": ciso_approvals_service.summary(settings),
+        "pending": ciso_approvals_service.pending(settings),
+        "history": ciso_approvals_service.history(settings, limit=limit),
+    }
+
+
+@router.get("/approvals/{request_id}")
+def ciso_approval(
+    request: Request,
+    request_id: str,
+    _user: Optional[CodxUser] = Depends(get_authenticated_user),
+) -> Dict[str, Any]:
+    """Return one approval request (404 when it does not exist)."""
+    from codx.junior.security.ciso import approvals as ciso_approvals_service
+
+    record = ciso_approvals_service.get(_settings(request), request_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"unknown approval '{request_id}'")
+    return record
+
+
+@router.post("/approvals/{request_id}")
+def ciso_decide_approval(
+    request: Request,
+    request_id: str,
+    payload: ApprovalDecision = Body(...),
+    user: Optional[CodxUser] = Depends(get_authenticated_user),
+) -> Dict[str, Any]:
+    """Approve (one use) or deny a pending destructive-operation request.
+
+    The authenticated username is recorded as the approver, never a value the
+    caller supplies, and the decision is written to the audit journal so it can be
+    reported. An approval is bound to the exact command and script content and is
+    spent by the call that uses it.
+    """
+    from codx.junior.security.ciso import approvals as ciso_approvals_service
+
+    approver = getattr(user, "username", None) or "user"
+    try:
+        return ciso_approvals_service.decide(
+            _settings(request),
+            request_id,
+            approved=payload.approve,
+            approver=approver,
+            ttl=payload.ttl,
+            note=payload.note or "",
+        )
+    except ValueError as ex:
+        status = 409 if "already" in str(ex) else 404
+        raise HTTPException(status_code=status, detail=str(ex))
     except Exception as ex:
         raise _map_error(ex)

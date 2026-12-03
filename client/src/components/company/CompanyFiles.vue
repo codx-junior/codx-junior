@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { API } from '@/api/api'
+import { $storex } from '@/store'
 
 /**
  * Company files — the company-owned coworking spaces.
@@ -16,12 +17,15 @@ import { API } from '@/api/api'
  * keeps a single source of truth.
  */
 const props = defineProps({
-  companyId: { type: String, default: '' },
   snapshot: { type: Object, default: null },
   canManage: { type: Boolean, default: false }
 })
 
-const api = API.companies
+const api = API.workspace
+// The workspace of the ACTIVE PROJECT. It is never a prop: the id comes from
+// the project context, so this panel cannot address another project's workspace.
+const workspaceId = computed(() => $storex.workspace.companyId)
+
 
 const spaces = ref([])
 const activeSpaceId = ref('')
@@ -123,11 +127,11 @@ function clearError() {
 }
 
 async function loadSpaces() {
-  if (!props.companyId) return
+  if (!workspaceId.value) return
   loading.value = true
   clearError()
   try {
-    const result = await api.spaces(props.companyId)
+    const result = await api.spaces()
     spaces.value = Array.isArray(result) ? result : []
     if (!spaces.value.some(space => space.id === activeSpaceId.value)) {
       activeSpaceId.value = spaces.value[0]?.id || ''
@@ -146,11 +150,11 @@ async function loadSpaces() {
 }
 
 async function loadFiles() {
-  if (!props.companyId || !activeSpaceId.value) return
+  if (!workspaceId.value || !activeSpaceId.value) return
   loading.value = true
   clearError()
   try {
-    listing.value = await api.spaceFiles(props.companyId, activeSpaceId.value, path.value)
+    listing.value = await api.spaceFiles(activeSpaceId.value, path.value)
     if (listing.value?.path !== undefined) path.value = listing.value.path
   } catch (ex) {
     listing.value = null
@@ -203,7 +207,7 @@ async function openFile(entry) {
   if (isImage(entry) || isPdf(entry) || isBinary(entry)) return
   textLoading.value = true
   try {
-    const url = api.spaceFileUrl(props.companyId, activeSpaceId.value, entry.path)
+    const url = api.spaceFileUrl(activeSpaceId.value, entry.path)
     const response = await fetch(url, { headers: API.connection.headers })
     if (!response.ok) {
       throw new Error(`The server answered ${response.status}`)
@@ -226,11 +230,11 @@ function closeFile() {
 }
 
 function fileUrl(entry, download = false) {
-  return api.spaceFileUrl(props.companyId, activeSpaceId.value, entry.path, { download })
+  return api.spaceFileUrl(activeSpaceId.value, entry.path, { download })
 }
 
 function previewUrl(entry) {
-  return api.spaceFileUrl(props.companyId, activeSpaceId.value, entry.path)
+  return api.spaceFileUrl(activeSpaceId.value, entry.path)
 }
 
 async function deleteEntry(entry) {
@@ -239,7 +243,7 @@ async function deleteEntry(entry) {
   busy.value = true
   clearError()
   try {
-    await api.deleteSpaceEntry(props.companyId, activeSpaceId.value, entry.path)
+    await api.deleteSpaceEntry(activeSpaceId.value, entry.path)
     await loadFiles()
     await loadSpaces()
   } catch (ex) {
@@ -263,7 +267,7 @@ async function createFolder() {
   }
   busy.value = true
   try {
-    await api.createSpaceFolder(props.companyId, activeSpaceId.value, path.value, name)
+    await api.createSpaceFolder(activeSpaceId.value, path.value, name)
     folderDialog.value = false
     await loadFiles()
     await loadSpaces()
@@ -285,7 +289,7 @@ async function onUpload(event) {
   clearError()
   try {
     for (const file of files) {
-      await api.uploadSpaceFile(props.companyId, activeSpaceId.value, path.value, file)
+      await api.uploadSpaceFile(activeSpaceId.value, path.value, file)
     }
     await loadFiles()
     await loadSpaces()
@@ -366,9 +370,9 @@ async function saveSpace() {
   try {
     let saved
     if (spaceEditing.value && activeSpace.value) {
-      saved = await api.updateSpace(props.companyId, activeSpace.value.id, payload)
+      saved = await api.updateSpace(activeSpace.value.id, payload)
     } else {
-      saved = await api.createSpace(props.companyId, payload)
+      saved = await api.createSpace(payload)
     }
     spaceDialog.value = false
     await loadSpaces()
@@ -390,7 +394,7 @@ async function deleteSpace() {
   if (!window.confirm(`Delete the space "${space.name}"? Its company files are moved to the company trash.`)) return
   busy.value = true
   try {
-    await api.deleteSpace(props.companyId, space.id)
+    await api.deleteSpace(space.id)
     spaceDialog.value = false
     activeSpaceId.value = ''
     path.value = ''
@@ -402,7 +406,7 @@ async function deleteSpace() {
   }
 }
 
-watch(() => props.companyId, () => {
+watch(() => workspaceId.value, () => {
   activeSpaceId.value = ''
   path.value = ''
   spaces.value = []
@@ -410,7 +414,7 @@ watch(() => props.companyId, () => {
 })
 watch(() => props.snapshot, () => {
   // A project linked/unlinked elsewhere changes the virtual folders.
-  if (props.companyId && !spaceDialog.value) loadSpaces()
+  if (workspaceId.value && !spaceDialog.value) loadSpaces()
 }, { deep: false })
 
 onMounted(loadSpaces)

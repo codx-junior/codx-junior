@@ -58,16 +58,17 @@ export const companiesModule = (API) => ({
 
   /**
    * Installation onboarding (the "New company" wizard): stored state, the
-   * step catalog, the companies that can be configured and the first-run gate
-   * (`setup_required`, also exposed as `needs_setup`).
+   * step catalog and the companies that can be configured. `setup_required` is
+   * still served for older clients and always answers `false`: the first-run
+   * gate is a PROJECT (`/api/setup/status`), never a company.
    */
   onboarding() {
     return API.get(`${BASE}/onboarding`)
   },
 
   /**
-   * Advance a step or finish the wizard (the only action that opens the
-   * first-run gate), or `{ reset: true }` to run it again. Settings collected in
+   * Advance a step or finish the wizard (records the completion), or
+   * `{ reset: true }` to run it again. Settings collected in
    * the wizard (`default_model`…) are merged server side.
    */
   saveOnboarding(payload = {}) {
@@ -77,14 +78,6 @@ export const companiesModule = (API) => ({
   /** One company document. */
   get(companyId) {
     return API.get(`${BASE}/${encodeURIComponent(companyId)}`)
-  },
-
-  /**
-   * Companies that can see a project. Used to resolve legacy
-   * `/<project>/...` URLs to the canonical company workspace URL.
-   */
-  lookup(projectId) {
-    return API.get(`${BASE}/lookup${toQuery({ project_id: projectId })}`)
   },
 
   /** Create a company (optionally from the `saas` template). */
@@ -155,13 +148,6 @@ export const companiesModule = (API) => ({
     )
   },
 
-  /** One space with its mapped projects and folders. */
-  space(companyId, spaceId) {
-    return API.get(
-      `${BASE}/${encodeURIComponent(companyId)}/spaces/${encodeURIComponent(spaceId)}`
-    )
-  },
-
   /** Create a company-owned coworking space. */
   createSpace(companyId, payload) {
     return API.post(`${BASE}/${encodeURIComponent(companyId)}/spaces`, payload)
@@ -222,14 +208,6 @@ export const companiesModule = (API) => ({
     )
   },
 
-  /** Create or replace a text file in the company files of a space. */
-  writeSpaceFile(companyId, spaceId, path, content) {
-    return API.put(
-      `${BASE}/${encodeURIComponent(companyId)}/spaces/${encodeURIComponent(spaceId)}/file`,
-      { path, content }
-    )
-  },
-
   /** Delete a company file or an empty company folder from a space. */
   deleteSpaceEntry(companyId, spaceId, path) {
     return API.delete(
@@ -259,13 +237,6 @@ export const companiesModule = (API) => ({
     return API.get(`${BASE}/${encodeURIComponent(companyId)}/actors`)
   },
 
-  /** Audit journal (newest last). */
-  journal(companyId, { limit = 100 } = {}) {
-    return API.get(
-      `${BASE}/${encodeURIComponent(companyId)}/journal${toQuery({ limit })}`
-    )
-  },
-
   // ── Company chats ────────────────────────────────────────────────────────
 
   /** List the company channels (with their hosted chat summary). */
@@ -276,14 +247,6 @@ export const companiesModule = (API) => ({
   /** Create a company channel hosted by a linked project. */
   createChat(companyId, payload) {
     return API.post(`${BASE}/${encodeURIComponent(companyId)}/chats`, payload)
-  },
-
-  /** Update a company channel. */
-  updateChat(companyId, chatId, payload) {
-    return API.put(
-      `${BASE}/${encodeURIComponent(companyId)}/chats/${encodeURIComponent(chatId)}`,
-      payload
-    )
   },
 
   /** Copy the owning team roster into the hosted chat. */
@@ -303,68 +266,7 @@ export const companiesModule = (API) => ({
 
   // ── Organization ─────────────────────────────────────────────────────────
 
-  addOrgUnit(companyId, payload) {
-    return API.post(`${BASE}/${encodeURIComponent(companyId)}/org-units`, payload)
-  },
-
-  updateOrgUnit(companyId, unitId, payload) {
-    return API.put(
-      `${BASE}/${encodeURIComponent(companyId)}/org-units/${encodeURIComponent(unitId)}`,
-      payload
-    )
-  },
-
-  deleteOrgUnit(companyId, unitId) {
-    return API.delete(
-      `${BASE}/${encodeURIComponent(companyId)}/org-units/${encodeURIComponent(unitId)}`
-    )
-  },
-
   // ── Teams ────────────────────────────────────────────────────────────────
-
-  addTeam(companyId, payload) {
-    return API.post(`${BASE}/${encodeURIComponent(companyId)}/teams`, payload)
-  },
-
-  updateTeam(companyId, teamId, payload) {
-    return API.put(
-      `${BASE}/${encodeURIComponent(companyId)}/teams/${encodeURIComponent(teamId)}`,
-      payload
-    )
-  },
-
-  deleteTeam(companyId, teamId, { force = false } = {}) {
-    return API.delete(
-      `${BASE}/${encodeURIComponent(companyId)}/teams/${encodeURIComponent(teamId)}${toQuery({ force })}`
-    )
-  },
-
-  resolveTeam(companyId, teamId) {
-    return API.get(
-      `${BASE}/${encodeURIComponent(companyId)}/teams/${encodeURIComponent(teamId)}`
-    )
-  },
-
-  addTeamMembers(companyId, teamId, members) {
-    return API.post(
-      `${BASE}/${encodeURIComponent(companyId)}/teams/${encodeURIComponent(teamId)}/members`,
-      { members }
-    )
-  },
-
-  removeTeamMembers(companyId, teamId, members) {
-    const refs = (members || []).map(memberRef).filter(Boolean).join(',')
-    return API.delete(
-      `${BASE}/${encodeURIComponent(companyId)}/teams/${encodeURIComponent(teamId)}/members${toQuery({ members: refs })}`
-    )
-  },
-
-  setTeamLead(companyId, teamId, { kind = 'profile', name = '' } = {}) {
-    return API.put(
-      `${BASE}/${encodeURIComponent(companyId)}/teams/${encodeURIComponent(teamId)}/lead`,
-      { kind, name }
-    )
-  },
 
   // ── Projects ─────────────────────────────────────────────────────────────
 
@@ -388,12 +290,6 @@ export const companiesModule = (API) => ({
     return API.put(
       `${BASE}/${encodeURIComponent(companyId)}/missions/${encodeURIComponent(missionId)}`,
       payload
-    )
-  },
-
-  deleteMission(companyId, missionId, { force = false } = {}) {
-    return API.delete(
-      `${BASE}/${encodeURIComponent(companyId)}/missions/${encodeURIComponent(missionId)}${toQuery({ force })}`
     )
   },
 
@@ -452,36 +348,8 @@ export const companiesModule = (API) => ({
     )
   },
 
-  runCycle(companyId, { force = true } = {}) {
-    return API.post(
-      `${BASE}/${encodeURIComponent(companyId)}/cycle`,
-      { force }
-    )
-  },
-
   // ── People / company users ───────────────────────────────────────────────
   // Only company admins may write these; the server enforces the role.
-
-  members(companyId) {
-    return API.get(`${BASE}/${encodeURIComponent(companyId)}/members`)
-  },
-
-  addMember(companyId, payload) {
-    return API.post(`${BASE}/${encodeURIComponent(companyId)}/members`, payload)
-  },
-
-  updateMember(companyId, username, payload) {
-    return API.put(
-      `${BASE}/${encodeURIComponent(companyId)}/members/${encodeURIComponent(username)}`,
-      payload
-    )
-  },
-
-  removeMember(companyId, username) {
-    return API.delete(
-      `${BASE}/${encodeURIComponent(companyId)}/members/${encodeURIComponent(username)}`
-    )
-  },
 
   // ── Company assistant chat ───────────────────────────────────────────────
   // The shell opens a real ChatView on this chat; the endpoint provisions it
@@ -503,12 +371,6 @@ export const companiesModule = (API) => ({
     )
   },
 
-  ticketSummary(companyId) {
-    return API.get(
-      `${BASE}/${encodeURIComponent(companyId)}/tickets/summary`
-    )
-  },
-
   ticket(companyId, ticketId) {
     return API.get(
       `${BASE}/${encodeURIComponent(companyId)}/tickets/${encodeURIComponent(ticketId)}`
@@ -526,13 +388,6 @@ export const companiesModule = (API) => ({
     return API.post(
       `${BASE}/${encodeURIComponent(companyId)}/tickets/${encodeURIComponent(ticketId)}/comment`,
       { comment }
-    )
-  },
-
-  configureTicket(companyId, ticketId, payload) {
-    return API.post(
-      `${BASE}/${encodeURIComponent(companyId)}/tickets/${encodeURIComponent(ticketId)}/configure`,
-      payload
     )
   },
 

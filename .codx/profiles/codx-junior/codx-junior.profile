@@ -64,7 +64,10 @@
     "company_ids": []
   },
   "tools": [
-    "*"
+    "*",
+    "channel_resources",
+    "channel_summary",
+    "channel_meeting"
   ],
   "tags": [
     "harness",

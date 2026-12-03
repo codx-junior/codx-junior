@@ -48,7 +48,13 @@ def _owned(tmp_path, uid=1001, gid=1000):
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for name in (identity.UID_ENV, identity.GID_ENV, identity.KASM_UID_ENV):
+    for name in (
+        identity.UID_ENV,
+        identity.GID_ENV,
+        identity.KASM_UID_ENV,
+        identity.CONTAINER_UID_ENV,
+        identity.CONTAINER_GID_ENV,
+    ):
         monkeypatch.delenv(name, raising=False)
     yield
 
@@ -60,14 +66,23 @@ def test_the_default_identity_is_the_standard_first_user(monkeypatch, tmp_path):
     assert identity.resolve_user([str(tmp_path / "missing")]) == (1000, 1000)
 
 
-def test_the_project_owner_wins_when_the_api_runs_as_root(monkeypatch, tmp_path):
+def test_the_standard_identity_wins_over_the_project_owner(monkeypatch, tmp_path):
+    """
+    1000:1000 is what Kasmweb, the LinuxServer templates, the vscode/dev images
+    and the DSH harness are built for.  A host whose folders belong to another
+    uid is migrated to it, not the other way round (measured here: 1001).
+    """
     monkeypatch.setattr(identity, "os", _FakeOS(0, 0))
-    assert identity.resolve_user([_owned(tmp_path, 1001, 1000)]) == (1001, 1000)
+    assert identity.resolve_user([_owned(tmp_path, 1001, 1000)]) == (1000, 1000)
+    assert identity.project_owner([_owned(tmp_path, 1001, 1000)]) == (1001, 1000)
 
 
 def test_the_root_group_is_never_propagated(monkeypatch, tmp_path):
-    """A file owned ``1001:0`` must not start a container in group 0."""
+    """Neither a folder nor a pin may start a container in group 0."""
     monkeypatch.setattr(identity, "os", _FakeOS(0, 0))
+    assert identity.resolve_user([_owned(tmp_path, 1001, 0)]) == (1000, 1000)
+    monkeypatch.setenv(identity.UID_ENV, "1001")
+    monkeypatch.setenv(identity.GID_ENV, "0")
     assert identity.resolve_user([_owned(tmp_path, 1001, 0)]) == (1001, 1000)
     assert identity.safe_gid(0) == 1000
     assert identity.safe_gid(None) == 1000
@@ -92,7 +107,7 @@ def test_a_non_root_api_uses_its_own_numbers(monkeypatch, tmp_path):
 def test_an_invalid_pin_is_ignored(monkeypatch, tmp_path):
     monkeypatch.setattr(identity, "os", _FakeOS(0, 0))
     monkeypatch.setenv(identity.UID_ENV, "not-a-number")
-    assert identity.resolve_user([_owned(tmp_path, 1001, 1000)]) == (1001, 1000)
+    assert identity.resolve_user([_owned(tmp_path, 1001, 1000)]) == (1000, 1000)
 
 
 def test_linuxserver_follows_the_identity():

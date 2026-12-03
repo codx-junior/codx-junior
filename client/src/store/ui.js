@@ -7,6 +7,10 @@ import { DEFAULT_THEME, normalizeTheme } from '../utils/theme'
 
 export const namespaced = true
 
+// How many visited projects are remembered for the pickers. Enough to cover a
+// working week of context switching, small enough to stay a shortcut.
+const RECENT_PROJECTS_LIMIT = 8
+
 export const state = () => ({
   showCoder: false,
   showBrowser: false,
@@ -78,9 +82,18 @@ export const state = () => ({
   // Mobile launcher (the "More" sheet). Unlike `sidebarCollapsed`, this is a
   // transient UI state: it is always reset to false when persisted/restored.
   mobileMenuOpen: false,
-  // Projects pinned by the user for quick switching. Persisted in localStorage
-  // through the uiState snapshot (saveState/loadState), so it survives reloads.
+  // Projects pinned (starred) by the user for quick switching. Persisted in
+  // localStorage through the uiState snapshot (saveState/loadState), so it
+  // survives reloads. The project pickers star the SAME list: a favorite and a
+  // pinned project are one thing, so a project cannot be "pinned but not
+  // favorite" and appear in two different places.
   pinnedProjects: [],
+  // Projects the user visited, most recent first, capped at
+  // RECENT_PROJECTS_LIMIT entries. Recorded by the canonical project switch
+  // (`projects.activeProjectChanged`) and persisted with the same uiState
+  // snapshot as the pins, so the pickers can list the projects the user really
+  // works on first, after a reload too.
+  recentProjectIds: [],
   projectLoadingState: {
     isLoading: false,
     projectName: '',
@@ -111,6 +124,11 @@ export const getters = getterTree(state, {
     .map(id => $storex.projects.allProjectsById?.[id] ||
                 $storex.projects.allProjects?.find(p => p.project_id === id))
     .filter(Boolean),
+  // What the project pickers read. The same list as the sidebar pins, exposed
+  // under the vocabulary of the pickers (star = favorite).
+  favoriteProjectIds: state => state.pinnedProjects || [],
+  // Visited projects, most recent first (see `recordProjectVisit`).
+  recentProjectIdsList: state => state.recentProjectIds || [],
   // Whether the currently active project is pinned
   isActiveProjectPinned: state => {
     const projectId = $storex.projects.activeProject?.project_id
@@ -553,6 +571,14 @@ export const mutations = mutationTree(state, {
     }
     $storex.ui.saveState()
   },
+  // Store the visited projects (most recent first, deduplicated, capped).
+  setRecentProjectIds(state, projectIds) {
+    const normalized = (Array.isArray(projectIds) ? projectIds : [])
+      .filter(id => id !== undefined && id !== null && String(id) !== '')
+      .map(String)
+    state.recentProjectIds = [...new Set(normalized)].slice(0, RECENT_PROJECTS_LIMIT)
+    $storex.ui.saveState()
+  },
   openChat(_, chat) {
     if (!chat?.id) return
     // Mark the chat active BEFORE opening it, so the panel/route that opens
@@ -669,6 +695,15 @@ export const actions = actionTree(
     },
     saveState() {
       scheduleUiStateSave()
+    },
+    // The user switched to a project: move it to the head of the visited list
+    // that the project pickers (Select Project, Home, top bar) sort by. Called
+    // from the canonical switch, so every entry point feeds one list.
+    recordProjectVisit(_, projectId) {
+      if (projectId === undefined || projectId === null || String(projectId) === '') return
+      const id = String(projectId)
+      const current = $storex.ui.recentProjectIds || []
+      $storex.ui.setRecentProjectIds([id, ...current.filter(item => item !== id)])
     },
     persistState({ state }) {
       if (!state.uiReady) {

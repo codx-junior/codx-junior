@@ -1,3 +1,5 @@
+import re
+
 from typing import Optional, List
 from pydantic import BaseModel, Field, computed_field, field_validator
 from datetime import datetime
@@ -194,16 +196,31 @@ PROJECT_PERMISSION_KNOWLEDGE_ADMIN = "knowledge_admin"
 # of them (``auto`` keeps the role-based derivation).
 
 # Global codx-junior roles.
+#
+# A role is a *profile*: besides this label it carries the feature access, the
+# tool policy, the chat rules and the limits of the account (see
+# :mod:`codx.junior.security.user_roles`, which owns the catalogue). The ids
+# below are the shipped ones; an installation may add slugs of its own.
 USER_ROLE_ADMIN = "admin"
 USER_ROLE_COMPANY_ADMIN = "company_admin"
 USER_ROLE_MANAGER = "manager"
 USER_ROLE_USER = "user"
+# Guest from outside the organisation: collaborates through channels, meetings,
+# calendar and voice, with read-only access to the shared material.
+USER_ROLE_EXTERNAL_COLLABORATOR = "external_collaborator"
 USER_ROLES = (
     USER_ROLE_ADMIN,
     USER_ROLE_COMPANY_ADMIN,
     USER_ROLE_MANAGER,
     USER_ROLE_USER,
+    USER_ROLE_EXTERNAL_COLLABORATOR,
 )
+
+#: A custom role id: a slug. Custom roles live in the ``user_roles`` settings
+#: section, so the model cannot enumerate them; it accepts a slug and lets
+#: :func:`codx.junior.security.user_roles.get_role_profile` resolve it (an
+#: unknown slug resolves to the ``user`` profile).
+USER_ROLE_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 # Roles inside one company (stored in ``CodxUser.companies``).
 COMPANY_ROLE_ADMIN = "admin"
@@ -231,25 +248,29 @@ WORKSPACE_MODES = (
 COMPANY_MODE_USER_ROLES = (
     USER_ROLE_COMPANY_ADMIN,
     USER_ROLE_MANAGER,
+    # A guest collaborates through the company surfaces (channels, meetings,
+    # calendar), which only exist inside the company shell.
+    USER_ROLE_EXTERNAL_COLLABORATOR,
 )
 
 
-class CompanyMembership(BaseModel):
+class ProjectMembership(BaseModel):
     """
-    Membership of one human user in one company.
+    Membership of one human user in one project workspace.
 
-    The company is the top-level entity; this is the user-side index of the
-    companies a person belongs to. The role decides what the user may do inside
-    that company:
+    The project is the top-level entity: a project that owns linked projects
+    already behaves like a company, so the membership points at the project's
+    own content document. The role decides what the user may do inside it:
 
-        admin    add/remove users, manage every company setting
+        admin    add/remove users, manage every setting of the project
         manager  manage teams, projects, missions through the assistant
-        member   follow the work (read-only company views)
+        member   follow the work (read-only views)
 
     Attributes:
-        company_id: Company id (the folder/document id, never the name).
+        company_id: Document id of the project workspace (never the name); the
+            field keeps its historical name so stored users keep loading.
         role: ``admin`` | ``manager`` | ``member``.
-        title: Human readable title inside the company (``Head of Product``).
+        title: Human readable title inside the workspace (``Head of Product``).
         joined_at: ISO timestamp of the first membership write.
     """
 
@@ -298,6 +319,11 @@ class CompanyMembership(BaseModel):
     def is_manager(self) -> bool:
         """``True`` when the user can manage the company work."""
         return self.role in (COMPANY_ROLE_ADMIN, COMPANY_ROLE_MANAGER)
+
+
+#: Deprecated name kept for the stored users and the modules that still import
+#: it: a membership belongs to a **project** workspace now.
+CompanyMembership = ProjectMembership
 
 
 class ProjectPermission(BaseModel):
@@ -398,9 +424,18 @@ class CodxUser(BaseModel):
     @field_validator("role", mode="before")
     @classmethod
     def _user_role(cls, value):
-        """Normalize the global role, keeping legacy values working."""
+        """Normalize the global role, keeping legacy values working.
+
+        A shipped role is kept as-is. A custom role is stored as a slug: the
+        catalogue lives in Global Settings, so the model cannot know it here,
+        and dropping it would silently reset an account to ``user``. Anything
+        that is not a slug falls back to ``user`` — an unknown slug also
+        resolves to the ``user`` profile, which is the safe default.
+        """
         role = str(value or "").strip().lower() or USER_ROLE_USER
-        return role if role in USER_ROLES else USER_ROLE_USER
+        if role in USER_ROLES:
+            return role
+        return role if USER_ROLE_SLUG_PATTERN.match(role) else USER_ROLE_USER
 
     @field_validator("workspace_mode", mode="before")
     @classmethod

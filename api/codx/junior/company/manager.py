@@ -945,20 +945,28 @@ class CompanyManager:
         self, company: Company, actor: str = "system"
     ) -> Company:
         """
-        Keep the default company able to work with every discovered project.
+        Deprecated: the project is the root, so nothing is linked implicitly.
 
-        The default company starts with **all** projects linked and keeps
-        linking newly discovered ones while ``auto_sync_projects`` is true. The
-        flag is switched off the first time a user edits the project list, so
-        an explicit unlink is never undone behind their back.
+        The default company used to mirror **every discovered project**, which
+        made it a shadow catalogue of the installation and the reason a request
+        for one project could enumerate the others. Projects now own their own
+        content container (:meth:`ensure_project_company`), so this hook only
+        keeps its signature for the installation bootstrap and never mutates the
+        project list.
 
         Args:
-            company: Default company to synchronize.
-            actor: Username recorded when new projects are linked.
+            company: Default company (returned unchanged).
+            actor: Ignored.
 
         Returns:
-            The company (unchanged when there is nothing new to link).
+            The company, unchanged.
         """
+        return company
+
+    def _sync_default_company_projects_legacy(
+        self, company: Company, actor: str = "system"
+    ) -> Company:
+        """Kept for reference; no longer called by the product."""
         if not company.is_default or not company.auto_sync_projects:
             return company
 
@@ -1064,9 +1072,11 @@ class CompanyManager:
             ``True`` when the company was changed and must be saved.
         """
         changed = False
-        if company.auto_sync_projects and not company.all_projects:
-            company.all_projects = True
-            changed = True
+        # The project policy is NOT promoted any more. The PROJECT is the root of
+        # the product, so a default company that links nothing is the current
+        # SHAPE, not an old one to upgrade: promoting `auto_sync_projects` to
+        # `all_projects` re-created the installation-wide mirror that made the
+        # company a shadow catalogue of every project.
         if (
             self._is_auto_default(company)
             and company.name.strip().lower() in LEGACY_DEFAULT_COMPANY_NAMES
@@ -1191,21 +1201,10 @@ class CompanyManager:
             description=AUTO_DEFAULT_DESCRIPTION,
             owner="" if (actor or "system") == "system" else actor,
             is_default=True,
-            auto_sync_projects=True,
-            all_projects=True,
+            auto_sync_projects=False,
+            all_projects=False,
             tags=["default"],
         )
-        for project in catalog:
-            existing = company.project(project["project_id"])
-            if existing is not None:
-                continue
-            company.projects.append(
-                CompanyProject(
-                    project_id=project["project_id"],
-                    name=project["project_name"] or project["project_id"],
-                    role="",
-                )
-            )
         saved = self.store.save(company)
         self._event(
             saved,
@@ -1255,6 +1254,261 @@ class CompanyManager:
                     }
                 )
         return found
+
+    def for_project(self, project_id: str) -> Optional[Company]:
+        """
+        Return the company document that holds *project_id*'s content.
+
+        The project is the root of the product, so only a document that
+        **belongs to** the project is returned:
+
+        1. the project-owned document (``company.project_id == project_id``),
+           stored in ``<project>/.codx/company``,
+        2. a document that links the project directly and is not the
+           installation default (a legacy install where the project acted as a
+           company),
+        3. any document named after the project's own path.
+
+        The installation default is **never** a fallback: mirroring every
+        project into one document is exactly what made a request for one
+        project able to enumerate the others.
+
+        Args:
+            project_id: codx-junior project id.
+
+        Returns:
+            The project's document, or ``None`` when the project has none yet.
+        """
+        project_id = self._clean(project_id)
+        if not project_id:
+            return None
+        project_path = ""
+        for project in self._project_catalog():
+            if project["project_id"] == project_id:
+                project_path = project.get("project_path") or ""
+                break
+        owned: Optional[Company] = None
+        linked: Optional[Company] = None
+        for company_id in self._company_ids():
+            try:
+                company = self.store.load(company_id)
+            except Exception:
+                continue
+            if company.status == "archived":
+                continue
+            if company.project_id == project_id:
+                owned = company
+                break
+            if company.is_default:
+                # A legacy default is only usable when it was created *by* this
+                # project, never just because it sees every project.
+                if self._clean(company.project_path) and project_path and os.path.abspath(
+                    self._clean(company.project_path)
+                ) == os.path.abspath(project_path):
+                    owned = owned or company
+                continue
+            if linked is None and any(
+                link.project_id == project_id for link in company.projects
+            ):
+                linked = company
+        return owned or linked
+
+    def ensure_project_company(
+        self,
+        project_id: str,
+        project_path: str = "",
+        project_name: str = "",
+        scope_project_ids: Optional[List[str]] = None,
+        actor: str = "system",
+    ) -> Company:
+        """
+        Return the project's own company document, creating it when needed.
+
+        A project **is** the container of its content: teams, missions, spaces
+        and the journal are stored in ``<project>/.codx/company``, so they
+        travel with the project and no installation-wide document is involved.
+
+        Creation is lazy and idempotent. When a legacy document already holds
+        the project's content (the installation default that mirrored every
+        project, or a company that linked it directly) the project's share is
+        **adopted**: the teams, spaces and missions scoped to the project are
+        copied into the new document and tagged with its origin, so a fresh
+        project container starts with the content the user already had.
+
+        Args:
+            project_id: codx-junior project id.
+            project_path: Project root folder (enables ``<project>/.codx/company``).
+            project_name: Display name for the created document.
+            scope_project_ids: Projects the container owns (the isolation scope).
+            actor: Username recorded in the journal.
+
+        Returns:
+            The project-owned company document.
+
+        Raises:
+            ValueError: If *project_id* is empty.
+        """
+        project_id = self._clean(project_id)
+        if not project_id:
+            raise ValueError("a project id is required to own company content")
+        catalog = {project["project_id"]: project for project in self._project_catalog()}
+        entry = catalog.get(project_id) or {}
+        project_path = self._clean(project_path) or self._clean(entry.get("project_path"))
+        project_name = (
+            self._clean(project_name)
+            or self._clean(entry.get("project_name"))
+            or project_id
+        )
+
+        owner = self.store.owner_of_project(project_id)
+        if owner is not None:
+            return owner
+        for company_id in self._company_ids():
+            try:
+                company = self.store.load(company_id)
+            except Exception:  # pragma: no cover - defensive
+                continue
+            if company.project_id == project_id and company.status != "archived":
+                return company
+
+        with self.store.installation_lock(f"project-company-{project_id}"):
+            # Re-check under the lock: two API workers must not each create the
+            # project's container.
+            owner = self.store.owner_of_project(project_id)
+            if owner is not None:
+                return owner
+            legacy = self._legacy_document_for(project_id, project_path)
+            company = Company(
+                name=project_name,
+                slug=slugify(project_name) or slugify(project_id) or project_id,
+                description=(
+                    "Project content: teams, missions and spaces owned by "
+                    f"'{project_name}'"
+                ),
+                project_id=project_id,
+                project_path=project_path,
+                is_default=False,
+                auto_sync_projects=False,
+                all_projects=False,
+                tags=["project"],
+            )
+            owned_scope = [
+                self._clean(candidate)
+                for candidate in (scope_project_ids or [project_id])
+                if self._clean(candidate)
+            ]
+            if project_id not in owned_scope:
+                owned_scope.insert(0, project_id)
+            for candidate in owned_scope:
+                if company.project(candidate) is not None:
+                    continue
+                info = catalog.get(candidate) or {}
+                company.projects.append(
+                    CompanyProject(
+                        project_id=candidate,
+                        name=info.get("project_name") or candidate,
+                        role="",
+                        include_children=candidate == project_id,
+                    )
+                )
+            if legacy is not None:
+                self._adopt_legacy_content(company, legacy, project_id)
+            saved = self.store.save(company)
+            self._event(
+                saved,
+                "company.created",
+                f"Project '{project_name}' took ownership of its company content",
+                actor=actor,
+                project_id=project_id,
+                adopted_from=legacy.id if legacy is not None else "",
+            )
+            logger.info(
+                "Project company created: %s (owner %s) at %s",
+                saved.id,
+                project_id,
+                self.store.company_dir(saved.id),
+            )
+            return saved
+
+    def _legacy_document_for(
+        self, project_id: str, project_path: str = ""
+    ) -> Optional[Company]:
+        """
+        Return the legacy document that still holds *project_id*'s content.
+
+        Used only to seed a newly created project container, so the content the
+        user already had is not lost when the installation-wide document stops
+        being the root.
+        """
+        candidates: List[Company] = []
+        for company_id in self._company_ids():
+            try:
+                company = self.store.load(company_id)
+            except Exception:  # pragma: no cover - defensive
+                continue
+            if company.status == "archived" or company.project_id == project_id:
+                continue
+            if self._clean(company.project_path) and project_path:
+                if os.path.abspath(self._clean(company.project_path)) == os.path.abspath(
+                    project_path
+                ):
+                    candidates.append(company)
+                    continue
+            if any(link.project_id == project_id for link in company.projects):
+                candidates.append(company)
+        if not candidates:
+            return None
+        candidates.sort(key=lambda company: (not company.is_default, company.id))
+        return candidates[0]
+
+    def _adopt_legacy_content(
+        self, target: Company, source: Company, project_id: str
+    ) -> List[str]:
+        """
+        Copy the project's share of *source* into *target*.
+
+        Only the content already scoped to the project is copied: a team or a
+        space that belongs to other projects stays where it is, which is what
+        keeps the adoption from widening the project's boundary.
+
+        Returns:
+            The kinds of content adopted (``teams``, ``spaces``, ``missions``).
+        """
+        adopted: List[str] = []
+        marker = f"adopted:{source.id}"
+        for team in source.teams:
+            project_ids = [self._clean(pid) for pid in (team.project_ids or [])]
+            if project_ids and project_id not in project_ids:
+                continue
+            if target.team(team.id) is not None:
+                continue
+            copy = team.model_copy(deep=True)
+            copy.id = team.id or new_id("team")
+            target.teams.append(copy)
+            adopted.append("teams")
+        for space in source.spaces:
+            project_ids = [self._clean(pid) for pid in (space.project_ids or [])]
+            if project_ids and project_id not in project_ids:
+                continue
+            if any(existing.id == space.id for existing in target.spaces):
+                continue
+            copy = space.model_copy(deep=True)
+            copy.id = space.id or new_id("space")
+            target.spaces.append(copy)
+            adopted.append("spaces")
+        for mission in source.missions:
+            if self._clean(mission.project_id) and mission.project_id != project_id:
+                continue
+            if any(existing.id == mission.id for existing in target.missions):
+                continue
+            copy = mission.model_copy(deep=True)
+            copy.id = mission.id or new_id("mission")
+            copy.project_id = project_id
+            target.missions.append(copy)
+            adopted.append("missions")
+        if adopted:
+            target.tags = sorted(set(list(target.tags or []) + [marker]))
+        return sorted(set(adopted))
 
     def list_companies(
         self,

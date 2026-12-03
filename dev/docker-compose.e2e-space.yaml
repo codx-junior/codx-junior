@@ -1,0 +1,126 @@
+# =============================================================================
+# codx-junior — CO-WORKING SPACE for end-to-end testing
+#
+#   ./dev/e2e-space.sh up          <- one command: builds the SPA if needed,
+#                                     seeds the two fixtures, starts the stack
+#                                     and waits until it is healthy
+#   docker compose -f dev/docker-compose.e2e-space.yaml --env-file <env> up -d
+#
+# A second, ISOLATED instance that runs the SAME checkout as the dev stack, so
+# two people can click through the real product together without touching the
+# instance that serves the team:
+#
+#   * api      <- the live checkout, bind mounted at the app path
+#   * web      <- nginx serving `client/dist` (the SPA built from the checkout),
+#                 NOT the Vite dev server: no dependency cache is shared with
+#                 the dev stack and every click hits a production-like server
+#   * projects <- its own tree, so isolation can be tested with unrelated
+#                 projects that the real installation never sees
+#   * state    <- its own settings / analytics / companies / logs
+#   * docker   <- the host socket, so workspaces, browser and computer
+#                 sessions (the "co-working" features) work inside it
+#
+# It is published through the bundled Traefik with Docker labels
+# (`codx.local=true` + the router labels below), which is exactly the contract
+# the dev stack uses: no Traefik file to edit, no restart of the proxy.
+#
+# Differences from dev/docker-compose.dev-shared.yaml, on purpose:
+#   - production process model (nginx + built SPA), so E2E exercises what ships
+#   - `CODX_JUNIOR_RUNTIME_PATH` is moved out of /tmp/codx-junior-runtime:
+#     locks and worker heartbeats are per installation, and sharing them makes
+#     two instances report each other's worker as offline
+#   - `PYTHONPYCACHEPREFIX` keeps __pycache__ out of the shared checkout
+#
+# Everything is overridable; the defaults are the e2e-space host layout.
+# =============================================================================
+name: codx-junior-e2e
+
+services:
+  codx-junior:
+    image: ${CODX_E2E_IMAGE:-codxjuniorai/codx-junior:dev}
+    container_name: ${CODX_E2E_CONTAINER:-codx-junior-e2e}
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+    environment:
+      # --- process model ---------------------------------------------------
+      CODX_JUNIOR_SKIP_INSTALL: "1"
+      CODX_JUNIOR_APPS: api
+      # Keep __pycache__ out of the shared checkout (see header).
+      PYTHONPYCACHEPREFIX: /tmp/pycache-e2e
+      # socket.io keeps its sessions in-process.
+      WEB_CONCURRENCY: "1"
+      ANONYMIZED_TELEMETRY: "False"
+
+      # --- container paths (fixed: host paths are only used by the mounts) --
+      CODX_JUNIOR_PATH: /home/codx-junior/codx-junior
+      # Project discovery scans the projects root, its PARENT and $HOME (see
+      # get_project_scan_roots). Both are moved into a dedicated subtree here:
+      # with the root at /home/codx-junior-projects the parent would be
+      # /home/codx-junior, which holds the mounted checkout, and the space would
+      # advertise the real installation's projects AND write to their .codx.
+      CODX_JUNIOR_PROJECTS_PATH: /home/codx-junior/projects/e2e
+      HOME: /home/codx-junior/projects
+      CODX_JUNIOR_CONFIG_FOLDER: /home/codx-junior/.codx-junior
+      CODX_JUNIOR_API_ANALYTICS_DATA_PATH: /home/codx-junior/analytics
+      CODX_JUNIOR_AI_RAW_LOG_PATH: /home/codx-junior/analytics/chats
+      CODX_JUNIOR_STATIC_FOLDER: /home/codx-junior/static
+      CODX_JUNIOR_API_LOGS_DATA_PATH: /home/codx-junior/api-logs
+      CODX_JUNIOR_CALENDAR_PATH: /home/codx-junior/calendar
+      CODX_JUNIOR_COMPANIES_PATH: /home/codx-junior/companies
+      CODX_SUPERVISOR_LOG_FOLDER: /var/log/codx-junior-supervisor
+      # Per-installation locks + worker heartbeats: never share them.
+      CODX_JUNIOR_RUNTIME_PATH: /tmp/codx-junior-runtime-e2e
+
+      CODX_JUNIOR_KNOWLEDGE_BACKEND: ${CODX_E2E_KNOWLEDGE_BACKEND:-lancedb}
+      CODX_JUNIOR_HIDDEN: "0"
+
+      # --- first admin (created on the first boot only) --------------------
+      CODX_JUNIOR_ADMIN_USER: ${CODX_E2E_ADMIN_USER:-admin}
+      # Leave this empty on a rebuild: the bootstrap only acts when BOTH a user
+      # and a secret are provided, and an existing account is never touched. The
+      # script (dev/e2e-space.sh) requires a value for a FRESH space only.
+      CODX_JUNIOR_ADMIN_PASSWORD: ${CODX_E2E_ADMIN_PASSWORD:-}
+      CODX_JUNIOR_ADMIN_EMAIL: ${CODX_E2E_ADMIN_EMAIL:-e2e@codx-junior.ai}
+
+      # --- AI provider -----------------------------------------------------
+      # The provider config and the encrypted vault are copied into this
+      # instance's settings folder; the vault key is what makes them readable,
+      # so it travels through the environment and is never written to disk.
+      CODX_JUNIOR_VAULT_KEY: ${CODX_JUNIOR_VAULT_KEY:-}
+
+    volumes:
+      # The live checkout: api/, scripts/, codx-junior/ come from here.
+      - ${CODX_E2E_SOURCE:-/data/dev/source}:/home/codx-junior/codx-junior
+      # The SPA built from that same checkout (`npm run build-only`).
+      - ${CODX_E2E_SOURCE:-/data/dev/source}/client/dist:/usr/share/codx-junior/client:ro
+      # Its own project tree: unrelated projects, for isolation testing.
+      # It lives one level deeper than the default on purpose (see HOME above).
+      - ${CODX_E2E_STATE:-/data/e2e-space}/projects:/home/codx-junior/projects/e2e
+      # Its own state.
+      - ${CODX_E2E_STATE:-/data/e2e-space}/settings:/home/codx-junior/.codx-junior
+      - ${CODX_E2E_STATE:-/data/e2e-space}/analytics:/home/codx-junior/analytics
+      - ${CODX_E2E_STATE:-/data/e2e-space}/static:/home/codx-junior/static
+      - ${CODX_E2E_STATE:-/data/e2e-space}/calendar:/home/codx-junior/calendar
+      - ${CODX_E2E_STATE:-/data/e2e-space}/companies:/home/codx-junior/companies
+      - ${CODX_E2E_STATE:-/data/e2e-space}/api-logs:/home/codx-junior/api-logs
+      - ${CODX_E2E_STATE:-/data/e2e-space}/logs:/var/log/codx-junior-supervisor
+      # Workspaces, browser and computer sessions ("co-working") need the socket.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    networks:
+      - codx-junior-internal
+
+    labels:
+      # Consumed by the bundled Traefik (providers.docker + this constraint).
+      codx.local: "true"
+      traefik.enable: "true"
+      traefik.docker.network: codx-junior-internal
+      traefik.http.routers.codx-junior-e2e.rule: Host(`${CODX_E2E_HOST:-e2e.codx-junior.ai}`)
+      traefik.http.routers.codx-junior-e2e.entrypoints: web
+      traefik.http.services.codx-junior-e2e.loadbalancer.server.port: "19981"
+
+networks:
+  codx-junior-internal:
+    name: codx-junior-internal
+    external: true

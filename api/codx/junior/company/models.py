@@ -1683,6 +1683,18 @@ class Company(BaseModel):
     name: str = Field(default="", description="Company name")
     slug: str = Field(default="", description="URL friendly unique name")
     description: str = Field(default="", description="What the company does")
+    project_id: str = Field(
+        default="",
+        description=(
+            "Owning project id: when set, this document is the project's own "
+            "content container (teams, missions, spaces, journal) and it is "
+            "stored inside <project_path>/.codx/company"
+        ),
+    )
+    project_path: str = Field(
+        default="",
+        description="Root folder of the owning project (empty for a global document)",
+    )
     mission: str = Field(default="", description="Why the company exists")
     vision: str = Field(default="", description="Where the company is going")
     values: List[str] = Field(default_factory=list, description="Operating values")

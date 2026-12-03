@@ -173,6 +173,7 @@ ASSISTANT_TOOL_NAMES = (
     "ticket_query",
     "web_search",
     "fetch_webpage",
+    "generate_page",
 )
 
 ASSISTANT_RULES = """## YOUR JOB AS THE CODx-JUNIOR ASSISTANT
@@ -201,7 +202,10 @@ projects). You can talk about the workspace and act on it.
   the 3-5 sentence recap and make the split explicit: what was really delivered
   versus what was only written down or never started, plus any failed turn and
   its reason. If the tool answers that there is no data, say that; never fill the
-  period with numbers of your own.
+  period with numbers of your own. Then OFFER the rich report: one short sentence
+  saying you can show/send it as a rich page. If the user says yes, render it with
+  `generate_page` and give the HTML report link (`/api/media/pages/<id>`), never a
+  PDF or a `print` door link.
 - For boards, columns, profiles and other platform management use `codx_api`
   (it runs as the signed-in user). Use `assistant_workspace` first for projects,
   task status and task create/update. If the destination board/column is not

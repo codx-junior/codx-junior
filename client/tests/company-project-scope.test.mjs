@@ -31,14 +31,17 @@ test('the company store exposes the projects the company defines', () => {
   )
 })
 
-test('the company shell reads the company-linked projects', () => {
-  assert.match(shell, /\$storex\.company\.linkedProjects/)
-  assert.match(shell, /\$storex\.company\.linkedProjectIds/)
+test('the shell lists the projects of the workspace scope, not a company catalogue', () => {
+  assert.match(shell, /\$storex\.workspace\.projectsInScope/)
   assert.doesNotMatch(shell, /companyProjectOptions/)
-  assert.doesNotMatch(shell, /onSelectProject/)
+  assert.doesNotMatch(
+    shell,
+    /\$storex\.company\.companies\)\s*\n/,
+    'the switcher never iterates a company catalogue'
+  )
 })
 
-test('security shows every company project, not one active project', () => {
+test('the security panel reads the whole scope of the project', () => {
   assert.doesNotMatch(
     security,
     /projectId: \{ type: String/,
@@ -47,8 +50,8 @@ test('security shows every company project, not one active project', () => {
   assert.doesNotMatch(security, /props\.projectId\b/)
   assert.match(
     security,
-    /api\.security\(props\.companyId\)/,
-    'the endpoint returns the company-wide project list'
+    /api\.security\(\)/,
+    'the endpoint returns the scope-wide project list, addressed by the bound workspace'
   )
 })
 

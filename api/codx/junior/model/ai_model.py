@@ -1,6 +1,6 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from enum import Enum
-from typing import Union, Optional, List
+from typing import Any, Union, Optional, List
 
 class AIProvider(BaseModel):
     name: Optional[str] = Field(default="", description="Provider name") 
@@ -52,9 +52,38 @@ class AIModelPrice(BaseModel):
 # Rebuild AIProvider so that the forward reference to AIModelPrice is resolved
 AIProvider.model_rebuild()
 
+
+def coerce_temperature(value: Any) -> Optional[float]:
+    """
+    Normalise a stored sampling temperature.
+
+    ``temperature`` is optional everywhere: most current models no longer accept
+    it, so a settings document may carry ``null`` (or a blank string written by
+    the UI when the field was cleared). Those values mean "do not send the
+    field" and are normalised to ``None`` instead of blowing up later with
+    ``float() argument must be a string or a real number, not 'NoneType'``.
+
+    Args:
+        value: Raw stored value (``None``, a number or a numeric string).
+
+    Returns:
+        The temperature as a float, or ``None`` when it is absent or not a
+        number.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    # A negative temperature is rejected by every provider: ignore it instead
+    # of forwarding a request the model will refuse.
+    return number if number >= 0 else None
+
 class AILLMModelSettings(BaseModel):
     temperature: Optional[float] = Field(default=1, description="Model temperature")
     context_length: Optional[int] = Field(default=0)
+
     merge_messages: Optional[bool] = Field(description="Flat conversation into a single message before sending to model", default=False)
     reasoning_effort: Optional[str] = Field(
         default=None,
@@ -71,6 +100,12 @@ class AILLMModelSettings(BaseModel):
             "When unset the provider default is used."
         )
     )
+
+    @field_validator("temperature", mode="before")
+    @classmethod
+    def _coerce_temperature(cls, value: Any) -> Optional[float]:
+        """Accept a missing/blank temperature: it means "do not send it"."""
+        return coerce_temperature(value)
     
 class AIEmbeddingModelSettings(BaseModel):
     vector_size: Optional[int] = Field(default=1536, description="Model vector size")
@@ -111,6 +146,13 @@ class AISettings(BaseModel):
     prompt_template: Optional[str] = Field(description="Model info", default="")
     context_length: Optional[int] = Field(default=0)
     temperature: Optional[float] = Field(default=0.8)
+
+    @field_validator("temperature", mode="before")
+    @classmethod
+    def _coerce_temperature(cls, value: Any) -> Optional[float]:
+        """Keep a stored ``null``/blank temperature as "not configured"."""
+        return coerce_temperature(value)
+
     vector_size: Optional[int] = Field(default=1536)
     chunk_size: Optional[int] = Field(default=8190)
     merge_messages: Optional[bool] = Field(default=False)

@@ -41,13 +41,23 @@ def test_fresh_installation_gets_a_default_company_with_every_project(manager):
     assert company.is_default is True
     assert company.slug == "codx-junior"
     assert company.name == "codx-junior"
-    assert [project.project_id for project in company.projects] == ["p-api", "p-web"]
-    assert company.auto_sync_projects is True
-    assert company.all_projects is True
-    assert all(project.include_children for project in company.projects)
+    # The project is the root: the default document mirrors nothing. Content is
+    # owned per project (`ensure_project_company`).
+    assert company.projects == []
+    assert company.auto_sync_projects is False
+    assert company.all_projects is False
 
 
-def test_default_company_is_idempotent_and_links_new_projects(manager, projects):
+def test_a_fresh_installation_owns_content_per_project(manager):
+    company = manager.ensure_project_company("p-web", project_name="Web")
+
+    assert company.is_default is False
+    assert company.project_id == "p-web"
+    assert [link.project_id for link in company.projects] == ["p-web"]
+    assert company.all_projects is False
+
+
+def test_the_default_document_is_idempotent_and_links_nothing(manager, projects):
     first = manager.ensure_default_company(actor="alice")
 
     # No duplicate company on a second call.
@@ -57,11 +67,8 @@ def test_default_company_is_idempotent_and_links_new_projects(manager, projects)
     projects.append({"project_id": "p-mobile", "project_name": "Mobile"})
     synced = manager.ensure_default_company(actor="alice")
 
-    assert [project.project_id for project in synced.projects] == [
-        "p-api",
-        "p-web",
-        "p-mobile",
-    ]
+    # A newly discovered project is owned by the project, never mirrored here.
+    assert synced.projects == []
 
 
 def test_list_companies_provisions_the_default_on_a_fresh_store(manager):
@@ -69,7 +76,7 @@ def test_list_companies_provisions_the_default_on_a_fresh_store(manager):
 
     assert len(companies) == 1
     assert companies[0]["is_default"] is True
-    assert companies[0]["project_ids"] == ["p-api", "p-web"]
+    assert companies[0]["project_ids"] == []
 
 
 def test_editing_the_project_list_stops_automatic_sync(manager, projects):

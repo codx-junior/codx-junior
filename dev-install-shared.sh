@@ -14,6 +14,9 @@
 #   image  codxjuniorai/codx-junior:dev   built from this checkout, once
 #   stack  codx-junior-dev                dev/docker-compose.dev-shared.yaml
 #   state  <checkout>/../codx-junior-dev  settings, analytics, logs (host paths)
+#   scratch <checkout>/../codx-junior-dev/tmp + /cache
+#          TMPDIR and the pip/npm/uv/XDG caches of the container live here, so
+#          nothing the stack writes ends up inside the shared checkout
 #
 # Options (environment equivalent in parentheses):
 #   --source PATH      checkout to mount          (default: this script's dir)
@@ -42,6 +45,9 @@
 #   --rebuild-all      stop, migrate ownership to the identity, rebuild the image
 #                      and recreate the container (an instance from before the
 #                      1000:1000 change needs this once)
+#   --clean-scratch    report the build/test scratch left in the checkout (tmp/,
+#                      .tmp/, __pycache__, .pytest_cache ...) and move it to a
+#                      sibling folder outside the repo (--yes to apply)
 #   -h, --help         this help
 #
 # One action migrates an instance that predates the 1000:1000 identity:
@@ -129,16 +135,12 @@ while [[ $# -gt 0 ]]; do
         --down)           ACTION=down; shift ;;
         --purge)          ACTION=purge; shift ;;
         --rebuild-all)    ACTION=rebuild; shift ;;
+        --clean-scratch)  ACTION=scratch; shift ;;
         --yes|-y)         ASSUME_YES=1; shift ;;
         -h|--help)        usage; exit 0 ;;
         *)                usage >&2; die "unknown option: $1" ;;
     esac
 done
-
-# --- preflight ---------------------------------------------------------------
-command -v docker >/dev/null 2>&1 || die "docker is not installed"
-docker info >/dev/null 2>&1 || die "the docker daemon is not running"
-docker compose version >/dev/null 2>&1 || die "the docker compose v2 plugin is required"
 
 SOURCE="${SOURCE:-$ROOT}"
 [[ -d "$SOURCE" ]] || die "source folder does not exist: $SOURCE"
@@ -148,11 +150,34 @@ for f in client/vite.config.ts scripts/run_api.sh set_env.sh supervisor.conf \
     [[ -e "$SOURCE/$f" ]] || die "not a codx-junior checkout (missing $f): $SOURCE"
 done
 
+# --- clean-scratch: a checkout-only action -----------------------------------
+# Handled before the docker preflight and before the instance folder is touched:
+# cleaning a checkout needs neither a running stack nor an instance.env, and it
+# must not create one just to report a few megabytes of __pycache__.
+# The checkout is bind-mounted, so tmp/, .tmp/, __pycache__ or a coredump
+# dropped by a test stay in the repo forever. They are gitignored, but they
+# still bloat git clients and editors. Report first; move with --yes.
+if [[ "$ACTION" == "scratch" ]]; then
+    SCRATCH_ARGS=(--root "$SOURCE" --dest "$(dirname "$SOURCE")/codx-junior-scratch")
+    if [[ "$ASSUME_YES" == "1" ]]; then
+        SCRATCH_ARGS+=(--apply)
+    else
+        SCRATCH_ARGS+=(--dry-run)
+    fi
+    exec bash "${ROOT}/scripts/clean_scratch.sh" "${SCRATCH_ARGS[@]}"
+fi
+
+# --- preflight ---------------------------------------------------------------
+command -v docker >/dev/null 2>&1 || die "docker is not installed"
+docker info >/dev/null 2>&1 || die "the docker daemon is not running"
+docker compose version >/dev/null 2>&1 || die "the docker compose v2 plugin is required"
+
 DEV_HOME="${DEV_HOME:-${CODX_DEV_HOME:-$(dirname "$SOURCE")/codx-junior-dev}}"
 ENV_FILE="$DEV_HOME/instance.env"
 
 # --status/--logs/--down/--purge operate on an instance that already exists:
-# do not create folders (or a default env file) for them.
+# do not create folders (or a default env file) for them. --clean-scratch was
+# handled above: it does not touch the instance at all.
 if [[ "$ACTION" != "install" && ! -f "$ENV_FILE" ]]; then
     die "no dev instance found (missing ${ENV_FILE}); run ./dev-install-shared.sh first"
 fi
@@ -262,6 +287,8 @@ env_set CODX_DEV_STATIC "$DEV_HOME/static"
 env_set CODX_DEV_SUPERVISOR_LOGS "$DEV_HOME/logs/supervisor"
 env_set CODX_DEV_API_FILE_LOGS "$DEV_HOME/logs/api"
 env_set CODX_DEV_SUPERVISORD_CONF "$DEV_DIR/supervisord.dev-shared.conf"
+env_set CODX_DEV_TMP "$DEV_HOME/tmp"
+env_set CODX_DEV_CACHE "$DEV_HOME/cache"
 env_set CODX_DEV_PORT "$PORT"
 env_set CODX_DEV_API_PORT "$API_PORT"
 env_set CODX_DEV_BIND "$BIND"
@@ -280,7 +307,8 @@ env_set CODX_JUNIOR_ADMIN_EMAIL "$ADMIN_EMAIL"
 mkdir -p \
     "$DEV_HOME/settings" "$DEV_HOME/analytics/chats" "$DEV_HOME/api-logs" \
     "$DEV_HOME/calendar" "$DEV_HOME/companies" "$DEV_HOME/static/uploads" \
-    "$DEV_HOME/logs/supervisor" "$DEV_HOME/logs/api"
+    "$DEV_HOME/logs/supervisor" "$DEV_HOME/logs/api" \
+    "$DEV_HOME/tmp" "$DEV_HOME/cache"
 
 compose() {
     local files=(-f "${DEV_DIR}/docker-compose.dev-shared.yaml")
@@ -406,6 +434,25 @@ fi
 if [[ "$ACTION" == "rebuild" ]]; then
     log "Rebuilding the dev stack for identity ${IDENTITY_UID}:${IDENTITY_GID}"
 
+    # The bind mount is resolved by the DAEMON, so the source has to be a path
+    # the daemon knows. The usual mistake is running this from inside the dev
+    # container: there ${SOURCE} is /home/codx-junior/codx-junior, a path the
+    # daemon does not have, and the recreated stack would mount nothing.
+    MOUNTED="$(docker inspect "$CONTAINER" \
+        --format '{{range .Mounts}}{{if eq .Destination "/home/codx-junior/codx-junior"}}{{.Source}}{{end}}{{end}}' \
+        2>/dev/null || true)"
+    if [[ -n "$MOUNTED" && "$MOUNTED" != "$SOURCE" ]]; then
+        here_id="$(stat -c '%d:%i' "$SOURCE" 2>/dev/null || true)"
+        there_id="$(stat -c '%d:%i' "$MOUNTED" 2>/dev/null || true)"
+        if [[ -z "$here_id" || -z "$there_id" || "$here_id" != "$there_id" ]]; then
+            warn "the running container mounts ${MOUNTED}, not ${SOURCE}"
+            die "the daemon resolves the bind path: run this on the Docker host with --source ${MOUNTED}"
+        fi
+        warn "${SOURCE} and ${MOUNTED} are the same folder; using ${MOUNTED} for the bind mount"
+        SOURCE="$MOUNTED"
+        env_set CODX_DEV_SOURCE "$SOURCE"
+    fi
+
     log "1/5 stopping the stack"
     compose down --remove-orphans || true
 
@@ -501,6 +548,9 @@ cat <<DONE
             -> /home/codx-junior-projects
    State    ${DEV_HOME}
             settings, analytics, api-logs, calendar, companies, static, logs
+   Scratch  ${DEV_HOME}/tmp + ${DEV_HOME}/cache
+            TMPDIR and the pip/npm/uv caches: outside the mounted checkout
+            audit: ${ROOT}/dev-install-shared.sh --clean-scratch
    Identity ${IDENTITY_UID}:${IDENTITY_GID}
             the container does not run as root (CODX_UID/CODX_GID else 1000:1000)
 

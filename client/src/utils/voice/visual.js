@@ -12,10 +12,11 @@
  *
  * Two rules keep the decision honest:
  *
- * 1. **Availability first.** The server rejects a requested profile that does
- *    not exist (`profile '<x>' not found`), so routing only happens when the
- *    profile is listed by the project. When the list is unknown, nothing is
- *    routed.
+ * 1. **Availability first.** The call keeps answering even when a pinned
+ *    profile is unknown here (the server falls back to the chat's own profile),
+ *    but a name the project does not list is never sent: routing only happens
+ *    when the profile is listed by the project. When the list is unknown,
+ *    nothing is routed.
  * 2. **An explicit role choice is respected.** A *visual* request always wins
  *    (the user asked for a deck, that is what they want now); an implicit one
  *    (a board status, "show me") only routes while the call has no pinned
@@ -168,6 +169,39 @@ export function canRouteProfile(profile, available) {
 }
 
 /**
+ * A pinned profile that is safe to send with the turn.
+ *
+ * A call can be pinned to a profile this project does not list (the chat came
+ * from another project, the profile was renamed or deleted). Sending that name
+ * made the server fail the whole turn, so it is dropped instead: the turn then
+ * inherits the chat's own profile. An unknown list keeps the caller's choice,
+ * because there is nothing better to compare it with.
+ *
+ * @param {string} profile
+ * @param {Array<string|{name?: string}>|null} available
+ * @returns {string} the name to send, '' to inherit the chat's profile.
+ */
+export function knownProfile(profile, available) {
+  const name = String(profile || '').trim().replace(/^@/, '')
+  if (!name) return ''
+  const names = availableProfileNames(available)
+  if (!names.length) return name
+  return names.includes(name) ? name : ''
+}
+
+/**
+ * Profile to request for this turn: the routed one, else the pinned one.
+ *
+ * @param {{turnProfile?: string, profile?: string, available?: Array|string[]|null}} [options]
+ * @returns {string} profile name, '' to let the server use the chat's profile.
+ */
+export function requestProfileFor({ turnProfile = '', profile = '', available = null } = {}) {
+  const routed = String(turnProfile || '').trim().replace(/^@/, '')
+  if (routed) return routed
+  return knownProfile(profile, available)
+}
+
+/**
  * Profile that answers this turn ('' means "keep the call's profile").
  *
  * @param {{text?: string, profile?: string, available?: Array|string[]|null}} [options]
@@ -207,7 +241,9 @@ export default {
   availableProfileNames,
   canRouteProfile,
   isVisualProfile,
+  knownProfile,
   normalizeUtterance,
+  requestProfileFor,
   turnProfileFor,
   visualIntent,
   visualRoute

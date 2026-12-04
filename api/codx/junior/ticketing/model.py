@@ -143,6 +143,39 @@ TICKET_ACTION_STATUS = "status"
 TICKET_ACTION_ABANDONED = "abandoned"
 TICKET_ACTION_UPDATED = "updated"
 
+# ── Requester notification ───────────────────────────────────────────────────
+# The requester declares WHEN it places the ticket how it wants to be told that
+# the target closed it. The contract lives on the ticket chat (owned by the
+# target), so both sides read the same declaration; the acknowledgement belongs
+# to the requester, which applies it inside its OWN project. This is how a task
+# waits for a ticket ("continue when the ticket is done") without the target ever
+# writing in another project's control plane.
+TICKET_NOTIFY_NONE = "none"
+TICKET_NOTIFY_COMMENT = "comment"
+TICKET_NOTIFY_RESUME = "resume"
+
+TICKET_NOTIFY_MODES = [
+    TICKET_NOTIFY_NONE,
+    TICKET_NOTIFY_COMMENT,
+    TICKET_NOTIFY_RESUME,
+]
+
+# Statuses a notification can watch. ``done`` is the delivery, ``declined`` the
+# refusal and ``abandoned`` the withdrawal; ``accepted`` is opt-in (the target
+# took the request, nothing was delivered yet).
+TICKET_NOTIFY_STATUSES = [
+    TICKET_STATUS_ACCEPTED,
+    TICKET_STATUS_DECLINED,
+    TICKET_STATUS_DONE,
+    TICKET_STATUS_ABANDONED,
+]
+
+# Default: tell the requester how it ENDED (delivered or refused).
+TICKET_NOTIFY_DEFAULT_STATUSES = [
+    TICKET_STATUS_DONE,
+    TICKET_STATUS_DECLINED,
+]
+
 # Which side of a ticket a caller is on.
 TICKET_SIDE_SOURCE = "outgoing"
 TICKET_SIDE_TARGET = "incoming"
@@ -698,6 +731,150 @@ class ChatTicketEvent(BaseModel):
     note: Optional[str] = Field(default=None, description="Human readable reason")
 
 
+class TicketNotify(BaseModel):
+    """
+    How the requester wants to be told that the ticket moved.
+
+    The block is declared by the SOURCE project when it places the ticket and
+    lives on the ticket chat (owned by the target), so both sides read the same
+    contract and the target can record the delivery without ever writing into
+    the requester's control plane. Deciding what to do with the outcome (and
+    marking it acknowledged) is the requester's business.
+
+    Modes:
+        ``none``: nothing is notified (default).
+        ``comment``: the outcome is appended as a message to :attr:`chat_id`, a
+            task/chat of the requester project.
+        ``resume``: like ``comment`` and the task is put back to work — an
+            ``onhold``/``rejected`` task becomes ``todo`` and :attr:`wake_at` is
+            set so an autonomous agent continues it. This is the "add a
+            dependency and continue when the ticket is done" flow.
+    """
+
+    mode: str = Field(
+        default=TICKET_NOTIFY_NONE,
+        description="none | comment | resume (see TICKET_NOTIFY_MODES)",
+    )
+    statuses: List[str] = Field(
+        default_factory=lambda: list(TICKET_NOTIFY_DEFAULT_STATUSES),
+        description="Statuses that fire the notification (see TICKET_NOTIFY_STATUSES)",
+    )
+    chat_id: Optional[str] = Field(
+        default=None,
+        description="Task/chat of the REQUESTER project the outcome is delivered to",
+    )
+    note: Optional[str] = Field(
+        default=None, description="Extra context the requester wants with the outcome"
+    )
+    wake_at: Optional[str] = Field(
+        default=None,
+        description=(
+            "Alarm clock set on the task when mode is 'resume' (ISO instant or a "
+            "relative expression). Empty means 'now'."
+        ),
+    )
+    requested_by: Optional[str] = Field(
+        default=None, description="User/agent that declared the notification"
+    )
+    requested_at: str = Field(default_factory=now_iso)
+    delivered_status: Optional[str] = Field(
+        default=None, description="Status that fired the notification"
+    )
+    delivered_at: Optional[str] = Field(
+        default=None, description="When the target recorded the notification"
+    )
+    acknowledged_at: Optional[str] = Field(
+        default=None, description="When the requester consumed the notification"
+    )
+    acknowledged_by: Optional[str] = Field(
+        default=None, description="Who consumed it"
+    )
+
+    def normalized(self) -> "TicketNotify":
+        """
+        Clamp the mode and the watched statuses to the supported values.
+
+        A ``comment``/``resume`` contract without a ``chat_id`` cannot be
+        delivered anywhere, so it degrades to ``none`` instead of failing the
+        ticket.
+
+        Returns:
+            The same instance, normalised.
+
+        Raises:
+            ValueError: When the mode is not one of :data:`TICKET_NOTIFY_MODES`.
+        """
+        mode = str(self.mode or "").strip().lower() or TICKET_NOTIFY_NONE
+        if mode not in TICKET_NOTIFY_MODES:
+            raise ValueError(
+                f"unknown notify mode '{self.mode}'. "
+                f"Available: {', '.join(TICKET_NOTIFY_MODES)}"
+            )
+        wanted: List[str] = []
+        for status in self.statuses or TICKET_NOTIFY_DEFAULT_STATUSES:
+            normalized = normalize_status(status)
+            if (
+                normalized
+                and normalized in TICKET_NOTIFY_STATUSES
+                and normalized not in wanted
+            ):
+                wanted.append(normalized)
+        self.mode = mode
+        self.statuses = wanted or list(TICKET_NOTIFY_DEFAULT_STATUSES)
+        self.chat_id = str(self.chat_id or "").strip() or None
+        self.wake_at = str(self.wake_at or "").strip() or None
+        self.note = str(self.note or "").strip() or None
+        if self.mode != TICKET_NOTIFY_NONE and not self.chat_id:
+            self.mode = TICKET_NOTIFY_NONE
+        return self
+
+    @property
+    def active(self) -> bool:
+        """Return ``True`` when the contract actually notifies something."""
+        return self.mode != TICKET_NOTIFY_NONE
+
+    def watches(self, status: Optional[str]) -> bool:
+        """
+        Return ``True`` when *status* fires this notification.
+
+        Args:
+            status: Status to test.
+
+        Returns:
+            ``True`` for an active contract watching that status.
+        """
+        return self.active and normalize_status(status) in self.statuses
+
+    def mark_delivered(self, status: Optional[str]) -> None:
+        """Record (once) the status that fired the notification."""
+        if self.delivered_at:
+            return
+        self.delivered_status = normalize_status(status)
+        self.delivered_at = now_iso()
+
+    def mark_acknowledged(self, by: Optional[str] = None) -> None:
+        """Record that the requester consumed the notification."""
+        self.acknowledged_at = now_iso()
+        self.acknowledged_by = str(by or "").strip() or None
+
+    @property
+    def pending(self) -> bool:
+        """Return ``True`` when the requester still has to consume it."""
+        return bool(self.active and self.delivered_at and not self.acknowledged_at)
+
+    def summary(self) -> str:
+        """
+        Return a one-line description of the contract.
+
+        Returns:
+            ``"notify <mode> on <statuses> → <chat>"`` or ``"no notification"``.
+        """
+        if not self.active:
+            return "no notification"
+        where = f" -> {self.chat_id}" if self.chat_id else ""
+        return f"notify {self.mode} on {', '.join(self.statuses)}{where}"
+
+
 class ChatTicket(BaseModel):
     """
     Ticketing data attached to a ticket chat (``Chat.ticket``).
@@ -750,6 +927,22 @@ class ChatTicket(BaseModel):
             "Autonomous work declaration/state of the ticket. None means the "
             "ticket is handled manually; an enabled block makes the target "
             "project work it until the validation gate is green."
+        ),
+    )
+    notify: Optional[TicketNotify] = Field(
+        default=None,
+        description=(
+            "Notification contract declared by the requester: which statuses "
+            "must reach it back and where. None means no notification."
+        ),
+    )
+    requested_profiles: List[str] = Field(
+        default=[],
+        description=(
+            "Profiles the REQUESTER suggested. Isolation: they are recorded as "
+            "a suggestion only and are never applied to the target's "
+            "``Chat.profiles``; the target project decides with which of its "
+            "own profiles the ticket is worked."
         ),
     )
 

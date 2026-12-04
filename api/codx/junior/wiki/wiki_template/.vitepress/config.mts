@@ -1,5 +1,6 @@
 import config from './config.json' with {type: 'json'};
 import { defineConfig } from 'vitepress'
+import { curateSidebar } from '../scripts/sidebar_curation.mjs'
 
 const {
   project: {
@@ -20,6 +21,11 @@ if (repository) {
 // The generated wiki is deployable as its own website. `base` is written by
 // the site builder (`/` for standalone deployments, a sub-path when hosted
 // under codx-junior).
+//
+// `sidebar` is the raw generated tree; `curateSidebar` is the public-navigation
+// rule of `scripts/sidebar_curation.mjs`. The build and `scripts/check_site.mjs`
+// import the same module, so the guard can never disagree with what is
+// published. Internal pages stay in the tree and remain reachable by URL.
 export default defineConfig({
   title,
   description,
@@ -32,7 +38,7 @@ export default defineConfig({
     search: { provider: 'local' },
     logo: icon,
     nav: [{ text: 'Home', link: '/' }],
-    sidebar,
+    sidebar: curateSidebar(sidebar),
     socialLinks
   }
 })

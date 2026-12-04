@@ -35,7 +35,7 @@ const TABS = {
       {
         name: 'project_icon',
         title: 'Project icon',
-        help: 'URL of the image shown in the project list and in the navigation. An empty value renders the cube icon.'
+        help: 'Image shown in the project list and in the navigation: a URL or the path of a file inside the project. Use the folder button to pick the file from the project tree; a path is stored relative to the project, so the icon keeps working when the project folder moves. An empty value renders the cube icon.'
       },
       {
         name: 'project_path',
@@ -282,13 +282,13 @@ const TABS = {
     notes: []
   },
   danger: {
-    label: 'Danger Zone',
-    intro: 'Irreversible actions.',
+    label: 'Delete',
+    intro: 'Remove this project from the platform.',
     fields: [
       {
         name: 'delete_project',
         title: 'Delete project',
-        help: 'Removes the project from the platform. The confirmation is required twice on purpose: the first click only arms the button.'
+        help: 'Removes the project from the platform: its control plane (chats, boards, profiles, knowledge and its settings) is deleted and the project disappears from every list. The confirmation is required twice on purpose: the first click only arms the button.'
       }
     ],
     notes: [
@@ -296,6 +296,12 @@ const TABS = {
         title: 'The code is not deleted',
         body:
           'Deleting a project removes its control plane and its registration. The files on disk are left untouched.'
+      },
+      {
+        title: 'The project is gone immediately',
+        body:
+          'The project leaves the catalogue as soon as the deletion finishes, so the project list and every selector '
+          + 'stop offering it without a reload. Adding the folder again creates a fresh project with new chats and boards.'
       }
     ]
   }

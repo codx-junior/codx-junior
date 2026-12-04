@@ -19,6 +19,12 @@ Nothing here executes an AI turn. Starting the turn stays on the existing
 socket path (``codx-junior-chat``), so a harness session has the same crash
 recovery, cancellation, budget and streaming behavior as every other chat.
 
+Naming warning: a harness **session** (this module, `HarnessModeView`) is NOT the
+board-native orchestration **run** (`codx/junior/orchestration`, `HarnessView`,
+``orchestrator``/``delegate`` tools, ``run_id``), which splits a request into
+plan steps executed in parallel in the background. See
+``api/docs/harness-and-orchestration.md``.
+
 Made with ❤️ by codx-junior
 """
 

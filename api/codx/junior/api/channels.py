@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, Request
 from starlette.concurrency import run_in_threadpool
 
+from codx.junior.channels.jobs import ChannelJobManager, decide_background
 from codx.junior.channels.manager import ChannelError, ChannelManager
 from codx.junior.channels.meetings import start_channel_meeting
 from codx.junior.security.user_management import get_optional_authenticated_user
@@ -252,4 +253,116 @@ async def start_channel_meet(chat_id: str, request: Request):
         return _error(ex)
     except Exception as ex:  # noqa: BLE001
         logger.exception("start_channel_meet failed: %s", ex)
+        return _error(ex, 500)
+
+
+# ---------------------------------------------------------------------------
+# Background delegation of long requests
+# ---------------------------------------------------------------------------
+def _job_manager(request: Request, chat_id: str):
+    """Return ``(ChannelJobManager, chat)`` for the channel *chat_id*."""
+    manager, chat = _resolve_channel_manager(request, chat_id)
+    return (
+        ChannelJobManager(manager.chat_manager, settings=manager.settings),
+        chat,
+    )
+
+
+@router.post("/{chat_id}/dispatch")
+async def dispatch_channel_request(request: Request, chat_id: str):
+    """
+    Decide whether a channel request is answered in line or delegated.
+
+    A channel is a group conversation: a long request used to block every
+    member behind it. This endpoint runs the heuristic of
+    :func:`codx.junior.channels.jobs.decide_background` and, when the request
+    is long, creates a background task plus an INDICATOR message in the
+    channel (it carries the job id and its status).
+
+    Expected JSON payload::
+
+        {"message": "Refactoriza el módulo de auth y ejecuta los tests",
+         "force": false}          # optional: true = background, false = inline
+
+    Returns:
+        ``{"success": true, "mode": "inline"|"background",
+        "decision": {...}, "job": {...}|null}``
+
+    The caller MUST send the message to the channel when ``mode='inline'``
+    and MUST NOT start a turn when ``mode='background'`` (the delegated task
+    answers, the channel only shows the card).
+    """
+    try:
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001 - the message may come in the query
+            data = {}
+        message = str(
+            data.get("message")
+            or data.get("prompt")
+            or request.query_params.get("message")
+            or ""
+        ).strip()
+        if not message:
+            return _error(ValueError("'message' is required"))
+
+        manager, chat = await run_in_threadpool(_job_manager, request, chat_id)
+        decision = decide_background(message)
+        force = data.get("force")
+        mode, job = await run_in_threadpool(
+            manager.submit,
+            chat,
+            message,
+            user=_actor(request),
+            decision=decision,
+            force=force if isinstance(force, bool) else None,
+        )
+        return {
+            "success": True,
+            "mode": mode,
+            "decision": decision.to_payload(),
+            "job": job.to_payload() if job else None,
+        }
+    except ChannelError as ex:
+        return _error(ex, 404)
+    except ValueError as ex:
+        return _error(ex)
+    except Exception as ex:  # noqa: BLE001
+        logger.exception("dispatch_channel_request failed: %s", ex)
+        return _error(ex, 500)
+
+
+@router.get("/{chat_id}/jobs")
+async def list_channel_jobs(request: Request, chat_id: str):
+    """
+    Background delegations of a channel, newest first.
+
+    Each entry carries its ``id`` (the identifier shown in the channel), its
+    ``status`` (``queued``/``running``/``done``/``error``), the ``task_id`` of
+    the delegated chat and the ``result`` once it finished.
+    """
+    try:
+        manager, _chat = await run_in_threadpool(_job_manager, request, chat_id)
+        jobs = await run_in_threadpool(manager.jobs, chat_id)
+        return {"success": True, "jobs": [job.to_payload() for job in jobs]}
+    except ChannelError as ex:
+        return _error(ex, 404)
+    except Exception as ex:  # noqa: BLE001
+        logger.exception("list_channel_jobs failed: %s", ex)
+        return _error(ex, 500)
+
+
+@router.get("/{chat_id}/jobs/{job_id}")
+async def get_channel_job(request: Request, chat_id: str, job_id: str):
+    """One background delegation of the channel, with its result and answer."""
+    try:
+        manager, _chat = await run_in_threadpool(_job_manager, request, chat_id)
+        job = await run_in_threadpool(manager.job, chat_id, job_id)
+        if job is None:
+            return _error(ChannelError(f"Job '{job_id}' not found"), 404)
+        return {"success": True, "job": job.to_payload()}
+    except ChannelError as ex:
+        return _error(ex, 404)
+    except Exception as ex:  # noqa: BLE001
+        logger.exception("get_channel_job failed: %s", ex)
         return _error(ex, 500)

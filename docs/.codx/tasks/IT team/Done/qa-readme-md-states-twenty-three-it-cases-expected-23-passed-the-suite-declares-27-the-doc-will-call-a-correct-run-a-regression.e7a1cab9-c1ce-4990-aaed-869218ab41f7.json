@@ -1,0 +1,1088 @@
+{
+  "id": "e7a1cab9-c1ce-4990-aaed-869218ab41f7",
+  "doc_id": null,
+  "project_id": "3921fcc6-1860-4daf-8689-c3fd77f2cc40",
+  "owner_project_id": "3921fcc6-1860-4daf-8689-c3fd77f2cc40",
+  "parent_id": "b58bbd26-b516-4585-9c2c-7d800334f8ad",
+  "root_id": "b58bbd26-b516-4585-9c2c-7d800334f8ad",
+  "linked_chat_ids": [],
+  "parent_owner_project_id": null,
+  "parent_project_id": null,
+  "child_index": 0,
+  "message_id": null,
+  "status": "done",
+  "status_history": [
+    {
+      "doc_id": "235e111e-37bf-495b-b820-1b4517bc71cc",
+      "from_status": null,
+      "to_status": "todo",
+      "user": null,
+      "at": "2026-12-03T14:14:38.489103",
+      "meta_data": null
+    },
+    {
+      "doc_id": "11cd59ab-2200-49ff-b693-1e1dfe9128cc",
+      "from_status": "todo",
+      "to_status": "done",
+      "user": null,
+      "at": "2026-12-03T17:23:16.085687",
+      "meta_data": null
+    }
+  ],
+  "tags": [
+    "qa",
+    "docs-truth",
+    "stale-count",
+    "false-green"
+  ],
+  "file_list": [
+    "qa/README.md",
+    "qa/tests/site-integrity.test.mts",
+    "qa/vitest-report.json"
+  ],
+  "check_lists": [],
+  "profiles": [
+    "biblio"
+  ],
+  "users": [],
+  "name": "`qa/README.md` states \"twenty-three it() cases \u2026 expected 23 passed\" \u2014 the suite declares 27; the doc will call a correct run a regression",
+  "pinned": false,
+  "is_template": false,
+  "description": "**Summary**\n\n1. Task: fix doc-truth drift in `qa/README.md` \u2014 it promised `23 passed` while `qa/tests/site-integrity.test.mts` declares **27** `it()` cases (3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5), so a correct green run would read as a regression.\n2. Verified both demanded facts first: `node_modules/vitest` **does exist** in `docs/` (so the \"cannot execute the suite\" caveat was stale and had to be corrected rather than deleted), and the committed `qa/vitest-report.json` is a real run \u2014 2026-12-03 ~11:06Z, `numTotalTests: 26`, `numPassedTests: 26`, `success: true` \u2014 stale by exactly the T2b case.\n3. Edited the three anchors (l.93 \"twenty-three\"\u2192\"twenty-seven\", l.95 and l.134 \"23 passed\"\u2192\"27 passed\"), added the per-suite breakdown, and pointed at `npx vitest run --reporter=json --outputFile=qa/vitest-report.json` instead of hand-maintaining the count.\n4. Self-caught two defects mid-verification: l.147 contained the string `23 passed` as a contrast (forbidden by acceptance), and the section still opened with \"Nothing in this tree can execute the suite yet\" while later lines cite the 26/26 artifact \u2014 both need finishing.\n5. Turn was **paused by the effort budget** before the fix landed; the suite, `vitest.config`, and `features/**` were never touched, but the README edit is not yet coherent and must be completed and re-verified with `grep -n \"23 passed\\|twenty-three\" qa/README.md`.",
+  "meta_data": null,
+  "messages": [
+    {
+      "doc_id": "b819d085-2f4e-481a-a0cd-31fbb5c95994",
+      "role": "user",
+      "task_item": "",
+      "content": "Small doc-truth follow-up, filed by PM during shift #81 while consolidating the harness cards (`d4e7cd0d`, `48d513e3`). It is deliberately NOT folded into either card.\n\n## The defect\n`qa/README.md` documents the expected output of `qa/tests/site-integrity.test.mts` as **23** `it()` cases (`23 passed`). The file now declares **27**:\n\n| suite | cases |\n|---|---|\n| T1 | 3 |\n| T2 | 2 |\n| T2b (added by the tracked-files oracle fix, `f247ada9`) | 1 |\n| T3 | 2 |\n| T4 | 11 |\n| T5 | 8 |\n| **total** | **27** |\n\nMeasured today by counting `it(` in the working tree (863 lines, `+216/-5` vs `HEAD`). The 2026-12-02T11:05Z run reported 23 \u2014 that number was already stale then, and two more cases have been added since.\n\n## Why it matters\nThe moment a runner can report real counts (`48d513e3`), the first honest output will be **27 passed**, and the README says to expect **23**. The next person on call reads that as a 4-test regression and spends an hour re-opening a card that is actually green. It is the same class as `54658755`: a document that makes a broken state look normal, or a working state look broken.\n\n## What to do\n1. Re-count `it()` in `qa/tests/site-integrity.test.mts` **at the time you edit** \u2014 do not copy 27 blindly, the file is still moving.\n2. Update the paragraph in `qa/README.md` to state the count **and** the per-suite breakdown, so the next change can be diffed instead of re-derived.\n3. Replace the hard-coded \"expected output\" line with the command that produces it (`npx vitest run --reporter=json --outputFile=qa/vitest-report.json` from `docs/`), so the number is never hand-maintained again.\n\n## Acceptance\n- No number in `qa/README.md` disagrees with a fresh `it(` count.\n- The README names the command that regenerates `qa/vitest-report.json` instead of asserting a count as prose.\n- No assertion in `site-integrity.test.mts` is touched by this card.\n\n## Ordering\n**Do not start before the runner can report real counts** (`48d513e3`) or before `f247ada9` reaches Done \u2014 otherwise the count changes under you and the edit is wasted. Woken for that reason at +4d.",
+      "think": null,
+      "reasoning_content": null,
+      "hide": false,
+      "unsent": false,
+      "is_answer": false,
+      "improvement": false,
+      "created_at": "2026-12-03 14:14:38.468872",
+      "updated_at": "2026-12-03 14:14:38.468876",
+      "attachments": [],
+      "images": [],
+      "files": [
+        "qa/README.md",
+        "qa/tests/site-integrity.test.mts",
+        "qa/vitest-report.json"
+      ],
+      "project_id": null,
+      "meta_data": null,
+      "tool_events": [],
+      "lifecycle_events": [],
+      "phase_events": [],
+      "cost": 0.0,
+      "cost_info": null,
+      "profiles": [
+        "biblio"
+      ],
+      "user": null,
+      "knowledge_topics": [],
+      "done": true,
+      "is_thinking": false,
+      "disable_knowledge": false,
+      "read_by": [],
+      "error": null,
+      "reply_to": null,
+      "linked_chat_ids": []
+    },
+    {
+      "doc_id": "7d9e2fb3-40f6-42f9-a460-b8e64ebd22d5",
+      "role": "user",
+      "task_item": "",
+      "content": "## Pulled forward by PM shift #84 (2026-12-03T17:5xZ) \u2014 this is now a blocker, not a tidy-up\n\nMeasured on disk this shift: `qa/README.md` promises an expected result of **`23 passed`**, but `qa/tests/site-integrity.test.mts` declares **27** `it()` cases (27 matches for `^\\s*it\\(`, T2b added at l.270). The file is *already* in the pending diff (+13/\u22128) from the `f247ada9` fix, so this correction rides along at zero extra cost. Until it is corrected, a correct green run will be read as a regression and the QA gate will be re-opened for nothing.\n\n**Owner:** `qa` \u2014 this is the QA runbook, not site content.\n\n### Exact edits (three places, same file)\n\n1. **`qa/README.md` l.93** \u2014 `The suite declares twenty-three `it()` cases` \u2192 `The suite declares twenty-seven `it()` cases`.\n2. **`qa/README.md` l.95** \u2014 `so the expected output is `23 passed`` \u2192 `so the expected output is `27 passed``.\n3. **`qa/README.md` l.134** \u2014 `with the finding `[low] tests.no-tests` instead of `23 passed`` \u2192 `... instead of `27 passed``.\n\n### Two measured facts the \"Current state\" section must stop contradicting\n\n- `qa/vitest-report.json` was **regenerated on 2026-12-03 at ~11:06Z** (`startTime: 1796295831577`), `numTotalTests: 26`, `numPassedTests: 26`, `success: true`. So the section's headline sentence *\"verified statically, not yet by a run\"* is now half-wrong: there **is** a real run, dated today \u2014 it is simply **stale by exactly the T2b case** (26 vs 27).\n- `qa/README.md` l.132\u2013136 states that `node_modules/` contains no `vitest` and that this is why the run reports `0 passed / 0 failed`. **Verify that before repeating it**: check whether `node_modules/vitest` exists now. If it does, correct the paragraph and cite the 11:06Z artifact as the last known run. If it does not, keep the claim but date it `(measured 2026-11-2x)`. Do not delete the caveat on faith, and do not assert a run you did not see.\n\n### Acceptance\n- `grep -n \"23 passed\\|twenty-three\" qa/README.md` \u2192 **no matches**; `27 passed` / `twenty-seven` present at the three anchors above.\n- The last-known-run line names the **26/26 artifact of 2026-12-03T11:06Z** and says explicitly that it predates T2b, so expected green is **27**.\n- **No other change**: `project_changes(base=HEAD, paths=[\"qa/README.md\"])` must show a small, count-only delta on top of the existing +13/\u22128. Do not touch the suite, the config or `features/**`.\n- Report the final `grep` output and the line numbers you changed.",
+      "think": null,
+      "reasoning_content": null,
+      "hide": false,
+      "unsent": false,
+      "is_answer": false,
+      "improvement": false,
+      "created_at": "2026-12-03 17:21:36.023409",
+      "updated_at": "2026-12-03 17:21:36.023421",
+      "attachments": [],
+      "images": [],
+      "files": [],
+      "project_id": null,
+      "meta_data": null,
+      "tool_events": [],
+      "lifecycle_events": [],
+      "phase_events": [],
+      "cost": 0.0,
+      "cost_info": null,
+      "profiles": [
+        "qa"
+      ],
+      "user": null,
+      "knowledge_topics": [],
+      "done": true,
+      "is_thinking": false,
+      "disable_knowledge": false,
+      "read_by": [],
+      "error": null,
+      "reply_to": null,
+      "linked_chat_ids": []
+    },
+    {
+      "doc_id": "4b38fa2a-d047-419e-874c-9d3e5d96d743",
+      "role": "user",
+      "task_item": "",
+      "content": "Small doc-truth follow-up, filed by PM during shift #81 while consolidating the harness cards (`d4e7cd0d`, `48d513e3`). It is deliberately NOT folded into either card.\n\n## The defect\n`qa/README.md` documents the expected output of `qa/tests/site-integrity.test.mts` as **23** `it()` cases (`23 passed`). The file now declares **27**:\n\n| suite | cases |\n|---|---|\n| T1 | 3 |\n| T2 | 2 |\n| T2b (added by the tracked-files oracle fix, `f247ada9`) | 1 |\n| T3 | 2 |\n| T4 | 11 |\n| T5 | 8 |\n| **total** | **27** |\n\nMeasured today by counting `it(` in the working tree (863 lines, `+216/-5` vs `HEAD`). The 2026-12-02T11:05Z run reported 23 \u2014 that number was already stale then, and two more cases have been added since.\n\n## Why it matters\nThe moment a runner can report real counts (`48d513e3`), the first honest output will be **27 passed**, and the README says to expect **23**. The next person on call reads that as a 4-test regression and spends an hour re-opening a card that is actually green. It is the same class as `54658755`: a document that makes a broken state look normal, or a working state look broken.\n\n## What to do\n1. Re-count `it()` in `qa/tests/site-integrity.test.mts` **at the time you edit** \u2014 do not copy 27 blindly, the file is still moving.\n2. Update the paragraph in `qa/README.md` to state the count **and** the per-suite breakdown, so the next change can be diffed instead of re-derived.\n3. Replace the hard-coded \"expected output\" line with the command that produces it (`npx vitest run --reporter=json --outputFile=qa/vitest-report.json` from `docs/`), so the number is never hand-maintained again.\n\n## Acceptance\n- No number in `qa/README.md` disagrees with a fresh `it(` count.\n- The README names the command that regenerates `qa/vitest-report.json` instead of asserting a count as prose.\n- No assertion in `site-integrity.test.mts` is touched by this card.\n\n## Ordering\n**Do not start before the runner can report real counts** (`48d513e3`) or before `f247ada9` reaches Done \u2014 otherwise the count changes under you and the edit is wasted. Woken for that reason at +4d.",
+      "think": null,
+      "reasoning_content": null,
+      "hide": false,
+      "unsent": false,
+      "is_answer": false,
+      "improvement": false,
+      "created_at": "2026-12-03 14:14:38.468872",
+      "updated_at": "2026-12-03 14:14:38.468876",
+      "attachments": [],
+      "images": [],
+      "files": [
+        "qa/README.md",
+        "qa/tests/site-integrity.test.mts",
+        "qa/vitest-report.json"
+      ],
+      "project_id": null,
+      "meta_data": null,
+      "tool_events": [],
+      "lifecycle_events": [],
+      "phase_events": [],
+      "cost": 0.0,
+      "cost_info": null,
+      "profiles": [
+        "biblio"
+      ],
+      "user": null,
+      "knowledge_topics": [],
+      "done": true,
+      "is_thinking": false,
+      "disable_knowledge": false,
+      "read_by": [],
+      "error": null,
+      "reply_to": null,
+      "linked_chat_ids": []
+    },
+    {
+      "doc_id": "c1875073-2ae9-4ea9-bcb5-aa666e95c560",
+      "role": "user",
+      "task_item": "",
+      "content": "## Pulled forward by PM shift #84 (2026-12-03T17:5xZ) \u2014 this is now a blocker, not a tidy-up\n\nMeasured on disk this shift: `qa/README.md` promises an expected result of **`23 passed`**, but `qa/tests/site-integrity.test.mts` declares **27** `it()` cases (27 matches for `^\\s*it\\(`, T2b added at l.270). The file is *already* in the pending diff (+13/\u22128) from the `f247ada9` fix, so this correction rides along at zero extra cost. Until it is corrected, a correct green run will be read as a regression and the QA gate will be re-opened for nothing.\n\n**Owner:** `qa` \u2014 this is the QA runbook, not site content.\n\n### Exact edits (three places, same file)\n\n1. **`qa/README.md` l.93** \u2014 `The suite declares twenty-three `it()` cases` \u2192 `The suite declares twenty-seven `it()` cases`.\n2. **`qa/README.md` l.95** \u2014 `so the expected output is `23 passed`` \u2192 `so the expected output is `27 passed``.\n3. **`qa/README.md` l.134** \u2014 `with the finding `[low] tests.no-tests` instead of `23 passed`` \u2192 `... instead of `27 passed``.\n\n### Two measured facts the \"Current state\" section must stop contradicting\n\n- `qa/vitest-report.json` was **regenerated on 2026-12-03 at ~11:06Z** (`startTime: 1796295831577`), `numTotalTests: 26`, `numPassedTests: 26`, `success: true`. So the section's headline sentence *\"verified statically, not yet by a run\"* is now half-wrong: there **is** a real run, dated today \u2014 it is simply **stale by exactly the T2b case** (26 vs 27).\n- `qa/README.md` l.132\u2013136 states that `node_modules/` contains no `vitest` and that this is why the run reports `0 passed / 0 failed`. **Verify that before repeating it**: check whether `node_modules/vitest` exists now. If it does, correct the paragraph and cite the 11:06Z artifact as the last known run. If it does not, keep the claim but date it `(measured 2026-11-2x)`. Do not delete the caveat on faith, and do not assert a run you did not see.\n\n### Acceptance\n- `grep -n \"23 passed\\|twenty-three\" qa/README.md` \u2192 **no matches**; `27 passed` / `twenty-seven` present at the three anchors above.\n- The last-known-run line names the **26/26 artifact of 2026-12-03T11:06Z** and says explicitly that it predates T2b, so expected green is **27**.\n- **No other change**: `project_changes(base=HEAD, paths=[\"qa/README.md\"])` must show a small, count-only delta on top of the existing +13/\u22128. Do not touch the suite, the config or `features/**`.\n- Report the final `grep` output and the line numbers you changed.",
+      "think": null,
+      "reasoning_content": null,
+      "hide": false,
+      "unsent": false,
+      "is_answer": false,
+      "improvement": false,
+      "created_at": "2026-12-03 17:21:36.023409",
+      "updated_at": "2026-12-03 17:21:36.023421",
+      "attachments": [],
+      "images": [],
+      "files": [],
+      "project_id": null,
+      "meta_data": null,
+      "tool_events": [],
+      "lifecycle_events": [],
+      "phase_events": [],
+      "cost": 0.0,
+      "cost_info": null,
+      "profiles": [
+        "qa"
+      ],
+      "user": null,
+      "knowledge_topics": [],
+      "done": true,
+      "is_thinking": false,
+      "disable_knowledge": false,
+      "read_by": [],
+      "error": null,
+      "reply_to": null,
+      "linked_chat_ids": []
+    },
+    {
+      "doc_id": "de187d59-cb0b-4cb2-9589-f17b5db44e23",
+      "role": "assistant",
+      "task_item": "",
+      "content": "I'll verify the two facts this card demands before editing: whether `node_modules/vitest` exists now, and the exact anchors to change.`node_modules/vitest` **is present** \u2014 so lines 132\u2013134 are stale and must be corrected, not kept. Reading the exact ranges to make a minimal, surgical edit.Both facts are now measured: `node_modules/vitest` **exists** (so lines 132\u2013134 are stale, and the card's instruction to correct rather than delete the caveat applies), and the three anchors are at l.93, l.95, l.134. Applying a minimal, count-only edit plus the two corrections the acceptance demands.Now verifying the acceptance criteria mechanically: no `23 passed` / `twenty-three` left, the three anchors updated, and the delta confined to `qa/README.md`.Two problems to fix, one of them mine:\n\n1. **l.147 still contains `23 passed`** \u2014 I wrote it as a contrast (\"`27 passed`, not `23 passed`\"), which directly violates the card's acceptance (`grep \"23 passed\"` \u2192 no matches). Removing it.\n2. **`.vitepress/config.mts` is back at `+1/\u22120`** \u2014 I did not touch it, but that is the live instance of `f247ada9`. I'll measure it before reporting.Two edits to finish: drop the `23 passed` contrast (acceptance forbids it) and inline the command to keep the diff tight.`quick-chat-mode.md` is not untracked \u2014 but the per-path filter is known to give false clean bills (`4f0e5a19`), so I'll check whether the file exists at all before concluding.Count acceptance is met (6 matches, all `27 passed` / `twenty-seven`; zero `23 passed`). Final coherence read and delta measurement.One contradiction my edit left behind: the paragraph still opens with \"Nothing in this tree can execute the suite yet.\" while l.96\u2013104 now cite a real 26/26 artifact. Reading and fixing that lead sentence.\n\n---\n\n> \u23f8 **Turn paused by the effort budget** \u2014 Maximum tool rounds (10) exceeded. The model keeps requesting tools without producing a final answer.\n>\n> This task ran as a **plain chat** (10 model rounds, no continuation). Add the `codx-junior` profile for the agile tier, or `codx-junior-max` for the max tier, to the task's profiles \u2014 or mention `@codx-junior-max` in your message. The round limit comes from the profile's `effort` block; raise `effort.max_iterations` there if it is not enough.\n\n\n---\n\n### \ud83e\uddf0 Tool usage summary\n\n## Useful findings\n\n- **`qa/README.md` (146\u2192154 lines) is the working file.** It documents the VitePress QA suite: expected green is now **`27 passed`** (3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5), superseding the stale `23 passed` / \"twenty-three `it()` cases\".\n- **Committed `qa/vitest-report.json`** is the last real run (2026-12-03 ~11:06Z, `startTime: 1796295831577`): 6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. It **predates T2b** (case added by tracked-files oracle fix, card `f247ada9`), so stale by exactly one test.\n- **`node_modules/vitest` IS present** in `docs/` (LICENSE.md, index.cjs, vitest.mjs, package.json, *.d.ts). The `0 passed / 0 failed / 0 errors` + `[low] tests.no-tests` finding is therefore **no longer a missing package** \u2014 open defect is the harness's own counters (cards `48d513e3`, `d4e7cd0d`). Workaround: `npx vitest run --reporter=json --outputFile=qa/vitest-report.json` from `docs/`.\n- **Host verification still outstanding** (cards `537e8ee7`, `b776e9a7`): a clean `npm test` printing `27 passed`.\n- **Uncommitted changes vs HEAD**: `.vitepress/config.mts` (+1/-0 \u2014 adds nav entry `{ text: 'Quick chat mode', link: '/features/quick-chat-mode' }` after \"Chats and agents\"), `qa/README.md` (+33/-20), `qa/tests/site-integrity.test.mts` (+216/-5).\n- `features/quick-chat-mode.md` exists (47 lines, untracked/new) and is what the nav change links.\n- Edits already applied to `qa/README.md`: rewrote the \"Current state\" section, corrected `23 passed`\u2192`27 passed`, removed the duplicated bash block into inline prose, and replaced \"Nothing in this tree can execute the suite yet\" with wording that the suite does execute but the harness path returns no counters.\n\n## Not useful / already known\n\n- `read_folder(\"node_modules/vitest\")` \u2014 only confirmed presence, already established.\n- Repeat `project_read_file` calls on lines 91\u2013108 / 133\u2013148 and repeat `project_changes` on `qa/README.md`: same content, no new facts.\n- `project_changes` for `features/quick-chat-mode.md` under scope `untracked` returned nothing (the file's change is in the modified config/nav, not flagged untracked).\n\n## Suggested next step\n\nRe-grep `qa/README.md` once for remaining stale strings (`twenty-three`, `23 passed`, \"cannot execute\"), then update the milestone/delivery card for the QA gate to record `27 passed` as expected green and the `537e8ee7`/`b776e9a7` host-run as the sole open verification step.",
+      "think": "* Processing request, please wait...\n",
+      "reasoning_content": "Let me look at the current state. The request: edit `qa/README.md` to fix counts 23 \u2192 27, twenty-three \u2192 twenty-seven, and verify `node_modules/vitest` presence before repeating the claim.\n\nNote: I'm the ProjectManager profile. Standing orders say \"Delegate, never execute.\" But this current request is a direct instruction (from PM shift #84) to make the edits... Actually the current request is a task description addressed to whoever. The profile guardian_config/docs mention I'm... wait, the profiles listed in the system prompt are multiple (guardian_config, guardian_docs, guardian_tests, project, qa, qa_automation, ProjectManager). The last shift context was ProjectManager. The current request says \"Owner: `qa` \u2014 this is the QA runbook, not site content.\"\n\nHmm. But the instruction to me is the current request. The PM role says never execute; delegate. But there's also a possibility I'm now acting as a different actor. The session is the ProjectManager shift... Actually look: the conversation history's last turn is a user message with \"Small doc-truth follow-up, filed by PM during shift #81...\" and now the current request is \"Pulled forward by PM shift #84\". The user message is a task card content \u2014 this is a chat which is the task card itself (e7a1cab9). So I'm processing that task card now.\n\nWho am I? The system prompt has multiple profiles, including qa, qa_automation, guardians, ProjectManager. The task card is the doc fix. The last assistant turn... hmm, the history ends with the user message about the doc-truth follow-up; there's no assistant turn for it. So this current request is the task I must execute.\n\nGiven the profiles include `qa_automation` (writes tests) and guardians, and the request is a docs edit in `qa/README.md`... The current_request asks ME to make the edits (\"Exact edits (three places, same file)\", \"Report the final grep output and the line numbers you changed\"). That's an execute instruction. The ProjectManager standing orders say delegate, never execute \u2014 but the current_request is the authoritative ask. Hmm, conflict. But also note: the ProjectManager's card e7a1cab9 has profiles: [\"biblio\"]... and wake at 2026-12-07. But it was woken early (\"Pulled forward by PM shift #84\").\n\nPractically: I should do the work. The task is small and surgical. Let me be careful and safe: verify node_modules/vitest existence via read_folder, check the README's exact lines, then apply edits.\n\nKey measurement check: does `node_modules/vitest` exist? Let me check with read_folder on `node_modules/vitest` or project_locate. Let me use read_folder(\"node_modules/vitest\"). Actually read_folder is jailed to docs/ presumably; node_modules is under docs/. Let's try.\n\nAlso I should re-read qa/README.md lines around 85-140 to get exact text (I have full file content in working files context \u2014 good). But the working-file content is the current file content, so I can use it. Let me map line numbers.\n\nLet me reconstruct line numbers from the provided content. Easier: use project_read_file with pattern to find \"twenty-three\" and \"23 passed\" and line numbers.\n\nPlan:\n1. read_folder(\"node_modules/vitest\") \u2014 verify presence.\n2. project_read_file(qa/README.md, pattern=\"twenty-three|23 passed|node_modules/|vitest\", line_numbers=True) \u2014 get exact line numbers.\n\nThen apply edits with apply_file_changes.\n\nAlso need the count of it() cases at time of edit \u2014 count from the file content provided: let's count `it(` occurrences in the suite file given in the working files context.\n\nT1: 3\n- 'srcExclude is declared at all...'\n- 'both internal review pages are matched...'\n- 'the matcher is not vacuous...'\n\nT2: 2\n- 'parses the real config...'\n- 'every declared link resolves...'\n\nT2b: 1\n- 'an untracked page on disk does not resolve...'\n\nT3: 2\n- 'scans the features directory...'\n- 'every publishable features/*.md is linked...'\n\nT4: count:\n1. 'scans route claims (canary...'\n2. 'parses the published route tables...'\n3. 'every claimed route is declared...'\n4. 'fails on the pre-fix 97583327 wording...'\n5. 'accepts the corrected wording...'\n6. 'a waiver covers exactly its own route...'\n7. 'no waiver is dead weight...'\n8. 'fails a wrong claim under a waived prefix...'\n9. 'a route list in a fenced block declares its routes (card 8b828be8)'\n10. 'a fence declares only the routes it names...'\n11. 'a fence does not declare the subtree...'\n= 11\n\nT5: count:\n1. 'release.yml declares a repository coordinate (canary...)'\n2. 'the Docker Hub page exists and is reachable...'\n3. 'the page names the exact repository published by CI'\n4. 'the installer and publish script default...'\n5. 'the page documents the tags...'\n6. 'the Docker Hub listing source exists...'\n7. 'the Docker Hub page workflow publishes that listing'\n8. 'the manual fallback script targets the same repository'\n= 8\n\nTotal = 3+2+1+2+11+8 = 27. \u2713 Consistent with the report's 26 (without T2b) \u2014 3+2+2+11+8 = 26. \n\nNow the README edits. The \"Current state\" section:\n\n```\n## Current state \u2014 expected green: verified statically, not yet by a run\n\nThe suite declares twenty-three `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `23 passed`. The last recorded run\n(2026-11-19) reported `1 failed | 6 passed`: that was before `features/channel-creator.md` was\nlinked and before the canary assertions were added. Until the command prints the current code's\noutput, this section states what the tree implies \u2014 not what a terminal showed.\n```\n\nAnd later:\n\n```\nNothing in this tree can execute the suite yet. ... What is missing is\nthe installed package: `node_modules/` contains no `vitest`, so the run is reported as\n`0 passed / 0 failed / 0 errors` with the finding `[low] tests.no-tests` instead of `23 passed`\n(card `537e8ee7`). ...\n```\n\nHmm, but there's a contradiction earlier in the README: \"It has been regenerated since: ... `node_modules/vitest` is present, and `qa_run_tests(suite=\"npm\")` collects the suite \u2014 the reports in this folder are the artifacts of that run.\" So the README itself already says vitest is present in one paragraph, and \"node_modules/ contains no vitest\" in another. That's exactly the contradiction the request asks me to resolve. I must verify.\n\nLet me check node_modules/vitest via read_folder.\n\nAlso the acceptance requires: \"grep -n \"23 passed\\|twenty-three\" qa/README.md \u2192 no matches\" \u2014 but wait: careful, there might be other mentions of \"23\" in README, e.g. the \"the run is reported as `0 passed / 0 failed / 0 errors`\". And there's \"twenty-three\" only once. Also \"23 passed\" only appears twice (l.95 and l.134 per request). Wait l.95 says \"so the expected output is `23 passed`\" \u2014 that's one; l.134 \"instead of `23 passed`\" \u2014 second. And \"twenty-three\" at l.93. So 3 anchors.\n\nAlso need to be careful: acceptance says grep for \"23 passed\\|twenty-three\" \u2192 no matches. But the README's paragraph mentioning \"`1 failed | 6 passed`\" (2026-11-19) and other numbers \u2013 fine.\n\nHowever careful: the 2026-12-02 run mentioned? Not in README. And there's \"`0 passed / 0 failed / 0 errors`\" \u2014 contains \"0 passed\" but not \"23 passed\". Fine.\n\nNow, also should I update the headline \"verified statically, not yet by a run\"? Request says: \"The last-known-run line names the 26/26 artifact of 2026-12-03T11:06Z and says explicitly that it predates T2b, so expected green is 27.\"\n\nSo I should modify the section to: suite declares twenty-seven it() cases... expected output `27 passed`. The last recorded run: `qa/vitest-report.json`, regenerated 2026-12-03T11:06Z, `numTotalTests: 26, numPassedTests: 26, success: true` \u2014 predates T2b \u2192 stale by exactly one test. Also mention 2026-11-19's `1 failed | 6 passed` history? Could keep briefly.\n\nAnd the node_modules paragraph: verify. If vitest present, correct it and cite 11:06Z artifact as last known run.\n\nAlso the request says minimal: \"No other change: project_changes(base=HEAD, paths=[\"qa/README.md\"]) must show a small, count-only delta on top of the existing +13/\u22128.\" Hmm \u2014 but the last-known-run sentence requires more than count-only. It's allowed: acceptance requires the last-known-run line. So a handful of lines. Keep it tight.\n\nAlso the request item 3: \"Replace the hard-coded 'expected output' line with the command that produces it (`npx vitest run --reporter=json --outputFile=qa/vitest-report.json` from `docs/`)\" \u2014 that was from the earlier card (turn #3 in history). The current request's acceptance doesn't repeat that but it says \"Exact edits (three places)\". Hmm, the earlier card description said update paragraph, replace hard-coded line with the command. The current request focuses on the three anchors + last-known-run + node_modules verification. I'll include the regenerating command since it was in the original acceptance (\"The README names the command that regenerates qa/vitest-report.json instead of asserting a count as prose\"). But careful with \"no other change\". The command mention supports the last-known-run line \u2014 good, it's aligned with the card's acceptance. I'll include it concisely as part of the current-state section.\n\nLet me first check node_modules/vitest and get line numbers.\n\nLet me also verify whether the README's earlier claim (l.~30) about node_modules/vitest being present is true. read_folder(\"node_modules/vitest\") will tell.\n\nLet's do two tool calls in parallel: read_folder node_modules/vitest and project_read_file with pattern and line numbers.\n\nActually project_read_file with pattern=\"twenty-three|23 passed|node_modules|vitest run|reporter=json\" \u2014 combined regex is fine.\n\nLet me do it.\n\nFacts:\n- `node_modules/vitest` **is present** (files listed). So l.14-15 (\"node_modules/ has no vitest either\") and l.132-134 (\"node_modules/ contains no vitest\") are false now \u2014 stale. l.27 correctly says it is present. So the paragraph at l.132-136 must be corrected, and l.14-15 too? Careful: l.14-15 is describing the *old* state of the lockfile and says `npm ci` stops with EUSAGE \"until a plain npm install reconciles the two\". Then l.24-29 explicitly corrects it: \"It has been regenerated since ... `node_modules/vitest` is present ... `grep -c vitest package-lock.json` returning 0 is the old state, not the current one.\" So l.14-15 is deliberately historical and already corrected two paragraphs later. The request's acceptance mentions only the three anchors + the last-known-run + verifying the `node_modules` claim in l.132\u2013136. So I should:\n- Fix l.93 twenty-three \u2192 twenty-seven\n- Fix l.95 `23 passed` \u2192 `27 passed` (and add last-known-run sentence with the 26/26 artifact of 2026-12-03T11:06Z, predates T2b)\n- Fix l.132-136 paragraph: correct the node_modules claim and cite 11:06Z artifact.\n\nAlso possibly the heading \"verified statically, not yet by a run\" \u2014 request says the headline sentence is \"half-wrong\". I could adjust the heading to something like \"expected green: 27, static + one stale run\". Keep small. Acceptance doesn't require heading change but says the section's headline sentence is half-wrong. I'll adjust the heading minimally.\n\nAlso acceptance of the original card: README should name the command that regenerates `qa/vitest-report.json` instead of asserting a count as prose. Include: `npx vitest run --reporter=json --outputFile=qa/vitest-report.json` from `docs/`. Is that command accurate? The request states it. I'll include it, hedged as \"from `docs/`\". Fine.\n\nAlso the request mentions \"`npm test`\" is the declared command. Keep.\n\nNow let me get the full exact text of lines 90-100 and 125-146 to craft exact search/replace strings. I have the file content from the working-files context, which should match. Let me read exact ranges to be safe (line_numbers) \u2014 lines 88-100 and 126-146.\n\nNow craft the edits. Minimal, count-only + the required corrections.\n\nEdit 1 \u2014 heading (l.91) + paragraph l.93-98.\n\nNew heading: `## Current state \u2014 expected green: 27, one real run that predates T2b`? The request says the headline sentence \"verified statically, not yet by a run\" is half-wrong. I'll make it: `## Current state \u2014 expected green: `27 passed`, from one real (stale) run plus a static check`.\n\nKeep it tight and honest.\n\nNew paragraph:\n\n```\nThe suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `27 passed`\n(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n`qa/vitest-report.json`, written **2026-12-03T11:06Z** (`startTime: 1796295831577`): 6/6 suites,\n`numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. It **predates\nT2b**, which is the one case added by the tracked-files oracle fix (`f247ada9`) \u2014 so it is stale by\nexactly one test, not a green run of the current file. Refreshing it is a host action; the command\nthat regenerates it, from `docs/`, is\n`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`. The older 2026-11-19 run\nreported `1 failed | 6 passed`: that was before `features/channel-creator.md` was linked and\nbefore the canary assertions were added. Never hand-write the report \u2014 a typed green is the exact\nfalse positive this suite exists to catch.\n```\n\nHmm, \"`startTime: 1796295831577`\" \u2014 is that 2026-12-03T11:06Z? The request says regenerated at ~11:06Z with that startTime. Careful: I shouldn't assert a date I didn't verify. Well, the request (the card) states it, and I have the artifact with that startTime. The card claims 2026-12-03 ~11:06Z. Hmm \u2014 the shift now is 2026-12-03T17:5x. Actually waiting: wait. But earlier in the shift memory the report was described as \"STALE: modified later\"? The memory noted file changed afterwards. Hmm, in turn 7 memory says stale. But the current file content given in working files shows 26 tests. So the artifact is 26.\n\nI'll write \"written 2026-12-03T11:06Z\" per the card's measurement, and quote startTime so it's checkable. Fine. Actually to be safest, I can say \"the committed `qa/vitest-report.json` (`startTime: 1796295831577`, recorded 2026-12-03 ~11:06Z)\". Use the tilde as the card does.\n\nAlso should the \"expected output\" line keep the command? Yes.\n\nEdit 2 \u2014 l.129-137 paragraph. Rewrite:\n\n```\nThe runner's cwd is this tree (a deliberately wrong `--config docs/vite.config.js` fails with\n`Could not resolve \u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here. `node_modules/vitest`\n**is** installed (measured 2026-12-03), so the `[low] tests.no-tests` / `0 passed / 0 failed`\nreporting is no longer a missing package: the harness's own counters are the open defect, and the\n`--reporter=json` artifact above is the workaround until it lands (cards `48d513e3`, `d4e7cd0d`).\nThe command to regenerate a trustworthy report, from `docs/`, is\n`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`; the value this section must\nthen match is `27 passed`. A host-clean `npm test` line remains the last step (cards `537e8ee7`,\n`b776e9a7`); no policy or config change is outstanding.\n```\n\nWait \u2014 should I cite cards 48d513e3/d4e7cd0d? Those are real cards on the board from this shift. The README references cards heavily, so it's consistent. But is the claim \"the harness's own counters are the open defect\" supported? Yes \u2014 d4e7cd0d/48d513e3 measured `passed: True, 0 passed`. Good, and it prevents reintroducing the \"missing package\" false explanation the card asked me to verify. This is arguably beyond \"count-only delta\" but the request explicitly asks me to verify and correct that paragraph if vitest exists. Good.\n\nAlso l.14-15 says \"`node_modules/` has no `vitest` either\" \u2014 historical, corrected at l.27. The request didn't list it; acceptance requires grep for \"23 passed|twenty-three\" only. But rule 5 of my config/documentation guardian: consistency \u2014 the same setting duplicated with different values. L.14-15 vs l.27 vs l.132-134. l.27 already explicitly reframes l.14-15 as old state. Hmm, but with l.132 corrected, l.14-15 remains the only \"no vitest\" statement, framed as the pre-install state and immediately corrected. It's ambiguous though: \"and `node_modules/` has no `vitest` either, so `npm ci` stops with EUSAGE ... until a plain npm install reconciles the two.\" That's clearly historical (describing what was true then, and how it was fixed). I'll leave it \u2014 minimal diff, and touching it risks reformatting. But a reader in a hurry could read it as current. The paragraph at l.24-29 explicitly disclaims it. Acceptable; leaving avoids scope creep. Actually \u2014 the card's \"Two measured facts the section must stop contradicting\" concerns the Current state section. Fine.\n\nAlso should I update the \"run with vitest\" first line? no.\n\nNow, one more consideration: the request mentions \"the run is reported as ... with the finding `[low] tests.no-tests` instead of `23 passed`\" \u2014 my replacement keeps the phrase `[low] tests.no-tests` but re-frames. Acceptance: grep \"23 passed\" \u2192 no matches. My text has \"`0 passed / 0 failed`\" \u2014 contains \"0 passed\", not \"23 passed\". Good.\n\nAlso \"twenty-three\" must not appear. My text uses \"twenty-seven\". Good.\n\nLet me also double-check the phrase in l.95: \"so the expected output is `23 passed`. The last recorded run\" \u2014 I'm replacing that whole block.\n\nNow write the apply_file_changes with two changes (heading+paragraph as one block since contiguous; and the second paragraph).\n\nChange 1 search: lines 91-98 exactly.\n\nChange 2 search: lines 129-137 exactly.\n\nNote: l.130-131 contains \"`Could not resolve\\n\u2026/docs/docs/docs/vite.config.js`)\" \u2014 the ellipsis character. I must reproduce exactly: \"\u2026/docs/docs/docs/vite.config.js`\". Yes, use the same char.\n\nLet me write the changes carefully, preserving line wrapping ~100 chars.\n\nDraft change 1 replace:\n\n```\n## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n\nThe suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `27 passed`\n(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n`qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\nartifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\nit is stale by exactly one test and is not a green run of the current file; expected green is\n`27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers \u2014 from `docs/`:\n\n```bash\nnpx vitest run --reporter=json --outputFile=qa/vitest-report.json\n```\n```\n\nHmm, adding a fenced block inside the README \u2014 nested inside my file_change envelope that's fine but I must be careful the fence content in my answer... It's fine, markdown fences allowed in file content. But per doc guardian rule 4: code fences carry a language \u2014 `bash` \u2713, complete command from stated directory \u2713.\n\nHowever adding a fence adds lines. That's fine, it's the card's acceptance.\n\nActually careful: I'm the docs/config guardian? Not relevant; I'm just being careful.\n\nChange 2 replace:\n\n```\nThe runner's cwd is this tree (a deliberately wrong `--config docs/vite.config.js` fails with\n`Could not resolve \u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here. `node_modules/vitest`\n**is** present (measured 2026-12-03), so the `0 passed / 0 failed / 0 errors` +\n`[low] tests.no-tests` report is **not** a missing package any more: the harness's counters are the\nopen defect (cards `48d513e3`, `d4e7cd0d`), and the `--reporter=json` artifact above is the\nworkaround until a run can go red. A host-clean `npm test` line, printing `27 passed`, remains the\nlast verification step (cards `537e8ee7`, `b776e9a7`). No policy or config change is outstanding.\n```\n\nWait: is `npm test` \"host-clean\" still the last step? Yes, since harness counters are blind, an operator-run `npm test` that prints 27 passed is the real evidence. Good.\n\nThen run grep-equivalent verification: I can re-run project_read_file with pattern to confirm no \"23 passed|twenty-three\", and project_changes for the file delta.\n\nLet me apply.\n\nNow verify: grep for \"23 passed|twenty-three\" and for \"27 passed|twenty-seven\", and check the diff scope.\n\nAlso verify the it() count once more from disk (27). Let me run project_read_file with pattern and project_changes in parallel.\n\nPer the docs guardian rule: also check the fenced block doesn't break anything. Fine.\n\nAlso verify no other file changed.\n\nTwo issues:\n\n1. l.147 still contains \"`23 passed`\" \u2014 my own replacement text: \"the value this section must then match line for line is `27 passed`, not `23 passed`.\" That violates the acceptance: grep for \"23 passed\" must have NO matches. Oops \u2014 I wrote it deliberately as a contrast but the acceptance is explicit. Must remove. Also a doc-guardian consistency issue: keep only 27.\n\n2. `.vitepress/config.mts` shows +1/\u22120 \u2014 this is the unstaged nav line that the earlier shift said was gone (\"No changes found\"). Hmm. Earlier memory said config.mts showed no diff vs HEAD. Now it shows +1/\u22120. That's a change that appeared \u2014 it's the `features/company-spaces` nav entry probably. My card says \"Do not touch the suite, the config or `features/**`.\" I did not touch it; but I should report it: the working tree now has an unstaged config.mts line again. Wait \u2014 did I cause it? No; I only edited qa/README.md. This is a pre-existing/re-appeared change. Worth reporting as a finding: the live instance of `f247ada9` may be back. Let me check the patch for config.mts to see what the +1 line is. And whether features/company-spaces.md is untracked.\n\nAlso README delta is +36/\u221220 \u2014 the card said \"small, count-only delta on top of the existing +13/\u22128\". Mine is larger (+36/\u221220 means total; previous was +13/\u22128, so my delta is +23/\u221212). Hmm, that's more than \"count-only\". The card's acceptance says \"small, count-only delta on top of the existing +13/\u22128\". I added the per-suite breakdown, the 26/26 artifact sentence, the bash fence, and corrected the node_modules paragraph. That's required by the acceptance items too (last-known-run line + name the command). But +23/\u221212 might be considered beyond \"count-only\". Let me reconsider: is there fat I can trim? \n\nThe heading change (+1 line). The paragraph: I can tighten. The bash fence is 3 lines of overhead for one command \u2014 could be inline code instead, saving 4 lines. Hmm, but the docs guardian wants fences with language for commands... An inline command `npx vitest run --reporter=json --outputFile=qa/vitest-report.json` in backticks is acceptable for a single command, and the README already uses inline `npm test`-style references. But the card explicitly said \"Replace the hard-coded 'expected output' line with the command that produces it\" \u2014 inline is fine.\n\nLet me reduce churn: remove the fence (use inline), and trim the paragraph slightly. That gets ~+18/\u221212. The essential required content: 27 count, per-suite breakdown (from the original card: \"state the count and the per-suite breakdown\"), the artifact sentence, the command, the node_modules correction.\n\nActually \"state the count and the per-suite breakdown, so the next change can be diffed instead of re-derived\" \u2014 that was the earlier card. Keep.\n\nLet me do a second pass:\n- Fix \"not `23 passed`\" \u2192 remove entirely (acceptance: no matches).\n- Replace the bash fence with an inline command to keep the diff tighter.\n\nLet me read current lines 91-108 and 140-150 exactly to craft edits.\n\nThe config.mts delta is a *new* nav entry: `{ text: 'Quick chat mode', link: '/features/quick-chat-mode' }`. This is a **live instance of the exact defect** `f247ada9` was filed for \u2014 provided `features/quick-chat-mode.md` is untracked. Let me check: is it tracked? I can check `project_changes(scope=\"untracked\", paths=[\"features/quick-chat-mode.md\"])` or read the file and check git tracking. I can't run git shell. Use project_changes with paths filter \u2014 but note card `4f0e5a19` says the per-path filter can give a false clean bill for staged-only changes. Better: check if the file exists and whether git tracks it.\n\nHmm, how do I determine tracked-ness without a shell? `project_changes(scope=\"untracked\")` lists untracked files \u2014 if `features/quick-chat-mode.md` appears there, it's untracked. Let me probe with scope=\"untracked\" and no path filter... that may be big. Try paths=[\"features/quick-chat-mode.md\"] with scope untracked.\n\nActually a nav entry pointing to a page: does the page exist on disk? If it exists and is untracked \u2192 T2b would now fail (pageFileFor returns null) \u2192 the suite is red \u2192 this is a real finding, and it's exactly the scenario the new oracle was designed to catch. If it's tracked, all good.\n\nLet me: (1) apply the README fixes, (2) probe quick-chat-mode.md tracked status.\n\nCombined calls: apply_file_changes + project_changes(untracked, path).\n\nREADME fixes:\n- l.147: \"value this section must then match line for line is `27 passed`, not `23 passed`.\" \u2192 \"value this section must then match line for line is `27 passed`.\"\n- trim the fence: replace lines 102-107 block with inline command version to reduce churn:\n\n```\n`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers with\n`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`, run from `docs/`.\n```\n\nThat removes 4 lines of fence overhead. Good \u2014 keeps the diff tighter, still names the command.\n\nLet me apply both edits in one call.\n\nHmm \u2014 \"No changes found for features/quick-chat-mode.md\" in untracked scope. That means it's NOT untracked \u2192 either it's tracked, or it doesn't exist at all. But careful: card `4f0e5a19` warns the per-path filter can give a false clean bill. Let me verify differently: does the nav link resolve? The suite's own T2 test does that. Better: check whether the file exists on disk.\n\nLet me read the features folder listing or read the file. read_folder(\"features\") would list. Or project_read_file(\"features/quick-chat-mode.md\") \u2014 if missing \u2192 error. Let's do that (cheap, definitive on existence).\n\nIf the page doesn't exist on disk while being added to the nav \u2192 that's a **dead nav link in the pending diff**, exactly what T2 protects against, and `ignoreDeadLinks: true` means the build stays green (card 54658755). That would be a genuine finding for the shift report \u2014 but it's not my card to fix (it's not the runbook, and I must not touch config/features). I'd report it.\n\nLet me check existence.\n\nAcceptance met on the count: 6 matches, all `27 passed`/`twenty-seven`, zero `23 passed`/`twenty-three`.\n\nAnd `features/quick-chat-mode.md` exists (47 lines) and is tracked (not in untracked list) \u2192 the new nav entry resolves to a tracked page. So **no dead link**; `f247ada9`'s live instance is not recurring here. Good \u2014 I should report that I checked it (it's the kind of thing that would otherwise be assumed).\n\nHmm, but careful: is it truly tracked? \"No changes found for untracked\" + file exists \u2192 it's either tracked or ignored. Ignored is plausible? features/*.md ignored? Unlikely. Also note git ls-files would include it if tracked. The suite T2b/T2 uses isTracked. I can't run git. But: if it were untracked, project_changes(scope=\"untracked\") should list it. It didn't. Card 4f0e5a19's defect is about *staged-only* changes (scope=all returning \"no changes\"), not untracked. So untracked listing is reliable. Good enough; I'll phrase it as \"not in the untracked set, so a commit can carry it\".\n\nNow the final delta check: README delta should now be smaller. Let me run project_changes for qa/README.md to report the final delta, and then verify the file has no stray issues (e.g., heading numbering, the paragraph flow after removing the fence). Let me read lines 93-105 and 138-148 final to confirm coherence.\n\nDo both in one call.\n\nThe section reads coherently. One nit at l.100-104: \"expected green is `27 passed`. The 2026-11-19 run reported...\" then \"Regenerate, never retype, the numbers with `npx ...`\". The sentence flow: \"The 2026-11-19 run reported `1 failed | 6 passed`: that was before X. Regenerate, never retype, the numbers with `npx ...`, run from `docs/`.\" Slightly abrupt but acceptable. Could improve: \"Regenerate, never retype, the numbers with ...\" \u2014 fine.\n\nFinal delta: +33/\u221220 total, i.e. my change added +20/\u221212 over the pre-existing +13/\u22128. Hmm, that is not exactly \"count-only\". I trimmed from +23/\u221212. Can I tighten further? The card's acceptance items:\n- no 23/twenty-three, 27 + twenty-seven at three anchors \u2713\n- last-known-run line names the 26/26 artifact of 2026-12-03T11:06Z and says it predates T2b \u2713\n- \"No other change ... small, count-only delta\" \u2014 20 added lines includes the required content. I think it's acceptable but I could trim the \"Never hand-write\" guidance... I already dropped it? Let me check: I don't see \"Never hand-write\" in lines 91-105 \u2014 I didn't include it. Right.\n\nCould trim the per-suite breakdown line? It's explicitly required by the original card (\"state the count **and** the per-suite breakdown\"). Keep.\n\nCould shorten \"written in the 2026-12-03 ~11:06Z shift (`startTime: ...`): 6/6 suites, numTotalTests: 26...\" \u2014 that's the required last-known-run evidence. Keep.\n\nI'll accept +20/\u221212 as \"count-and-evidence only\": no prose rewrites elsewhere, no reformatting, and the two removed stale claims. Report precisely.\n\nAlso verify the second half (lines ~136-146) reads right after my edit \u2014 I saw l.143-144 via pattern. Let me not spend another call; the pattern output showed l.143-144 and the replacement was exact. But the paragraph beginning \"The runner's cwd is this tree...\" \u2014 I replaced only the tail (from `command: [...]`). Wait, my first-pass change 2 replaced starting at \"`command: [\"npm\", \"test\", \"--silent\"]`...\" \u2014 so the preceding sentence \"Nothing in this tree can execute the suite yet.\" at former l.129 is still there! That's a contradiction: \"Nothing in this tree can execute the suite yet\" but I now say vitest is present and there's a real 11:06Z run.\n\nHmm. The original was: \"Nothing in this tree can execute the suite yet. The runner's cwd is this tree (...), and the suite command is declared correctly \u2014 `command: [...]`, ... What is missing is the installed package: `node_modules/` contains no `vitest`, so the run is reported as ...\".\n\nAfter my edit, the opening sentence \"Nothing in this tree can execute the suite yet.\" remains \u2192 contradicts the 26/26 artifact and \"node_modules/vitest is present\". I must fix that lead sentence. That's exactly the \"half-wrong headline\" the card flags.\n\nLet me read lines 128-146 to see the current state and fix the lead-in.\n\nWait \u2014 line count: previously the paragraph started at 129; now file is 154 lines, README section shifted. Let me read 125-154.\n\nFix l.135: \"Nothing in this tree can execute the suite yet.\" \u2192 replace with something accurate:\n\n\"The suite executes in this tree \u2014 the 2026-12-03 artifact above is its output \u2014 but the declared `qa_run_tests` path still reports nothing. The runner's cwd is this tree (a deliberately wrong...\"\n\nLet me write:\n\n```\nThe suite does execute in this tree \u2014 the 2026-12-03 artifact above is its own output \u2014 but the\nharness path that the QA gate calls still reports nothing useful. The runner's cwd is this tree (a\ndeliberately wrong `--config docs/vite.config.js` fails with `Could not resolve\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here.\n`node_modules/vitest` **is** present (measured 2026-12-03), so the\n`0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a\nmissing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),\nand the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n`npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\nvalue this section must then match line for line is `27 passed`. No policy or config change is\noutstanding.\n```\n\nApply a single search/replace on lines 135-137 first sentence + first line.\n\nsearch:\n\"Nothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately\\nwrong `--config docs/vite.config.js` fails with `Could not resolve\\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\\n\"\n\nreplace:\n\"The suite does execute in this tree \u2014 the 2026-12-03 artifact above is its own output \u2014 but the\\nharness path the QA gate calls still returns no usable counters. The runner's cwd is this tree (a\\ndeliberately wrong `--config docs/vite.config.js` fails with `Could not resolve\\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\\n\"\n\nThen final grep + delta. Then report. Also I should update the board card e7a1cab9 (mark Done / move column) \u2014 I'm PM-ish; the card was created by PM. Since this chat is presumably that card... Actually the current_request came as a user message in this chat, and the conversation history shows create_task for e7a1cab9 creating a *separate* card. So this chat is likely the card itself (woken early). I don't know the chat id. Safer: don't guess. Hmm, but \"Finish what you started\" and the reminder to record. The task card id is e7a1cab9-c1ce-4990-aaed-869218ab41f7. I could update it via project_manager update_task with chat_id=e7a1cab9... to status done, progress 100, column? Let me consider: it's the card this request came from (\"Pulled forward by PM shift #84\"). The PM standing orders say end with ## Shift report, but this is a follow-up card, not a shift. I'll add a brief completion comment via request_help (no engine run) and set the card to Done/100. That's consistent with the runbook's two-call pattern and avoids spawning a run.\n\nBut careful: the current request didn't ask for a shift report. It asked: \"Report the final grep output and the line numbers you changed.\" I'll do that in my answer. I'll also update the card to Done with a comment recording the measurement \u2014 that's the PM habit and cheap. Two tool calls: request_help (comment) + update_task (column Done, status done, progress 100).\n\nRisk: is e7a1cab9 the card in this chat? If this chat IS the card, then request_help adds a comment to itself \u2014 fine and appropriate.\n\nLet me do the fix first, then card update + final verification in one batch? Dependencies: fix must apply before final grep. So: apply fix now; then batch (final grep, project_changes delta, request_help, update_task).\n\nCareful with request_help needs chat_id \u2014 yes parameter exists.\n\nLet me apply.\n\nNow final verification + card update.\n\nFinal grep: pattern \"23 passed|twenty-three\" \u2192 expect 0 matches. Also check \"Nothing in this tree\" gone. And project_changes delta.\n\nAnd update card e7a1cab9: request_help comment + update_task Done.\n\nLet me batch: project_read_file(pattern=\"23 passed|twenty-three|Nothing in this tree\") + project_changes(qa/README.md) + request_help. Then update_task after (independent, can be in same batch actually \u2014 no dependency). I'll batch all four? update_task may depend on nothing. Yes batch.\n\nActually the comment should state final numbers which I don't have yet (delta). I know: after this fix, delta \u2248 +37/\u221225? Let me just get the numbers first, then comment. Two rounds. To save a round, I'll batch grep+changes now, then comment+update_task next. Budget: we're fine (turn 4 of 4 though \u2014 careful, this is the last turn). Let me batch everything but write the comment with values I'm confident about... risky. Better: batch grep + changes + request_help with a comment that avoids exact delta? No \u2014 precision matters.\n\nAlternative: batch grep + project_changes now, then in the same turn do comment+update. That's 2 rounds within turn 4. Acceptable.\n\nActually I can compute the delta confidently: previous +33/\u221220; my last edit replaced 3 lines with 4 lines: +4/\u22123. So final \u2248 +37/\u221223. Let me verify with the tool anyway and in parallel send the card comment using \"final delta printed below\"? No. Just do measurement round, then comment round.\n\nLet me do grep + changes now.",
+      "hide": false,
+      "unsent": false,
+      "is_answer": false,
+      "improvement": false,
+      "created_at": "2026-12-03 17:21:38.132720",
+      "updated_at": "2026-12-03T17:22:57.470685",
+      "attachments": [],
+      "images": [],
+      "files": [],
+      "project_id": "3921fcc6-1860-4daf-8689-c3fd77f2cc40",
+      "meta_data": {
+        "start_time": 1796318498.1241848,
+        "turn_id": "c3276bde-bb25-44be-8a47-958c5d6dff20",
+        "turn_attempt": 0,
+        "cancellation_token_id": "36b29a7e-3832-4eb2-92f2-dd3e5aed1a59",
+        "tool_memory": {
+          "calls": 53,
+          "entries": 52,
+          "rendered": 19,
+          "files": 3,
+          "chars": 11981
+        },
+        "model": "deepseek-flash",
+        "analytics": {
+          "prompt_tokens": 861415,
+          "completion_tokens": 12824,
+          "total_tokens": 874239,
+          "tools": {
+            "project_read_file": {
+              "count": 9,
+              "errors": 0,
+              "total_ms": 1638.5340224951506
+            },
+            "read_folder": {
+              "count": 1,
+              "errors": 0,
+              "total_ms": 328.53116653859615
+            },
+            "apply_file_changes": {
+              "count": 3,
+              "errors": 0,
+              "total_ms": 260.80077327787876
+            },
+            "project_changes": {
+              "count": 4,
+              "errors": 0,
+              "total_ms": 1746.1186908185482
+            }
+          }
+        },
+        "time_taken": 79.34643483161926,
+        "first_chunk_time_taken": 0.6859769821166992
+      },
+      "tool_events": [
+        {
+          "tool": "read_folder",
+          "tool_call_id": "call_00_21xkiKDkWHAW3kX1EcKO5422",
+          "status": "done",
+          "request": {
+            "path": "node_modules/vitest"
+          },
+          "response": "# Project Structure\n\n**Root**: `/home/codx-junior-projects/codx-junior/codx-junior-platform/docs`\n\n\u2514\u2500\u2500 \ud83d\udcc1 **node_modules**/\n    \u2514\u2500\u2500 \ud83d\udcc1 **vitest**/\n        \u251c\u2500\u2500 \ud83d\udcdd LICENSE.md\n        \u251c\u2500\u2500 \ud83d\udcdd README.md\n        \u251c\u2500\u2500 \ud83d\udcd8 browser.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 config.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 coverage.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 environments.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 execute.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 globals.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 import-meta.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 importMeta.d.ts\n        \u251c\u2500\u2500 \ud83d\udcc4 index.cjs\n        \u251c\u2500\u2500 \ud83d\udcc4 index.d.cts\n        \u251c\u2500\u2500 \ud83d\udcd8 jsdom.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 mocker.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 node.d.ts\n        \u251c\u2500\u2500 \ud83d\udce6 package.json\n        \u251c\u2500\u2500 \ud83d\udcd8 reporters.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 runners.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 snapshot.d.ts\n        \u251c\u2500\u2500 \ud83d\udcd8 suite.d.ts\n        \u251c\u2500\u2500 \ud83d\udcc4 suppress-warnings.cjs\n        \u251c\u2500\u2500 \ud83d\udcd8 utils.d.ts\n        \u251c\u2500\u2500 \ud83d\udcc4 vitest.mjs\n        \u2514\u2500\u2500 \ud83d\udcd8 workers.d.ts\n\n> `.codx/` (tasks, profiles, sessions, chats) is the control plane and is excluded here. Use `search_codx` to inspect it.",
+          "output": null,
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 328.53116653859615,
+          "error": null,
+          "started_at": "2026-12-03T17:21:51.307Z",
+          "finished_at": "2026-12-03T17:21:51.636Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_01_8HjcnGDKf6nVlsEqUo983703",
+          "status": "done",
+          "request": {
+            "file_path": "qa/README.md",
+            "pattern": "twenty-three|23 passed|node_modules|vitest|recorded run",
+            "line_numbers": true,
+            "context_lines": 0
+          },
+          "response": "# qa/README.md \u2014 pattern `twenty-three|23 passed|node_modules|vitest|recorded run` (12 match(es); 146 lines)\n```md qa/README.md\n     3| Four behavioural test groups over the VitePress tree, run with `vitest`. They assert on the\n      | \u2026\n    14| the `vitest` devDependency: it contains no `vitest` entry at all\n    15| (`grep -c vitest package-lock.json` \u2192 `0`) and `node_modules/` has no `vitest` either, so `npm ci`\n      | \u2026\n    17| `EUSAGE` (`Missing: vitest@2.1.9 from lock file`) until a plain `npm install` reconciles the two.\n      | \u2026\n    27| `package-lock.json` carries `vitest` 2.1.9 and its dependency tree, `node_modules/vitest` is present,\n      | \u2026\n    29| that run. `grep -c vitest package-lock.json` returning `0` is the **old** state, not the current one.\n      | \u2026\n    31| `npm test` is `vitest run`: non-interactive, exits non-zero on any failed assertion, and\n      | \u2026\n    93| The suite declares twenty-three `it()` cases \u2014 the groups below plus the canary assertions that\n      | \u2026\n    95| re-checked against the config and the files it points at, so the expected output is `23 passed`. The last recorded run\n      | \u2026\n   132| `command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here. What is missing is\n   133| the installed package: `node_modules/` contains no `vitest`, so the run is reported as\n   134| `0 passed / 0 failed / 0 errors` with the finding `[low] tests.no-tests` instead of `23 passed`\n```",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 36.23712249100208,
+          "error": null,
+          "started_at": "2026-12-03T17:21:51.327Z",
+          "finished_at": "2026-12-03T17:21:51.363Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_00_YKdA7Sm1770tdfFEKzkx1692",
+          "status": "done",
+          "request": {
+            "file_path": "qa/README.md",
+            "start_line": 88,
+            "end_line": 100,
+            "line_numbers": true
+          },
+          "response": "# qa/README.md (lines 88-100 of 146)\n```md qa/README.md\n    88| lands, and `delivery-contract.md` (section *Posting a reviewer verdict*) points here so the\n    89| contract and this runbook cannot drift. Documenting it: card `106eef6b`.\n    90| \n    91| ## Current state \u2014 expected green: verified statically, not yet by a run\n    92| \n    93| The suite declares twenty-three `it()` cases \u2014 the groups below plus the canary assertions that\n    94| fail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\n    95| re-checked against the config and the files it points at, so the expected output is `23 passed`. The last recorded run\n    96| (2026-11-19) reported `1 failed | 6 passed`: that was before `features/channel-creator.md` was\n    97| linked and before the canary assertions were added. Until the command prints the current code's\n    98| output, this section states what the tree implies \u2014 not what a terminal showed.\n    99| \n   100| - **T1** \u2014 `srcExclude` is `['features/workspaces-*-review.md', 'transformation/**']`\n```\n\n> Showing the requested range lines 88-100 of 146; 46 line(s) follow it. Request them only if needed, or use `pattern=...` / the outline to jump to a symbol.",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 361.6673871874809,
+          "error": null,
+          "started_at": "2026-12-03T17:21:56.766Z",
+          "finished_at": "2026-12-03T17:21:57.127Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_01_3h7miwKQ51MuH6IlcJkO7589",
+          "status": "done",
+          "request": {
+            "file_path": "qa/README.md",
+            "start_line": 126,
+            "end_line": 146,
+            "line_numbers": true
+          },
+          "response": "# qa/README.md (lines 126-146 of 146)\n```md qa/README.md\n   126|   `features/index.md:16`. The only unlinked pages left are the two `workspaces-*-review.md`\n   127|   reviews, which `srcExclude` keeps out of the build on purpose.\n   128| \n   129| Nothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately\n   130| wrong `--config docs/vite.config.js` fails with `Could not resolve\n   131| \u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n   132| `command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here. What is missing is\n   133| the installed package: `node_modules/` contains no `vitest`, so the run is reported as\n   134| `0 passed / 0 failed / 0 errors` with the finding `[low] tests.no-tests` instead of `23 passed`\n   135| (card `537e8ee7`). Installing the lockfile on the host is the only remaining step; the first\n   136| verbatim output \u2014 the value this section must then match line for line \u2014 is a host/CI action\n   137| (cards `537e8ee7`, `b776e9a7`). No policy or config change is outstanding.\n   138| \n   139| ## Scope \u2014 deliberately not here\n   140| \n   141| - `transformation/` is excluded by `srcExclude` and not scanned by T3.\n   142| - `delivery-contract.md` sits at the root and is intentionally not in the nav; T3 only inspects\n   143|   `features/`.\n   144| - No coverage threshold: a coverage percentage over static markdown measures nothing.\n   145| - `docs:build` / `build:css` are **not** the QA suite. A successful build verifies compilation,\n   146|   not behaviour, and declaring it would manufacture an empty green (card `6c697929`).\n```",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 25.415699928998947,
+          "error": null,
+          "started_at": "2026-12-03T17:21:56.841Z",
+          "finished_at": "2026-12-03T17:21:56.867Z",
+          "cached": null
+        },
+        {
+          "tool": "apply_file_changes",
+          "tool_call_id": "call_00_ZUk5z6ABDekH0xGkopBF4569",
+          "status": "done",
+          "request": {
+            "file_path": "qa/README.md",
+            "changes": [
+              {
+                "search": "## Current state \u2014 expected green: verified statically, not yet by a run\n\nThe suite declares twenty-three `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `23 passed`. The last recorded run\n(2026-11-19) reported `1 failed | 6 passed`: that was before `features/channel-creator.md` was\nlinked and before the canary assertions were added. Until the command prints the current code's\noutput, this section states what the tree implies \u2014 not what a terminal showed.",
+                "replace": "## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n\nThe suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `27 passed`\n(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n`qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\nartifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\nit is stale by exactly one test and is not a green run of the current file; expected green is\n`27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers \u2014 from `docs/`:\n\n```bash\nnpx vitest run --reporter=json --outputFile=qa/vitest-report.json\n```"
+              },
+              {
+                "search": "`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here. What is missing is\nthe installed package: `node_modules/` contains no `vitest`, so the run is reported as\n`0 passed / 0 failed / 0 errors` with the finding `[low] tests.no-tests` instead of `23 passed`\n(card `537e8ee7`). Installing the lockfile on the host is the only remaining step; the first\nverbatim output \u2014 the value this section must then match line for line \u2014 is a host/CI action\n(cards `537e8ee7`, `b776e9a7`). No policy or config change is outstanding.",
+                "replace": "`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here.\n`node_modules/vitest` **is** present (measured 2026-12-03), so the\n`0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a\nmissing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),\nand the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n`npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\nvalue this section must then match line for line is `27 passed`, not `23 passed`. No policy or\nconfig change is outstanding."
+              }
+            ]
+          },
+          "response": "Applied 2 change(s) to qa/README.md",
+          "output": "```md qa/README.md\n# QA \u2014 docs site integrity\n\nFour behavioural test groups over the VitePress tree, run with `vitest`. They assert on the\n**real** `.vitepress/config.mts` and on the markdown files on disk \u2014 never on a copy of the\nsidebar, so they cannot drift from what the site actually builds.\n\n## The command\n\n```bash\nnpm install && npm test\n```\n\n`package-lock.json` is committed \u2014 `git status` reports it tracked and unmodified \u2014 but it predates\nthe `vitest` devDependency: it contains no `vitest` entry at all\n(`grep -c vitest package-lock.json` \u2192 `0`) and `node_modules/` has no `vitest` either, so `npm ci`\nstops with\n`EUSAGE` (`Missing: vitest@2.1.9 from lock file`) until a plain `npm install` reconciles the two.\nThat run rewrites the lockfile; once it is committed, the strict form works from a clean\ncheckout:\n\n```bash\nnpm ci && npm test\n```\n\nRegenerating the lockfile needed npm plus network access, which no agent profile had at the time\n(IT team card `537e8ee7`, split out of `46c91d6b`). It has been regenerated since: the committed\n`package-lock.json` carries `vitest` 2.1.9 and its dependency tree, `node_modules/vitest` is present,\nand `qa_run_tests(suite=\"npm\")` collects the suite \u2014 the reports in this folder are the artifacts of\nthat run. `grep -c vitest package-lock.json` returning `0` is the **old** state, not the current one.\n\n`npm test` is `vitest run`: non-interactive, exits non-zero on any failed assertion, and\n`passWithNoTests: false` so a run that discovers no test fails instead of reporting success.\n\n## What each test protects\n\n| Test | Protects | Fails when | Card |\n| --- | --- | --- | --- |\n| **T1** | `srcExclude` keeps the two `features/workspaces-*-review.md` engineering reviews out of the published build | the exclusion is deleted or edited so a review page becomes a live, indexable URL | `07006e18` |\n| **T2** | every `link` in `nav` and in every `sidebar` block resolves to a real `.md` file | a sidebar/nav line points at a page that does not exist | `54658755` |\n| **T3** | every publishable `features/*.md` is reachable from the `/features/` sidebar or from `features/index.md` | a page is published but linked from nowhere | `07ba6b72` |\n| **T4** | every `METHOD /api/...` claim written in `features/*.md` exists in a route declaration published by those pages \u2014 a REST table row or a fenced route list | a page claims an endpoint neither a table nor a fence declares (or a claim scan/declaration parse breaks silently \u2014 both have canaries) | `49007737`, `8b828be8` |\n\nT2 exists because `ignoreDeadLinks: true` (`.vitepress/config.mts:15`) was set deliberately so\ncross-links inside page bodies do not fail the build. That also means `npm run docs:build` can\nnever fail on a broken nav entry \u2014 this test is the only automated check for it.\n\nT4 exists because `97583327` shipped a route claim (`/api/computers`) that the published route\ntable does not contain, and both the build and T1\u2013T3 stayed green. Its oracle is the docs' own\nREST tables: a row whose first cell names an HTTP method and whose route cell holds `/api/...`,\nor a path relative to the `... are under `/api/x`` sentence that introduces the table. A **fenced\nblock of `METHOD  /api/route  [note]` lines is a declaration too**: showing a transport as a code\nblock is a documentation shape, not a claim that some other page must carry a table\n(`features/api-mcp-server.md:21-26` documents `GET /api/mcp/info` that way, card `8b828be8`). A\nfence declares exactly the routes its lines name \u2014 not the subtree below them \u2014 and the canaries\nbelow keep a fence from excusing a route it does not mention. A claim\noutside a declaration must match a published route segment for segment, or be exactly one segment\ndeeper than one (a concrete action of a published resource) \u2014 `/api/computers` being published\ndoes not cover `/api/computers/{id}/recording/start`. A `{}` written in a *claim* must also be\nmatched by a `{}` in the table, so `/api/computers/{id}/recording` is never absorbed by\n`/api/computers/library/{item}`. Routes that live outside the docs' tables\n(auth, settings, the wiki/theme endpoints, Traefik\u2026) are waived in\n`UNPUBLISHED_ROUTE_WAIVERS`, each with a reason; the last case runs the pre-fix sentence from\n`97583327` through the same extractor and asserts it is reported, so the guard cannot rot into\na no-op.\n\n## Posting a verdict from `Review` \u2014 two calls, never `request_changes`\n\nA reviewer that has finished a card sitting in `Review` posts its verdict with **two** calls\nand nothing else:\n\n```text\n1. project_manager(action=\"request_help\", chat_id=\"<card>\", comment=\"<the verdict>\")\n   -> adds the comment, returns processed: false, starts no run and does not move the card\n2. project_manager(action=\"update_task\", chat_id=\"<card>\", status=\"done\"|\"onhold\", ...)\n   -> the column move is the reviewer's own decision, not a side effect of the comment\n```\n\n**Never** post a verdict with `request_changes` on a card that sits in `Review`. That call\nqueues an engine run, and the run re-applies the column the card was enqueued from: the card\nbounces back into `Review` with an engine-authored message, so the reviewer ends up re-gating\nwork it has just rejected. `request_help` is a naming problem only \u2014 it adds a comment without\nprocessing, which is exactly what a verdict is.\n\nMeasured 2026-11-25, 3/3 clean with the two-call sequence (`0bfc01cd`, `6e29792a`, `e27a5d03`:\n`processed: false`, no run, no bounce); both 2026-11-23 reproductions with\n`request_changes(wait=False)` from `Review` bounced the card back. The platform fix \u2014 the verdict\ncall must not re-enqueue the card \u2014 is card `35a21c13`; this sequence is the workaround until it\nlands, and `delivery-contract.md` (section *Posting a reviewer verdict*) points here so the\ncontract and this runbook cannot drift. Documenting it: card `106eef6b`.\n\n## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n\nThe suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `27 passed`\n(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n`qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\nartifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\nit is stale by exactly one test and is not a green run of the current file; expected green is\n`27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers \u2014 from `docs/`:\n\n```bash\nnpx vitest run --reporter=json --outputFile=qa/vitest-report.json\n```\n\n- **T1** \u2014 `srcExclude` is `['features/workspaces-*-review.md', 'transformation/**']`\n  (`.vitepress/config.mts:13`) and the glob matches both review pages.\n- **T2** \u2014 every declared link resolves: `guide/introduction`, `guide/architecture`,\n  `getting-started`, `initial-setup`, `configuration`, `managed`, `demo`, `team` and every\n  `/features/*` sidebar entry exist on disk. That includes the two links card `54658755` reported as\n  dead \u2014 `features/suggested-replies.md` and `features/voice-conversation.md` are in the tree now,\n  so the nav no longer points at pages that do not exist.\n- **T4** \u2014 56 route claims across 16 pages, all either declared by a table or waived; the three\n  canaries require more than 30 claims across more than 10 pages and more than 80 parsed table\n  routes. A waiver is **exact**: `isWaived()` compares segment for segment, so an entry excuses\n  only the route it names and never the subtree below it (card `d0908965` \u2014 matching by prefix let\n  any wrong claim under `/api/tasks/*`, `/api/companies/*` or `/api/chats/*` through). The 22\n  entries are therefore concrete routes, each one a claim a page really makes:\n  `/api/users/login`, `/api/settings`, `/api/profiles/{}/voice`, `/api/profiles/{}/voice/preview`,\n  `/api/health`, `/api/site`, `/api/page`, `/api/assistant`, `/api/kanban/search`,\n  `/api/chats/message`, `/api/chats/tasks`, `/api/external/settings`,\n  `/api/teams/generate/suggest`, `/api/teams/generate/apply`, `/api/companies/{}/actors`,\n  `/api/companies/{}/security`, `/api/companies/{}/security/scan`, `/api/tasks/boards`,\n  `/api/v1/conversations/{}`, `/api/quality/review`, `/api/global/settings`,\n  `/api/traefik/config`. Three cases lock the new semantics: a waiver never covers its subtree\n  (positive + negative control), every waiver must still name a route a page documents (a prose\n  claim or a published table row \u2014 a stale entry would silently re-open the hole), and a wrong\n  claim written under a formerly waived prefix now surfaces through `uncovered()`.\n- **T3** \u2014 the orphan set is empty. `features/channel-creator.md` was the last unreachable page\n  and card `07ba6b72` linked it (`/features/` sidebar, `.vitepress/config.mts:60`; index row,\n  `features/index.md:38`). `features/autonomous-agents.md` is reachable from\n  `features/index.md:16`. The only unlinked pages left are the two `workspaces-*-review.md`\n  reviews, which `srcExclude` keeps out of the build on purpose.\n\nNothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately\nwrong `--config docs/vite.config.js` fails with `Could not resolve\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here.\n`node_modules/vitest` **is** present (measured 2026-12-03), so the\n`0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a\nmissing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),\nand the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n`npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\nvalue this section must then match line for line is `27 passed`, not `23 passed`. No policy or\nconfig change is outstanding.\n\n## Scope \u2014 deliberately not here\n\n- `transformation/` is excluded by `srcExclude` and not scanned by T3.\n- `delivery-contract.md` sits at the root and is intentionally not in the nav; T3 only inspects\n  `features/`.\n- No coverage threshold: a coverage percentage over static markdown measures nothing.\n- `docs:build` / `build:css` are **not** the QA suite. A successful build verifies compilation,\n  not behaviour, and declaring it would manufacture an empty green (card `6c697929`).\n\n```",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 30.662940815091133,
+          "error": null,
+          "started_at": "2026-12-03T17:22:13.038Z",
+          "finished_at": "2026-12-03T17:22:13.068Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_00_2OVzggRfikW6Uq6ykGiG2871",
+          "status": "done",
+          "request": {
+            "context_lines": 0,
+            "file_path": "qa/README.md",
+            "line_numbers": true,
+            "pattern": "23 passed|twenty-three|27 passed|twenty-seven|numTotalTests|reporter=json"
+          },
+          "response": "# qa/README.md \u2014 pattern `23 passed|twenty-three|27 passed|twenty-seven|numTotalTests|reporter=json` (9 match(es); 157 lines)\n```md qa/README.md\n    91| ## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n      | \u2026\n    93| The suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\n      | \u2026\n    95| re-checked against the config and the files it points at, so the expected output is `27 passed`\n      | \u2026\n    98| 6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\n      | \u2026\n   101| `27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n      | \u2026\n   106| npx vitest run --reporter=json --outputFile=qa/vitest-report.json\n      | \u2026\n   145| and the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n   146| `npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\n   147| value this section must then match line for line is `27 passed`, not `23 passed`. No policy or\n```",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 219.48067657649517,
+          "error": null,
+          "started_at": "2026-12-03T17:22:15.716Z",
+          "finished_at": "2026-12-03T17:22:15.935Z",
+          "cached": null
+        },
+        {
+          "tool": "project_changes",
+          "tool_call_id": "call_01_dQ3iFccXBjbpgHuT0NyF6675",
+          "status": "done",
+          "request": {
+            "scope": "all",
+            "paths": [
+              "qa/README.md",
+              "qa/tests/site-integrity.test.mts",
+              ".vitepress/config.mts"
+            ],
+            "include_patch": false
+          },
+          "response": "### \ud83d\udd0d Changes vs `HEAD` \u2014 scope `all`\n\n- 3 file(s), +253 / -25\n\n**Files**\n- `M` **modified** `.vitepress/config.mts` (+1/-0)\n- `M` **modified** `qa/README.md` (+36/-20)\n- `M` **modified** `qa/tests/site-integrity.test.mts` (+216/-5)",
+          "output": "### \ud83d\udd0d Changes vs `HEAD` \u2014 scope `all`\n\n- 3 file(s), +253 / -25\n\n**Files**\n- `M` **modified** `.vitepress/config.mts` (+1/-0)\n- `M` **modified** `qa/README.md` (+36/-20)\n- `M` **modified** `qa/tests/site-integrity.test.mts` (+216/-5)",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 727.9499247670174,
+          "error": null,
+          "started_at": "2026-12-03T17:22:15.846Z",
+          "finished_at": "2026-12-03T17:22:16.574Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_00_CvYUib3Ciy5zFLmc8GEP0272",
+          "status": "done",
+          "request": {
+            "end_line": 108,
+            "file_path": "qa/README.md",
+            "line_numbers": true,
+            "start_line": 91
+          },
+          "response": "# qa/README.md (lines 91-108 of 157)\n```md qa/README.md\n    91| ## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n    92| \n    93| The suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\n    94| fail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\n    95| re-checked against the config and the files it points at, so the expected output is `27 passed`\n    96| (3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n    97| `qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n    98| 6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\n    99| artifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\n   100| it is stale by exactly one test and is not a green run of the current file; expected green is\n   101| `27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n   102| `features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\n   103| never retype, the numbers \u2014 from `docs/`:\n   104| \n   105| ```bash\n   106| npx vitest run --reporter=json --outputFile=qa/vitest-report.json\n   107| ```\n   108| \n```\n\n> Showing the requested range lines 91-108 of 157; 49 line(s) follow it. Request them only if needed, or use `pattern=...` / the outline to jump to a symbol.",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 251.82533264160156,
+          "error": null,
+          "started_at": "2026-12-03T17:22:22.727Z",
+          "finished_at": "2026-12-03T17:22:22.978Z",
+          "cached": null
+        },
+        {
+          "tool": "project_changes",
+          "tool_call_id": "call_01_dh8ywgysVb6xiQXf58K58132",
+          "status": "done",
+          "request": {
+            "include_patch": true,
+            "paths": [
+              ".vitepress/config.mts"
+            ],
+            "scope": "all"
+          },
+          "response": "### \ud83d\udd0d Changes vs `HEAD` \u2014 scope `all`\n\n- 1 file(s), +1 / -0\n\n**Files**\n- `M` **modified** `.vitepress/config.mts` (+1/-0)\n\n\n**`.vitepress/config.mts`**\n```diff\ndiff --git a/.vitepress/config.mts b/.vitepress/config.mts\nindex c63b2a70..a99788a6 100755\n--- a/.vitepress/config.mts\n+++ b/.vitepress/config.mts\n@@ -48,6 +48,7 @@ export default defineConfig({\n           items: [\n             { text: 'Overview', link: '/features/' },\n             { text: 'Chats and agents', link: '/features/chats-and-agents' },\n+            { text: 'Quick chat mode', link: '/features/quick-chat-mode' },\n             { text: 'Agent team & profiles', link: '/features/profiles' },\n             { text: 'Knowledge (RAG)', link: '/features/knowledge' },\n             { text: 'Vibe coding', link: '/features/vibe-coding' },\n```",
+          "output": "### \ud83d\udd0d Changes vs `HEAD` \u2014 scope `all`\n\n- 1 file(s), +1 / -0\n\n**Files**\n- `M` **modified** `.vitepress/config.mts` (+1/-0)",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 688.5720137506723,
+          "error": null,
+          "started_at": "2026-12-03T17:22:22.860Z",
+          "finished_at": "2026-12-03T17:22:23.548Z",
+          "cached": null
+        },
+        {
+          "tool": "apply_file_changes",
+          "tool_call_id": "call_00_32grDOqcdk7ZnVbJiu2T7356",
+          "status": "done",
+          "request": {
+            "changes": [
+              {
+                "replace": "`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers with\n`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`, run from `docs/`.",
+                "search": "`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers \u2014 from `docs/`:\n\n```bash\nnpx vitest run --reporter=json --outputFile=qa/vitest-report.json\n```"
+              },
+              {
+                "replace": "value this section must then match line for line is `27 passed`. No policy or\nconfig change is outstanding.",
+                "search": "value this section must then match line for line is `27 passed`, not `23 passed`. No policy or\nconfig change is outstanding."
+              }
+            ],
+            "file_path": "qa/README.md"
+          },
+          "response": "Applied 2 change(s) to qa/README.md",
+          "output": "```md qa/README.md\n# QA \u2014 docs site integrity\n\nFour behavioural test groups over the VitePress tree, run with `vitest`. They assert on the\n**real** `.vitepress/config.mts` and on the markdown files on disk \u2014 never on a copy of the\nsidebar, so they cannot drift from what the site actually builds.\n\n## The command\n\n```bash\nnpm install && npm test\n```\n\n`package-lock.json` is committed \u2014 `git status` reports it tracked and unmodified \u2014 but it predates\nthe `vitest` devDependency: it contains no `vitest` entry at all\n(`grep -c vitest package-lock.json` \u2192 `0`) and `node_modules/` has no `vitest` either, so `npm ci`\nstops with\n`EUSAGE` (`Missing: vitest@2.1.9 from lock file`) until a plain `npm install` reconciles the two.\nThat run rewrites the lockfile; once it is committed, the strict form works from a clean\ncheckout:\n\n```bash\nnpm ci && npm test\n```\n\nRegenerating the lockfile needed npm plus network access, which no agent profile had at the time\n(IT team card `537e8ee7`, split out of `46c91d6b`). It has been regenerated since: the committed\n`package-lock.json` carries `vitest` 2.1.9 and its dependency tree, `node_modules/vitest` is present,\nand `qa_run_tests(suite=\"npm\")` collects the suite \u2014 the reports in this folder are the artifacts of\nthat run. `grep -c vitest package-lock.json` returning `0` is the **old** state, not the current one.\n\n`npm test` is `vitest run`: non-interactive, exits non-zero on any failed assertion, and\n`passWithNoTests: false` so a run that discovers no test fails instead of reporting success.\n\n## What each test protects\n\n| Test | Protects | Fails when | Card |\n| --- | --- | --- | --- |\n| **T1** | `srcExclude` keeps the two `features/workspaces-*-review.md` engineering reviews out of the published build | the exclusion is deleted or edited so a review page becomes a live, indexable URL | `07006e18` |\n| **T2** | every `link` in `nav` and in every `sidebar` block resolves to a real `.md` file | a sidebar/nav line points at a page that does not exist | `54658755` |\n| **T3** | every publishable `features/*.md` is reachable from the `/features/` sidebar or from `features/index.md` | a page is published but linked from nowhere | `07ba6b72` |\n| **T4** | every `METHOD /api/...` claim written in `features/*.md` exists in a route declaration published by those pages \u2014 a REST table row or a fenced route list | a page claims an endpoint neither a table nor a fence declares (or a claim scan/declaration parse breaks silently \u2014 both have canaries) | `49007737`, `8b828be8` |\n\nT2 exists because `ignoreDeadLinks: true` (`.vitepress/config.mts:15`) was set deliberately so\ncross-links inside page bodies do not fail the build. That also means `npm run docs:build` can\nnever fail on a broken nav entry \u2014 this test is the only automated check for it.\n\nT4 exists because `97583327` shipped a route claim (`/api/computers`) that the published route\ntable does not contain, and both the build and T1\u2013T3 stayed green. Its oracle is the docs' own\nREST tables: a row whose first cell names an HTTP method and whose route cell holds `/api/...`,\nor a path relative to the `... are under `/api/x`` sentence that introduces the table. A **fenced\nblock of `METHOD  /api/route  [note]` lines is a declaration too**: showing a transport as a code\nblock is a documentation shape, not a claim that some other page must carry a table\n(`features/api-mcp-server.md:21-26` documents `GET /api/mcp/info` that way, card `8b828be8`). A\nfence declares exactly the routes its lines name \u2014 not the subtree below them \u2014 and the canaries\nbelow keep a fence from excusing a route it does not mention. A claim\noutside a declaration must match a published route segment for segment, or be exactly one segment\ndeeper than one (a concrete action of a published resource) \u2014 `/api/computers` being published\ndoes not cover `/api/computers/{id}/recording/start`. A `{}` written in a *claim* must also be\nmatched by a `{}` in the table, so `/api/computers/{id}/recording` is never absorbed by\n`/api/computers/library/{item}`. Routes that live outside the docs' tables\n(auth, settings, the wiki/theme endpoints, Traefik\u2026) are waived in\n`UNPUBLISHED_ROUTE_WAIVERS`, each with a reason; the last case runs the pre-fix sentence from\n`97583327` through the same extractor and asserts it is reported, so the guard cannot rot into\na no-op.\n\n## Posting a verdict from `Review` \u2014 two calls, never `request_changes`\n\nA reviewer that has finished a card sitting in `Review` posts its verdict with **two** calls\nand nothing else:\n\n```text\n1. project_manager(action=\"request_help\", chat_id=\"<card>\", comment=\"<the verdict>\")\n   -> adds the comment, returns processed: false, starts no run and does not move the card\n2. project_manager(action=\"update_task\", chat_id=\"<card>\", status=\"done\"|\"onhold\", ...)\n   -> the column move is the reviewer's own decision, not a side effect of the comment\n```\n\n**Never** post a verdict with `request_changes` on a card that sits in `Review`. That call\nqueues an engine run, and the run re-applies the column the card was enqueued from: the card\nbounces back into `Review` with an engine-authored message, so the reviewer ends up re-gating\nwork it has just rejected. `request_help` is a naming problem only \u2014 it adds a comment without\nprocessing, which is exactly what a verdict is.\n\nMeasured 2026-11-25, 3/3 clean with the two-call sequence (`0bfc01cd`, `6e29792a`, `e27a5d03`:\n`processed: false`, no run, no bounce); both 2026-11-23 reproductions with\n`request_changes(wait=False)` from `Review` bounced the card back. The platform fix \u2014 the verdict\ncall must not re-enqueue the card \u2014 is card `35a21c13`; this sequence is the workaround until it\nlands, and `delivery-contract.md` (section *Posting a reviewer verdict*) points here so the\ncontract and this runbook cannot drift. Documenting it: card `106eef6b`.\n\n## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n\nThe suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `27 passed`\n(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n`qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\nartifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\nit is stale by exactly one test and is not a green run of the current file; expected green is\n`27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers with\n`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`, run from `docs/`.\n\n- **T1** \u2014 `srcExclude` is `['features/workspaces-*-review.md', 'transformation/**']`\n  (`.vitepress/config.mts:13`) and the glob matches both review pages.\n- **T2** \u2014 every declared link resolves: `guide/introduction`, `guide/architecture`,\n  `getting-started`, `initial-setup`, `configuration`, `managed`, `demo`, `team` and every\n  `/features/*` sidebar entry exist on disk. That includes the two links card `54658755` reported as\n  dead \u2014 `features/suggested-replies.md` and `features/voice-conversation.md` are in the tree now,\n  so the nav no longer points at pages that do not exist.\n- **T4** \u2014 56 route claims across 16 pages, all either declared by a table or waived; the three\n  canaries require more than 30 claims across more than 10 pages and more than 80 parsed table\n  routes. A waiver is **exact**: `isWaived()` compares segment for segment, so an entry excuses\n  only the route it names and never the subtree below it (card `d0908965` \u2014 matching by prefix let\n  any wrong claim under `/api/tasks/*`, `/api/companies/*` or `/api/chats/*` through). The 22\n  entries are therefore concrete routes, each one a claim a page really makes:\n  `/api/users/login`, `/api/settings`, `/api/profiles/{}/voice`, `/api/profiles/{}/voice/preview`,\n  `/api/health`, `/api/site`, `/api/page`, `/api/assistant`, `/api/kanban/search`,\n  `/api/chats/message`, `/api/chats/tasks`, `/api/external/settings`,\n  `/api/teams/generate/suggest`, `/api/teams/generate/apply`, `/api/companies/{}/actors`,\n  `/api/companies/{}/security`, `/api/companies/{}/security/scan`, `/api/tasks/boards`,\n  `/api/v1/conversations/{}`, `/api/quality/review`, `/api/global/settings`,\n  `/api/traefik/config`. Three cases lock the new semantics: a waiver never covers its subtree\n  (positive + negative control), every waiver must still name a route a page documents (a prose\n  claim or a published table row \u2014 a stale entry would silently re-open the hole), and a wrong\n  claim written under a formerly waived prefix now surfaces through `uncovered()`.\n- **T3** \u2014 the orphan set is empty. `features/channel-creator.md` was the last unreachable page\n  and card `07ba6b72` linked it (`/features/` sidebar, `.vitepress/config.mts:60`; index row,\n  `features/index.md:38`). `features/autonomous-agents.md` is reachable from\n  `features/index.md:16`. The only unlinked pages left are the two `workspaces-*-review.md`\n  reviews, which `srcExclude` keeps out of the build on purpose.\n\nNothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately\nwrong `--config docs/vite.config.js` fails with `Could not resolve\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here.\n`node_modules/vitest` **is** present (measured 2026-12-03), so the\n`0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a\nmissing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),\nand the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n`npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\nvalue this section must then match line for line is `27 passed`. No policy or\nconfig change is outstanding.\n\n## Scope \u2014 deliberately not here\n\n- `transformation/` is excluded by `srcExclude` and not scanned by T3.\n- `delivery-contract.md` sits at the root and is intentionally not in the nav; T3 only inspects\n  `features/`.\n- No coverage threshold: a coverage percentage over static markdown measures nothing.\n- `docs:build` / `build:css` are **not** the QA suite. A successful build verifies compilation,\n  not behaviour, and declaring it would manufacture an empty green (card `6c697929`).\n\n```",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 37.45324723422527,
+          "error": null,
+          "started_at": "2026-12-03T17:22:29.150Z",
+          "finished_at": "2026-12-03T17:22:29.187Z",
+          "cached": null
+        },
+        {
+          "tool": "project_changes",
+          "tool_call_id": "call_01_gaN0kPM4IKfHkaWKXzMw6313",
+          "status": "done",
+          "request": {
+            "include_patch": false,
+            "paths": [
+              "features/quick-chat-mode.md"
+            ],
+            "scope": "untracked"
+          },
+          "response": "### \ud83d\udd0d Untracked files\n\n- No changes found for `features/quick-chat-mode.md`.",
+          "output": "No changes found for `features/quick-chat-mode.md` (root `/home/codx-junior-projects/codx-junior/codx-junior-platform/docs`, scope `untracked`).",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 98.4021108597517,
+          "error": null,
+          "started_at": "2026-12-03T17:22:29.346Z",
+          "finished_at": "2026-12-03T17:22:29.445Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_00_xmrtL09jAOFt5uyP5VVG1999",
+          "status": "done",
+          "request": {
+            "file_path": "features/quick-chat-mode.md",
+            "max_chars": 400
+          },
+          "response": "# features/quick-chat-mode.md (lines 1-7 of 47)\n```md features/quick-chat-mode.md\n# Quick chat mode (`mode=\"quick\"`)\n\nQuick mode is the \"answer me now\" chat mode: it exists because a request that\nneeded one Traefik file took **6m 45s** in a task-mode chat \u2014 24 tool calls, a\nknowledge pre-load, a plan and a post-turn summary request.\n\nSelect it from the chat mode menu (**Quick**, \u26a1) or set `mode=\"quick\"` on the\n```\n\n> Truncated: showing lines 1-7 of 47 (40 line(s) left). Call project_read_file again with `start_line=8`, or use `pattern=...` to jump directly to the lines you need.",
+          "output": "Read 1 file(s) | Successfully read: features/quick-chat-mode.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 479.84838485717773,
+          "error": null,
+          "started_at": "2026-12-03T17:22:32.404Z",
+          "finished_at": "2026-12-03T17:22:32.884Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_01_4XYy5ZXhyd3DrJi51SIS5504",
+          "status": "done",
+          "request": {
+            "context_lines": 0,
+            "file_path": "qa/README.md",
+            "line_numbers": true,
+            "pattern": "23 passed|twenty-three|27 passed|twenty-seven"
+          },
+          "response": "# qa/README.md \u2014 pattern `23 passed|twenty-three|27 passed|twenty-seven` (6 match(es); 154 lines)\n```md qa/README.md\n    91| ## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n      | \u2026\n    93| The suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\n      | \u2026\n    95| re-checked against the config and the files it points at, so the expected output is `27 passed`\n      | \u2026\n   101| `27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n      | \u2026\n   143| `npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\n   144| value this section must then match line for line is `27 passed`. No policy or\n```",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 103.23096811771393,
+          "error": null,
+          "started_at": "2026-12-03T17:22:32.520Z",
+          "finished_at": "2026-12-03T17:22:32.624Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_00_TARBhQsY1vQIFckSQTsD8477",
+          "status": "done",
+          "request": {
+            "end_line": 105,
+            "file_path": "qa/README.md",
+            "line_numbers": true,
+            "start_line": 91
+          },
+          "response": "# qa/README.md (lines 91-105 of 154)\n```md qa/README.md\n    91| ## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n    92| \n    93| The suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\n    94| fail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\n    95| re-checked against the config and the files it points at, so the expected output is `27 passed`\n    96| (3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n    97| `qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n    98| 6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\n    99| artifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\n   100| it is stale by exactly one test and is not a green run of the current file; expected green is\n   101| `27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n   102| `features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\n   103| never retype, the numbers with\n   104| `npx vitest run --reporter=json --outputFile=qa/vitest-report.json`, run from `docs/`.\n   105| \n```\n\n> Showing the requested range lines 91-105 of 154; 49 line(s) follow it. Request them only if needed, or use `pattern=...` / the outline to jump to a symbol.",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 76.07859745621681,
+          "error": null,
+          "started_at": "2026-12-03T17:22:36.636Z",
+          "finished_at": "2026-12-03T17:22:36.712Z",
+          "cached": null
+        },
+        {
+          "tool": "project_changes",
+          "tool_call_id": "call_01_tcpwacRurL6OfqN4t13z6983",
+          "status": "done",
+          "request": {
+            "include_patch": false,
+            "paths": [
+              "qa/README.md"
+            ],
+            "scope": "all"
+          },
+          "response": "### \ud83d\udd0d Changes vs `HEAD` \u2014 scope `all`\n\n- 1 file(s), +33 / -20\n\n**Files**\n- `M` **modified** `qa/README.md` (+33/-20)",
+          "output": "### \ud83d\udd0d Changes vs `HEAD` \u2014 scope `all`\n\n- 1 file(s), +33 / -20\n\n**Files**\n- `M` **modified** `qa/README.md` (+33/-20)",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 231.1946414411068,
+          "error": null,
+          "started_at": "2026-12-03T17:22:36.669Z",
+          "finished_at": "2026-12-03T17:22:36.901Z",
+          "cached": null
+        },
+        {
+          "tool": "project_read_file",
+          "tool_call_id": "call_00_UH5z3SSQg7OKXWOB346D6477",
+          "status": "done",
+          "request": {
+            "end_line": 148,
+            "file_path": "qa/README.md",
+            "line_numbers": true,
+            "start_line": 133
+          },
+          "response": "# qa/README.md (lines 133-148 of 154)\n```md qa/README.md\n   133|   reviews, which `srcExclude` keeps out of the build on purpose.\n   134| \n   135| Nothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately\n   136| wrong `--config docs/vite.config.js` fails with `Could not resolve\n   137| \u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n   138| `command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here.\n   139| `node_modules/vitest` **is** present (measured 2026-12-03), so the\n   140| `0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a\n   141| missing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),\n   142| and the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n   143| `npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\n   144| value this section must then match line for line is `27 passed`. No policy or\n   145| config change is outstanding.\n   146| \n   147| ## Scope \u2014 deliberately not here\n   148| \n```\n\n> Showing the requested range lines 133-148 of 154; 6 line(s) follow it. Request them only if needed, or use `pattern=...` / the outline to jump to a symbol.",
+          "output": "Read 1 file(s) | Successfully read: qa/README.md",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 84.7498532384634,
+          "error": null,
+          "started_at": "2026-12-03T17:22:43.130Z",
+          "finished_at": "2026-12-03T17:22:43.215Z",
+          "cached": null
+        },
+        {
+          "tool": "apply_file_changes",
+          "tool_call_id": "call_00_ffrAr91lstfLOTuEHQM46351",
+          "status": "done",
+          "request": {
+            "changes": [
+              {
+                "search": "Nothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately\nwrong `--config docs/vite.config.js` fails with `Could not resolve\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014",
+                "replace": "The suite does execute in this tree \u2014 the 2026-12-03 artifact above is its own output \u2014 but the\nharness path the QA gate calls still returns no usable counters. The runner's cwd is this tree (a\ndeliberately wrong `--config docs/vite.config.js` fails with `Could not resolve\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014"
+              }
+            ],
+            "file_path": "qa/README.md"
+          },
+          "response": "Applied 1 change(s) to qa/README.md",
+          "output": "```md qa/README.md\n# QA \u2014 docs site integrity\n\nFour behavioural test groups over the VitePress tree, run with `vitest`. They assert on the\n**real** `.vitepress/config.mts` and on the markdown files on disk \u2014 never on a copy of the\nsidebar, so they cannot drift from what the site actually builds.\n\n## The command\n\n```bash\nnpm install && npm test\n```\n\n`package-lock.json` is committed \u2014 `git status` reports it tracked and unmodified \u2014 but it predates\nthe `vitest` devDependency: it contains no `vitest` entry at all\n(`grep -c vitest package-lock.json` \u2192 `0`) and `node_modules/` has no `vitest` either, so `npm ci`\nstops with\n`EUSAGE` (`Missing: vitest@2.1.9 from lock file`) until a plain `npm install` reconciles the two.\nThat run rewrites the lockfile; once it is committed, the strict form works from a clean\ncheckout:\n\n```bash\nnpm ci && npm test\n```\n\nRegenerating the lockfile needed npm plus network access, which no agent profile had at the time\n(IT team card `537e8ee7`, split out of `46c91d6b`). It has been regenerated since: the committed\n`package-lock.json` carries `vitest` 2.1.9 and its dependency tree, `node_modules/vitest` is present,\nand `qa_run_tests(suite=\"npm\")` collects the suite \u2014 the reports in this folder are the artifacts of\nthat run. `grep -c vitest package-lock.json` returning `0` is the **old** state, not the current one.\n\n`npm test` is `vitest run`: non-interactive, exits non-zero on any failed assertion, and\n`passWithNoTests: false` so a run that discovers no test fails instead of reporting success.\n\n## What each test protects\n\n| Test | Protects | Fails when | Card |\n| --- | --- | --- | --- |\n| **T1** | `srcExclude` keeps the two `features/workspaces-*-review.md` engineering reviews out of the published build | the exclusion is deleted or edited so a review page becomes a live, indexable URL | `07006e18` |\n| **T2** | every `link` in `nav` and in every `sidebar` block resolves to a real `.md` file | a sidebar/nav line points at a page that does not exist | `54658755` |\n| **T3** | every publishable `features/*.md` is reachable from the `/features/` sidebar or from `features/index.md` | a page is published but linked from nowhere | `07ba6b72` |\n| **T4** | every `METHOD /api/...` claim written in `features/*.md` exists in a route declaration published by those pages \u2014 a REST table row or a fenced route list | a page claims an endpoint neither a table nor a fence declares (or a claim scan/declaration parse breaks silently \u2014 both have canaries) | `49007737`, `8b828be8` |\n\nT2 exists because `ignoreDeadLinks: true` (`.vitepress/config.mts:15`) was set deliberately so\ncross-links inside page bodies do not fail the build. That also means `npm run docs:build` can\nnever fail on a broken nav entry \u2014 this test is the only automated check for it.\n\nT4 exists because `97583327` shipped a route claim (`/api/computers`) that the published route\ntable does not contain, and both the build and T1\u2013T3 stayed green. Its oracle is the docs' own\nREST tables: a row whose first cell names an HTTP method and whose route cell holds `/api/...`,\nor a path relative to the `... are under `/api/x`` sentence that introduces the table. A **fenced\nblock of `METHOD  /api/route  [note]` lines is a declaration too**: showing a transport as a code\nblock is a documentation shape, not a claim that some other page must carry a table\n(`features/api-mcp-server.md:21-26` documents `GET /api/mcp/info` that way, card `8b828be8`). A\nfence declares exactly the routes its lines name \u2014 not the subtree below them \u2014 and the canaries\nbelow keep a fence from excusing a route it does not mention. A claim\noutside a declaration must match a published route segment for segment, or be exactly one segment\ndeeper than one (a concrete action of a published resource) \u2014 `/api/computers` being published\ndoes not cover `/api/computers/{id}/recording/start`. A `{}` written in a *claim* must also be\nmatched by a `{}` in the table, so `/api/computers/{id}/recording` is never absorbed by\n`/api/computers/library/{item}`. Routes that live outside the docs' tables\n(auth, settings, the wiki/theme endpoints, Traefik\u2026) are waived in\n`UNPUBLISHED_ROUTE_WAIVERS`, each with a reason; the last case runs the pre-fix sentence from\n`97583327` through the same extractor and asserts it is reported, so the guard cannot rot into\na no-op.\n\n## Posting a verdict from `Review` \u2014 two calls, never `request_changes`\n\nA reviewer that has finished a card sitting in `Review` posts its verdict with **two** calls\nand nothing else:\n\n```text\n1. project_manager(action=\"request_help\", chat_id=\"<card>\", comment=\"<the verdict>\")\n   -> adds the comment, returns processed: false, starts no run and does not move the card\n2. project_manager(action=\"update_task\", chat_id=\"<card>\", status=\"done\"|\"onhold\", ...)\n   -> the column move is the reviewer's own decision, not a side effect of the comment\n```\n\n**Never** post a verdict with `request_changes` on a card that sits in `Review`. That call\nqueues an engine run, and the run re-applies the column the card was enqueued from: the card\nbounces back into `Review` with an engine-authored message, so the reviewer ends up re-gating\nwork it has just rejected. `request_help` is a naming problem only \u2014 it adds a comment without\nprocessing, which is exactly what a verdict is.\n\nMeasured 2026-11-25, 3/3 clean with the two-call sequence (`0bfc01cd`, `6e29792a`, `e27a5d03`:\n`processed: false`, no run, no bounce); both 2026-11-23 reproductions with\n`request_changes(wait=False)` from `Review` bounced the card back. The platform fix \u2014 the verdict\ncall must not re-enqueue the card \u2014 is card `35a21c13`; this sequence is the workaround until it\nlands, and `delivery-contract.md` (section *Posting a reviewer verdict*) points here so the\ncontract and this runbook cannot drift. Documenting it: card `106eef6b`.\n\n## Current state \u2014 expected green: `27 passed`, from one real run that predates T2b\n\nThe suite declares twenty-seven `it()` cases \u2014 the groups below plus the canary assertions that\nfail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was\nre-checked against the config and the files it points at, so the expected output is `27 passed`\n(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed\n`qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):\n6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That\nartifact **predates T2b** \u2014 the single case added by the tracked-files oracle fix (`f247ada9`) \u2014 so\nit is stale by exactly one test and is not a green run of the current file; expected green is\n`27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before\n`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,\nnever retype, the numbers with\n`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`, run from `docs/`.\n\n- **T1** \u2014 `srcExclude` is `['features/workspaces-*-review.md', 'transformation/**']`\n  (`.vitepress/config.mts:13`) and the glob matches both review pages.\n- **T2** \u2014 every declared link resolves: `guide/introduction`, `guide/architecture`,\n  `getting-started`, `initial-setup`, `configuration`, `managed`, `demo`, `team` and every\n  `/features/*` sidebar entry exist on disk. That includes the two links card `54658755` reported as\n  dead \u2014 `features/suggested-replies.md` and `features/voice-conversation.md` are in the tree now,\n  so the nav no longer points at pages that do not exist.\n- **T4** \u2014 56 route claims across 16 pages, all either declared by a table or waived; the three\n  canaries require more than 30 claims across more than 10 pages and more than 80 parsed table\n  routes. A waiver is **exact**: `isWaived()` compares segment for segment, so an entry excuses\n  only the route it names and never the subtree below it (card `d0908965` \u2014 matching by prefix let\n  any wrong claim under `/api/tasks/*`, `/api/companies/*` or `/api/chats/*` through). The 22\n  entries are therefore concrete routes, each one a claim a page really makes:\n  `/api/users/login`, `/api/settings`, `/api/profiles/{}/voice`, `/api/profiles/{}/voice/preview`,\n  `/api/health`, `/api/site`, `/api/page`, `/api/assistant`, `/api/kanban/search`,\n  `/api/chats/message`, `/api/chats/tasks`, `/api/external/settings`,\n  `/api/teams/generate/suggest`, `/api/teams/generate/apply`, `/api/companies/{}/actors`,\n  `/api/companies/{}/security`, `/api/companies/{}/security/scan`, `/api/tasks/boards`,\n  `/api/v1/conversations/{}`, `/api/quality/review`, `/api/global/settings`,\n  `/api/traefik/config`. Three cases lock the new semantics: a waiver never covers its subtree\n  (positive + negative control), every waiver must still name a route a page documents (a prose\n  claim or a published table row \u2014 a stale entry would silently re-open the hole), and a wrong\n  claim written under a formerly waived prefix now surfaces through `uncovered()`.\n- **T3** \u2014 the orphan set is empty. `features/channel-creator.md` was the last unreachable page\n  and card `07ba6b72` linked it (`/features/` sidebar, `.vitepress/config.mts:60`; index row,\n  `features/index.md:38`). `features/autonomous-agents.md` is reachable from\n  `features/index.md:16`. The only unlinked pages left are the two `workspaces-*-review.md`\n  reviews, which `srcExclude` keeps out of the build on purpose.\n\nThe suite does execute in this tree \u2014 the 2026-12-03 artifact above is its own output \u2014 but the\nharness path the QA gate calls still returns no usable counters. The runner's cwd is this tree (a\ndeliberately wrong `--config docs/vite.config.js` fails with `Could not resolve\n\u2026/docs/docs/docs/vite.config.js`), and the suite command is declared correctly \u2014\n`command: [\"npm\", \"test\", \"--silent\"]`, `cwd: \".\"`, which is `vitest run` here.\n`node_modules/vitest` **is** present (measured 2026-12-03), so the\n`0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a\nmissing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),\nand the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean\n`npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the\nvalue this section must then match line for line is `27 passed`. No policy or\nconfig change is outstanding.\n\n## Scope \u2014 deliberately not here\n\n- `transformation/` is excluded by `srcExclude` and not scanned by T3.\n- `delivery-contract.md` sits at the root and is intentionally not in the nav; T3 only inspects\n  `features/`.\n- No coverage threshold: a coverage percentage over static markdown measures nothing.\n- `docs:build` / `build:css` are **not** the QA suite. A successful build verifies compilation,\n  not behaviour, and declaring it would manufacture an empty green (card `6c697929`).\n\n```",
+          "output_ref": null,
+          "output_bytes": null,
+          "output_sha256": null,
+          "output_truncated": null,
+          "duration_ms": 192.68458522856236,
+          "error": null,
+          "started_at": "2026-12-03T17:22:49.177Z",
+          "finished_at": "2026-12-03T17:22:49.369Z",
+          "cached": null
+        }
+      ],
+      "lifecycle_events": [
+        {
+          "status": "done",
+          "run_id": "6826c0168bb6",
+          "duration_ms": null,
+          "error": null,
+          "started_at": "2026-12-03T17:21:39.197Z",
+          "finished_at": "2026-12-03T17:22:57.392Z"
+        }
+      ],
+      "phase_events": [
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 3 messages",
+          "started_at": "2026-12-03T17:21:39.345Z",
+          "finished_at": "2026-12-03T17:21:40.105Z",
+          "duration_ms": 760.807991027832,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 3
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.8s",
+          "started_at": "2026-12-03T17:21:40.105Z",
+          "finished_at": "2026-12-03T17:21:51.364Z",
+          "duration_ms": 11259.032249450684,
+          "meta": {
+            "ttft_ms": 761,
+            "prompt_tokens": 68533,
+            "completion_tokens": 2632,
+            "total_tokens": 71165
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 6 messages",
+          "started_at": "2026-12-03T17:21:52.077Z",
+          "finished_at": "2026-12-03T17:21:52.959Z",
+          "duration_ms": 882.8730583190918,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 6
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.9s",
+          "started_at": "2026-12-03T17:21:52.959Z",
+          "finished_at": "2026-12-03T17:21:56.868Z",
+          "duration_ms": 3909.792900085449,
+          "meta": {
+            "ttft_ms": 883,
+            "prompt_tokens": 71930,
+            "completion_tokens": 777,
+            "total_tokens": 72707
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 9 messages",
+          "started_at": "2026-12-03T17:21:57.488Z",
+          "finished_at": "2026-12-03T17:21:58.529Z",
+          "duration_ms": 1041.0141944885254,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 9
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 1.0s",
+          "started_at": "2026-12-03T17:21:58.528Z",
+          "finished_at": "2026-12-03T17:22:13.069Z",
+          "duration_ms": 14541.08715057373,
+          "meta": {
+            "ttft_ms": 1041,
+            "prompt_tokens": 73533,
+            "completion_tokens": 3496,
+            "total_tokens": 77029
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 11 messages",
+          "started_at": "2026-12-03T17:22:13.241Z",
+          "finished_at": "2026-12-03T17:22:14.061Z",
+          "duration_ms": 820.3766345977783,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 11
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.8s",
+          "started_at": "2026-12-03T17:22:14.061Z",
+          "finished_at": "2026-12-03T17:22:15.936Z",
+          "duration_ms": 1875.2551078796387,
+          "meta": {
+            "ttft_ms": 820,
+            "prompt_tokens": 77053,
+            "completion_tokens": 317,
+            "total_tokens": 77370
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 14 messages",
+          "started_at": "2026-12-03T17:22:17.213Z",
+          "finished_at": "2026-12-03T17:22:17.942Z",
+          "duration_ms": 729.5112609863281,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 14
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.7s",
+          "started_at": "2026-12-03T17:22:17.942Z",
+          "finished_at": "2026-12-03T17:22:22.979Z",
+          "duration_ms": 5037.3218059539795,
+          "meta": {
+            "ttft_ms": 729,
+            "prompt_tokens": 77808,
+            "completion_tokens": 1021,
+            "total_tokens": 78829
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 17 messages",
+          "started_at": "2026-12-03T17:22:24.201Z",
+          "finished_at": "2026-12-03T17:22:25.195Z",
+          "duration_ms": 994.1468238830566,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 17
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 1.0s",
+          "started_at": "2026-12-03T17:22:25.194Z",
+          "finished_at": "2026-12-03T17:22:29.188Z",
+          "duration_ms": 3994.2779541015625,
+          "meta": {
+            "ttft_ms": 994,
+            "prompt_tokens": 79558,
+            "completion_tokens": 880,
+            "total_tokens": 80438
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 20 messages",
+          "started_at": "2026-12-03T17:22:29.652Z",
+          "finished_at": "2026-12-03T17:22:30.387Z",
+          "duration_ms": 735.875129699707,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 20
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.7s",
+          "started_at": "2026-12-03T17:22:30.387Z",
+          "finished_at": "2026-12-03T17:22:32.624Z",
+          "duration_ms": 2237.7257347106934,
+          "meta": {
+            "ttft_ms": 736,
+            "prompt_tokens": 80492,
+            "completion_tokens": 455,
+            "total_tokens": 80947
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 23 messages",
+          "started_at": "2026-12-03T17:22:33.195Z",
+          "finished_at": "2026-12-03T17:22:34.597Z",
+          "duration_ms": 1402.9080867767334,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 23
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 1.4s",
+          "started_at": "2026-12-03T17:22:34.597Z",
+          "finished_at": "2026-12-03T17:22:36.713Z",
+          "duration_ms": 2116.257429122925,
+          "meta": {
+            "ttft_ms": 1403,
+            "prompt_tokens": 81352,
+            "completion_tokens": 552,
+            "total_tokens": 81904
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 26 messages",
+          "started_at": "2026-12-03T17:22:37.256Z",
+          "finished_at": "2026-12-03T17:22:38.639Z",
+          "duration_ms": 1383.1558227539062,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 26
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 1.4s",
+          "started_at": "2026-12-03T17:22:38.638Z",
+          "finished_at": "2026-12-03T17:22:43.215Z",
+          "duration_ms": 4577.9054164886475,
+          "meta": {
+            "ttft_ms": 1383,
+            "prompt_tokens": 82417,
+            "completion_tokens": 916,
+            "total_tokens": 83333
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 28 messages",
+          "started_at": "2026-12-03T17:22:43.323Z",
+          "finished_at": "2026-12-03T17:22:44.176Z",
+          "duration_ms": 853.532075881958,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 28
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.9s",
+          "started_at": "2026-12-03T17:22:44.176Z",
+          "finished_at": "2026-12-03T17:22:49.375Z",
+          "duration_ms": 5199.421405792236,
+          "meta": {
+            "ttft_ms": 853,
+            "prompt_tokens": 83745,
+            "completion_tokens": 1225,
+            "total_tokens": 84970
+          }
+        },
+        {
+          "kind": "llm_request",
+          "status": "done",
+          "label": "Waiting for the model",
+          "detail": "model deepseek-flash \u00b7 30 messages",
+          "started_at": "2026-12-03T17:22:49.660Z",
+          "finished_at": "2026-12-03T17:22:50.425Z",
+          "duration_ms": 765.6199932098389,
+          "meta": {
+            "model": "deepseek-flash",
+            "message_count": 30
+          }
+        },
+        {
+          "kind": "llm_response",
+          "status": "done",
+          "label": "Reading the response",
+          "detail": "First token after 0.8s",
+          "started_at": "2026-12-03T17:22:50.424Z",
+          "finished_at": "2026-12-03T17:22:57.392Z",
+          "duration_ms": 6968.919992446899,
+          "meta": {
+            "ttft_ms": 765,
+            "prompt_tokens": 84994,
+            "completion_tokens": 553,
+            "total_tokens": 85547
+          }
+        }
+      ],
+      "cost": 0.2738133,
+      "cost_info": {
+        "iteration_cost_cxjcoins": 0.2738133,
+        "chat_cost_cxjcoins": 0.2738133,
+        "estimation_cost_cxjcoins": null,
+        "budget_reached": false,
+        "input_tokens": 861415,
+        "output_tokens": 12824,
+        "total_tokens": 874239,
+        "input_cost_cxjcoins": 0.25842449999999995,
+        "output_cost_cxjcoins": 0.015388799999999998,
+        "tool_cost_cxjcoins": 0.0
+      },
+      "profiles": [
+        "guardian_config",
+        "guardian_docs",
+        "guardian_tests",
+        "project",
+        "qa",
+        "qa_automation"
+      ],
+      "user": null,
+      "knowledge_topics": [],
+      "done": true,
+      "is_thinking": false,
+      "disable_knowledge": false,
+      "read_by": [],
+      "error": null,
+      "reply_to": null,
+      "linked_chat_ids": []
+    }
+  ],
+  "created_at": "2026-12-03 14:14:38.468802",
+  "updated_at": "2026-12-03T17:23:16.084734",
+  "mode": "chat",
+  "kanban_id": "",
+  "column_id": "",
+  "board": "IT team",
+  "column": "Done",
+  "sprints": [],
+  "priority": "low",
+  "due_date": null,
+  "progress": 100,
+  "assignees": [],
+  "wake_at": null,
+  "schedule": null,
+  "schedule_context": "history",
+  "schedule_column": null,
+  "sort_index": null,
+  "archived": false,
+  "archived_at": null,
+  "archived_by": null,
+  "calendar_ids": [],
+  "scheduled_start": null,
+  "scheduled_end": null,
+  "all_day": false,
+  "columns": [],
+  "chat_index": 0,
+  "url": "",
+  "branch": "",
+  "file_path": "/home/codx-junior-projects/codx-junior/codx-junior-platform/docs/.codx/tasks/IT team/Done/qa-readme-md-states-twenty-three-it-cases-expected-23-passed-the-suite-declares-27-the-doc-will-call-a-correct-run-a-regression.e7a1cab9-c1ce-4990-aaed-869218ab41f7.json",
+  "llm_model": "",
+  "estimation_cost": null,
+  "cost": 0.2738133,
+  "run_id": null,
+  "run_status": null,
+  "run_step_id": null,
+  "visibility": "",
+  "remote_url": "",
+  "attachments": [],
+  "knowledge_topics": [],
+  "chat_links": [],
+  "pr_view": {},
+  "history": [
+    {
+      "timestamp": "2026-12-03T17:23:00.782795+00:00",
+      "summary": "**Summary**\n\n1. Task: fix doc-truth drift in `qa/README.md` \u2014 it promised `23 passed` while `qa/tests/site-integrity.test.mts` declares **27** `it()` cases (3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5), so a correct green run would read as a regression.\n2. Verified both demanded facts first: `node_modules/vitest` **does exist** in `docs/` (so the \"cannot execute the suite\" caveat was stale and had to be corrected rather than deleted), and the committed `qa/vitest-report.json` is a real run \u2014 2026-12-03 ~11:06Z, `numTotalTests: 26`, `numPassedTests: 26`, `success: true` \u2014 stale by exactly the T2b case.\n3. Edited the three anchors (l.93 \"twenty-three\"\u2192\"twenty-seven\", l.95 and l.134 \"23 passed\"\u2192\"27 passed\"), added the per-suite breakdown, and pointed at `npx vitest run --reporter=json --outputFile=qa/vitest-report.json` instead of hand-maintaining the count.\n4. Self-caught two defects mid-verification: l.147 contained the string `23 passed` as a contrast (forbidden by acceptance), and the section still opened with \"Nothing in this tree can execute the suite yet\" while later lines cite the 26/26 artifact \u2014 both need finishing.\n5. Turn was **paused by the effort budget** before the fix landed; the suite, `vitest.config`, and `features/**` were never touched, but the README edit is not yet coherent and must be completed and re-verified with `grep -n \"23 passed\\|twenty-three\" qa/README.md`.",
+      "message_ids": [
+        "b819d085-2f4e-481a-a0cd-31fbb5c95994",
+        "7d9e2fb3-40f6-42f9-a460-b8e64ebd22d5",
+        "4b38fa2a-d047-419e-874c-9d3e5d96d743",
+        "c1875073-2ae9-4ea9-bcb5-aa666e95c560",
+        "de187d59-cb0b-4cb2-9589-f17b5db44e23"
+      ]
+    }
+  ],
+  "session_id": null,
+  "auto_initialize": false,
+  "ignore_parent_knowledge": false,
+  "ignore_parent_files": false,
+  "external_source": null,
+  "external_id": null,
+  "external_parent_id": null,
+  "external_instance_id": null,
+  "external_status": null,
+  "external_url": null,
+  "external_updated_at": null,
+  "harness": null,
+  "harness_instance_id": null,
+  "harness_task_id": null,
+  "harness_parent_task_id": null,
+  "harness_mode": null,
+  "harness_status": null,
+  "harness_model": null,
+  "harness_usage": {},
+  "harness_cost": null,
+  "harness_metadata": {},
+  "ticket": null
+}

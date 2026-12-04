@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from codx.junior.channels.model import (
     MAX_RESOURCES,
@@ -55,6 +55,20 @@ def _message_time(message: Any) -> str:
         or getattr(message, "created_at", "")
         or ""
     )
+
+
+#: Resource kinds that point at a task (a kanban chat): their chip carries the
+#: live state of that task instead of a frozen label.
+TASK_KINDS: Tuple[str, ...] = ("task", "chat")
+
+#: Human label of each board status, mirrored by the client task lists.
+STATUS_LABELS: Dict[str, str] = {
+    "todo": "To do",
+    "doing": "In progress",
+    "onhold": "On hold",
+    "done": "Done",
+    "rejected": "Rejected",
+}
 
 
 def _snippet(value: Any, max_chars: int = 120) -> str:
@@ -97,7 +111,17 @@ class ChannelManager:
         return chat
 
     def _save(self, chat: Any) -> Any:
-        """Persist the chat metadata, preserving its messages."""
+        """Persist the chat metadata, preserving its messages.
+
+        Stamps ``channel_updated_at`` first: it is the watermark that tells a
+        later full write of a stale chat snapshot (the assistant saving its
+        in-memory conversation) that its summary/resources are OLDER than the
+        stored ones, so the pin or the summary the user just made survives.
+        """
+        if hasattr(chat, "channel_updated_at"):
+            # Microsecond precision: two channel writes in the same second must
+            # still order against a snapshot taken in between.
+            chat.channel_updated_at = datetime.now().isoformat(timespec="microseconds")
         if self.chat_manager is None:
             return chat
         return self.chat_manager.save_chat(chat=chat, chat_only=True)
@@ -108,6 +132,55 @@ class ChannelManager:
     def resources(self, chat: Any) -> List[ChannelResource]:
         """Pinned resources of *chat* (never ``None``)."""
         return list(getattr(chat, "linked_resources", None) or [])
+
+    def resource_payload(self, resource: ChannelResource) -> Dict[str, Any]:
+        """
+        Serialise one pinned resource for the REST API and the tools.
+
+        A ``task``/``chat`` resource is a LINK to a codx-junior task, so beyond
+        the stored chip it also carries the LIVE state of that task: its name,
+        its board status and when its last message was written. The client
+        renders the chip with those values and reloads this payload when the
+        task changes (socket events), which is what keeps the link honest
+        instead of frozen at pin time.
+
+        Args:
+            resource: The pinned resource.
+
+        Returns:
+            The ``to_payload()`` mapping, enriched for task-like kinds.
+        """
+        payload = resource.to_payload()
+        if resource.kind not in TASK_KINDS:
+            return payload
+        task = self._task_chat(resource.target)
+        if task is None:
+            payload["task_missing"] = True
+            return payload
+        status = str(getattr(task, "status", "") or "todo").strip().lower()
+        messages = list(getattr(task, "messages", None) or [])
+        last = messages[-1] if messages else None
+        payload.update(
+            {
+                "task_name": str(getattr(task, "name", "") or "").strip(),
+                "task_status": status,
+                "task_status_label": STATUS_LABELS.get(status, status.replace("_", " ").title()),
+                "task_last_message_at": _message_time(last) if last is not None else "",
+                "task_last_message_from": str(getattr(last, "role", "") or ""),
+            }
+        )
+        return payload
+
+    def _task_chat(self, chat_id: str) -> Any:
+        """Return the chat of a task id, or ``None`` when it cannot be read."""
+        value = str(chat_id or "").strip()
+        if not value:
+            return None
+        try:
+            return self.get(value)
+        except Exception:  # noqa: BLE001 - a stale pin must never break the section
+            logger.debug("channel resource: cannot resolve task '%s'", value, exc_info=True)
+            return None
 
     def find_resource(self, chat: Any, resource_id: str) -> Optional[ChannelResource]:
         """Return the resource with *resource_id* (or matching target)."""
@@ -393,10 +466,15 @@ class ChannelManager:
             current["refreshed"] = False
             return current
         text = self.auto_summary(chat)
+        # The section is refreshed on every read of an automatic summary: only
+        # write the document when the generated text really changed, otherwise
+        # a plain GET would rewrite the chat file (and its watermark) forever.
+        changed = text != str(getattr(chat, "summary", "") or "")
         chat.summary = text
         chat.summary_source = "auto"
-        chat.summary_updated_at = _now()
-        if save:
+        if changed:
+            chat.summary_updated_at = _now()
+        if save and changed:
             self._save(chat)
         payload = self.summary(chat)
         payload["refreshed"] = True
@@ -471,7 +549,7 @@ class ChannelManager:
             "mode": str(getattr(chat, "mode", "") or ""),
             "is_channel": str(getattr(chat, "mode", "") or "") == "channel",
             "summary": self.summary(chat),
-            "resources": [item.to_payload() for item in self.resources(chat)],
+            "resources": [self.resource_payload(item) for item in self.resources(chat)],
             "kinds": [
                 {"kind": kind, "icon": kind_icon(kind)} for kind in RESOURCE_KINDS
             ],

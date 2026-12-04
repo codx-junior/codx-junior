@@ -20,7 +20,7 @@ test('the composer applies the shared key rule on its textarea', () => {
   assert.match(box, /@keydown="onKeyDown"/)
   assert.match(
     box,
-    /import \{\s*COMPOSER_ENTER,\s*COMPOSER_SHORTCUT_HINT,\s*composerKeepsKeyDefault,\s*resolveComposerEnterAction\s*\} from '@\/utils\/composerKeyboard\.js'/
+    /import \{\s*COMPOSER_ENTER,\s*COMPOSER_SHORTCUT_HINT,\s*COMPOSER_SHORTCUT_HINT_TOUCH,\s*composerKeepsKeyDefault,\s*resolveComposerEnterAction\s*\} from '@\/utils\/composerKeyboard\.js'/
   )
   assert.match(box, /resolveComposerEnterAction\(event, \{/)
   assert.match(box, /if \(action === COMPOSER_ENTER\.none\) return/)
@@ -47,15 +47,26 @@ test('a read-only or busy composer does not send on Enter', () => {
   assert.match(box, /disabled: this\.readOnly \|\| this\.waiting/)
 })
 
+test('the composer tells the key rule which device it runs on', () => {
+  // ONE rule decides (utils/composerKeyboard): on mobile the bare Enter is a
+  // line break and the paper plane stays the send path.
+  assert.match(box, /mobile: this\.isMobile/)
+  assert.match(box, /isMobile\(\) \{\s*return this\.\$ui\.isMobile\s*\}/)
+})
+
 test('the emoji popup owns Enter, it never sends', () => {
   assert.match(box, /emojiPickerOpen\(\) \{/)
   assert.match(box, /suggestionsOpen: this\.emojiPickerOpen/)
   assert.match(box, /v-if="emojiPickerOpen"/)
 })
 
-test('the composer documents the shortcuts', () => {
-  assert.match(box, /shortcutHint: COMPOSER_SHORTCUT_HINT/)
+test('the composer documents the shortcuts for the device it runs on', () => {
   assert.match(box, /:title="shortcutHint"/)
+  // Desktop: Enter sends. Mobile: Enter is a line break, the button sends.
+  assert.match(
+    box,
+    /shortcutHint\(\) \{\s*return this\.isMobile \? COMPOSER_SHORTCUT_HINT_TOUCH : COMPOSER_SHORTCUT_HINT\s*\}/
+  )
 })
 
 test('the host gets the first chance to claim a key', () => {

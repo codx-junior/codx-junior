@@ -249,9 +249,12 @@ export default {
     }
   },
   methods: {
-    // Toggle between the icon rail and the expanded sidebar.
+    // Toggle between the icon rail and the expanded sidebar. Collapsing while
+    // the assistant is docked undocks it first (store/ui.js collapseSidebar),
+    // so the panel never disappears into the 64px rail.
     toggleCollapse() {
-      return this.$storex.ui.toggleSidebar()
+      if (this.$storex.ui.isSidebarExpanded) return this.$storex.ui.collapseSidebar()
+      return this.$storex.ui.expandSidebar()
     },
     // A launcher overlay (project selector, windows menu, …) was opened.
     // Expand the sidebar and keep it expanded so the launcher and its state

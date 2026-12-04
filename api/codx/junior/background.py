@@ -365,6 +365,17 @@ def start_background_services(stop_event) -> None:
     except Exception as ex:  # pragma: no cover - defensive
         logger.exception("Failed to start the media worker: %s", ex)
 
+    # Channel background delegations: a long request received in a Messenger
+    # channel is answered by a task instead of blocking the group conversation.
+    # The worker drains ``.codx/channels/jobs`` and mirrors every status change
+    # into the channel indicator message.
+    try:
+        from codx.junior.channels.jobs import start_channel_job_worker
+
+        start_channel_job_worker(stop_event=_worker_stop_event())
+    except Exception as ex:  # pragma: no cover - defensive
+        logger.exception("Failed to start the channel job worker: %s", ex)
+
     # Coworking spaces: put an unused shared computer to sleep. The budget is
     # an installation setting (Global Settings -> Computers,
     # ``computer.idle_timeout_minutes``); 0 disables it and the worker is then a

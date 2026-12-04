@@ -5,6 +5,7 @@ import TraefikRulesPanel from '@/components/traefik/TraefikRulesPanel.vue'
 import ProjectDependenciesEditor from '@/components/project_settings/ProjectDependenciesEditor.vue'
 import SettingsDocsPanel from '@/components/project_settings/SettingsDocsPanel.vue'
 import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
+import ProjectFilePicker from '@/components/project/ProjectFilePicker.vue'
 </script>
 
 <template>
@@ -136,11 +137,41 @@ import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
               <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
                 <div class="flex-1">
                   <label class="label-text block font-semibold mb-2">Project icon</label>
-                  <p class="text-xs text-base-content/60">Icon URL for your project.</p>
+                  <p class="text-xs text-base-content/60">
+                    Image URL, or the path of a file inside the project. Use the folder button to
+                    choose it from the project tree.
+                  </p>
                 </div>
-                <div class="w-full sm:w-96 flex gap-3 items-center">
-                  <input v-model="settings.project_icon" type="text" class="input input-bordered flex-1" />
-                  <img :src="settings.project_icon" alt="Icon" class="w-10 h-10 rounded-full" />
+                <div class="w-full sm:w-96">
+                  <div class="flex gap-2 items-center">
+                    <input
+                      v-model="iconValue"
+                      type="text"
+                      class="input input-bordered flex-1"
+                      placeholder="https://... or assets/logo.png"
+                      data-ui="project-icon-input"
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-sm shrink-0"
+                      title="Choose a file of the project"
+                      aria-label="Choose a file of the project"
+                      data-ui="project-icon-picker"
+                      @click="showIconPicker = true"
+                    >
+                      <i class="fa-solid fa-folder-open"></i>
+                    </button>
+                    <img
+                      v-if="iconPreview"
+                      :src="iconPreview"
+                      alt="Icon preview"
+                      class="w-10 h-10 rounded-full"
+                      data-ui="project-icon-preview"
+                    />
+                  </div>
+                  <p class="text-xs text-base-content/60 mt-1" v-if="iconIsPath">
+                    Served from the project file {{ iconValue }}
+                  </p>
                 </div>
               </div>
 
@@ -630,17 +661,27 @@ import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
 
           <div v-if="activeTab === 'danger'">
             <div class="bg-error/10 border border-error rounded-lg p-6">
-              <h3 class="text-lg font-bold text-error mb-4">Delete Project</h3>
-              <p class="text-sm text-base-content/70 mb-6">This action cannot be undone. Please be certain before deleting.</p>
-              <button class="btn btn-error" @click="toggleConfirmDelete">
-                <div class="flex gap-2" v-if="confirmDelete">
-                  Confirm delete? <span class="hover:underline cursor-pointer">YES</span> / <span class="hover:underline cursor-pointer" @click.stop="confirmDelete = false">NO</span>
-                </div>
-                <div v-else>
+              <h3 class="text-lg font-bold text-error mb-4">Delete project</h3>
+              <p class="text-sm text-base-content/70 mb-2">
+                Removes <strong>{{ deleteTargetName }}</strong> from the platform: its control plane
+                (chats, boards, profiles, knowledge) is deleted. The code of the project is left
+                on disk.
+              </p>
+              <p class="text-sm text-error mb-4" v-if="deleteError" data-ui="delete-project-error">{{ deleteError }}</p>
+              <button class="btn btn-error" :disabled="deleting" @click="toggleConfirmDelete" data-ui="delete-project">
+                <template v-if="confirmDelete">
+                  <i class="fa-solid fa-triangle-exclamation"></i>
+                  <span>Confirm delete?</span>
+                  <span class="hover:underline cursor-pointer" data-ui="delete-project-confirm" @click.stop="deleteProject">YES</span>
+                  <span>/</span>
+                  <span class="hover:underline cursor-pointer" @click.stop="confirmDelete = false">NO</span>
+                </template>
+                <template v-else>
                   <i class="fa-solid fa-trash"></i>
-                  Delete project
-                </div>
+                  <span>Delete project</span>
+                </template>
               </button>
+              <p class="text-xs text-base-content/60 mt-3" v-if="deleting">Deleting...</p>
             </div>
           </div>
         </div>
@@ -648,11 +689,20 @@ import SettingsAssistant from '@/components/settings/SettingsAssistant.vue'
         </div>
       </main>
     </div>
+
+    <!-- Icon file explorer: an icon may be a file of the project, so it is
+         chosen from the project tree instead of typed as a URL. -->
+    <ProjectFilePicker
+      v-if="showIconPicker"
+      @select="onIconSelected"
+      @close="showIconPicker = false"
+    />
   </div>
 </template>
 
 <script>
 import SecretsEditor from '@/components/secrets/SecretsEditor.vue'
+import { isRenderableIcon, projectIconUrl } from '@/utils/projectIcon'
 
 export default {
   components: {
@@ -665,6 +715,12 @@ export default {
       settings: null,
       globalGit: { username: '', email: '' },
       confirmDelete: false,
+      // Icon as STORED in `project.json` (a URL or the path of a project
+      // file). `settings.project_icon` is the renderable URL.
+      iconValue: '',
+      showIconPicker: false,
+      deleting: false,
+      deleteError: null,
       navItems: [
         { id: 'general', label: 'General', icon: 'fa-sliders' },
         { id: 'git', label: 'Git', icon: 'fa-code-branch' },
@@ -674,7 +730,7 @@ export default {
         { id: 'secrets', label: 'Secrets', icon: 'fa-user-secret' },
         { id: 'traefik', label: 'Traefik', icon: 'fa-route' },
         { id: 'miscellaneous', label: 'Miscellaneous', icon: 'fa-ellipsis' },
-        { id: 'danger', label: 'Danger Zone', icon: 'fa-exclamation-triangle' }
+        { id: 'danger', label: 'Delete', icon: 'fa-trash' }
       ]
     }
   },
@@ -691,6 +747,18 @@ export default {
         this.$users?.isAdmin ||
         this.$storex?.api?.permissions?.isAdmin
       )
+    },
+    /** Icon preview: a project file path is served by the files endpoint. */
+    iconPreview() {
+      return projectIconUrl(this.project || this.settings, this.iconValue)
+    },
+    /** Whether the icon points to a file of the project instead of a URL. */
+    iconIsPath() {
+      return Boolean(this.iconValue) && !isRenderableIcon(this.iconValue)
+    },
+    /** Name shown in the delete confirmation (settings may be the only source). */
+    deleteTargetName() {
+      return this.project?.project_name || this.settings?.project_name || 'this project'
     },
     visibleNavItems() {
       // The Traefik endpoints are admin-only; project admins still see the
@@ -762,7 +830,12 @@ export default {
         }
       )
       await this.loadGlobalGitSettings()
+      // The icon input edits the STORED value: `project_icon` is the renderable
+      // URL (a project file is served by the files endpoint) while
+      // `project_icon_path` keeps what `project.json` holds.
+      this.iconValue = this.settings?.project_icon_path ?? this.settings?.project_icon ?? ''
       this.confirmDelete = false
+      this.deleteError = null
     },
     async loadGlobalGitSettings() {
       let git = {}
@@ -784,16 +857,51 @@ export default {
       await this.$storex.api.settings.global.saveSection('git', this.globalGit)
     },
     async saveSettings() {
-      await this.$project.$api.settings.save(this.settings)
+      // `project_icon` is sent as STORED (a URL or a project file path): the
+      // renderable URL of the settings object must never reach project.json.
+      const { project_icon_path, $api, $state, ...payload } = this.settings
+      payload.project_icon = this.iconValue
+      const saved = await this.$project.$api.settings.save(payload)
       await this.saveGlobalGitSettings()
+      // The saved settings ARE the catalogue item of the project: refresh the
+      // stored project so the new name and icon are rendered everywhere (menus,
+      // project lists, tabs) without a full reload of the page.
+      await this.$storex.projects.applyProjectSettings(saved)
       await this.reloadSettings()
       this.$ui.addNotification({ text: 'Settings saved successfully' })
     },
+    onIconSelected(path) {
+      this.iconValue = String(path || '')
+      this.showIconPicker = false
+    },
     toggleConfirmDelete() {
       if (this.confirmDelete) {
-        this.$emit('delete')
-      } else {
-        this.confirmDelete = true
+        this.deleteProject()
+        return
+      }
+      this.confirmDelete = true
+    },
+    async deleteProject() {
+      if (this.deleting) return
+      const projectId = this.project?.project_id || this.settings?.project_id
+      const codxPath = this.project?.codx_path || this.settings?.codx_path
+      if (!projectId) return
+      this.deleting = true
+      this.deleteError = null
+      try {
+        await this.$storex.api.projects.delete(codxPath)
+        // The project is gone: drop it from the catalogue before leaving the
+        // screen so no other view keeps rendering a ghost project.
+        this.$storex.projects.removeProject(projectId)
+        this.$storex.projects.clearActiveProject()
+        await this.$storex.projects.loadAllProjects()
+        this.$ui.addNotification({ text: 'Project deleted' })
+        this.$storex.ui.openApp('projects')
+      } catch (ex) {
+        this.deleteError = ex?.response?.data?.detail || ex?.message || 'Could not delete the project'
+      } finally {
+        this.deleting = false
+        this.confirmDelete = false
       }
     },
     // On a phone width the bar starts as the icon rail so the settings content
@@ -821,7 +929,7 @@ export default {
         secrets: 'Add this project\'s credentials. A project secret overrides a global one with the same name; values are never shown.',
         traefik: 'Manage this project\'s Traefik routes. Rules are stored with the project.',
         miscellaneous: 'Other project settings and preferences',
-        danger: 'Irreversible actions for this project'
+        danger: 'Remove this project from the platform'
       }
       return descriptions[this.activeTab] || ''
     },

@@ -280,7 +280,7 @@ def test_support_is_available_on_a_compose_host_installation(folder, docker):
     assert update.support(installation, self_container).supported is True
 
 
-def test_dind_instances_are_updated_by_restarting_the_dind_container(folder, monkeypatch):
+def test_dind_instances_point_at_the_installer_update_on_the_host(folder, monkeypatch):
     container = FakeDocker.compose_container()
     container["Config"]["Labels"] = {
         update.LABEL_PROJECT: "codx-junior",
@@ -295,7 +295,10 @@ def test_dind_instances_are_updated_by_restarting_the_dind_container(folder, mon
 
     assert decision.supported is False
     assert "Docker-in-Docker" in decision.reason
-    assert decision.manual_command.startswith("docker restart")
+    # The complete host action is the installer CLI: `docker restart` alone
+    # applies the new image but leaves `<home>/lib` at the previous version.
+    assert "bin/codx-junior update" in decision.manual_command
+    assert "docker restart" in decision.reason
 
 
 # ── Helper command construction ──────────────────────────────────────────────
@@ -333,7 +336,7 @@ def test_helper_script_falls_back_to_install_sh_without_the_cli():
 
     assert f"bash {HOME}/lib/install.sh --home {HOME} --instance codx-junior" in script
     assert "--env-file" in script
-    assert "upgrade --non-interactive" in script
+    assert "update --non-interactive" in script
 
 
 # ── Pull + apply ─────────────────────────────────────────────────────────────
@@ -371,7 +374,7 @@ def test_run_update_starts_the_helper_when_the_image_changed(folder, docker, mon
     assert "/var/run/docker.sock:/var/run/docker.sock" in binds
     assert f"{HOME}:{HOME}" in binds
     assert any(env.startswith("CODX_JUNIOR_LOG=") for env in body["Env"])
-    assert "upgrade --non-interactive" in body["Cmd"][2]
+    assert "update --non-interactive" in body["Cmd"][2]
 
     persisted = update.read_state()
     assert persisted["status"] == "updating"

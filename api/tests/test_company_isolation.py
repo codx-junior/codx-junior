@@ -144,6 +144,36 @@ def test_a_legacy_document_is_attributed_to_the_projects_it_links(graph):
     assert context.company_project_ids(legacy) == {"p-it", "p-api"}
 
 
+def test_a_summary_is_attributed_like_its_document(graph):
+    """``/companies`` answers summaries: the scope check reads ``project_ids``.
+
+    The regression: ``Company.summary()`` publishes the links as ``project_ids``
+    (a list of ids) and the owner as ``project_id``, while the check read only
+    ``projects``. A summary was therefore attributable to nothing, so the
+    catalogue filtered EVERY company out and the Sandbox wizard found no company
+    to hang its coworking space from.
+    """
+    document = owned("p-it")
+    document.projects.append(CompanyProject(project_id="p-api"))
+
+    summary = document.summary()
+
+    assert context.company_project_ids(summary) == {"p-it", "p-api"}
+    assert context.is_company_in_project_scope(summary, GRAPH["p-it"]) is True
+    assert context.is_company_in_project_scope(summary, GRAPH["p-api"]) is True
+    assert context.is_company_in_project_scope(summary, GRAPH["p-billing"]) is False
+
+
+def test_a_summary_with_no_project_stays_out_of_every_scope(graph):
+    """An installation-wide catalogue is still nobody's document."""
+    summary = Company(
+        id="company-default", name="codx-junior", slug="codx-junior", is_default=True
+    ).summary()
+
+    assert context.company_project_ids(summary) == set()
+    assert context.is_company_in_project_scope(summary, GRAPH["p-it"]) is False
+
+
 def test_the_owned_document_is_in_scope(graph):
     assert context.is_company_in_project_scope(owned("p-it"), GRAPH["p-it"]) is True
 
@@ -288,11 +318,22 @@ def test_the_gate_ignores_routes_without_a_company_id(graph, store):
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def catalogue(graph, monkeypatch):
-    """A manager whose catalogue holds one document per project."""
-    documents = [
-        {"id": f"company-{pid}", "name": pid, "project_id": pid}
-        for pid in GRAPH
-    ] + [{"id": "company-default", "name": "codx-junior", "is_default": True}]
+    """A manager whose catalogue holds one document per project.
+
+    The payload is the real one: every document is serialised with
+    ``Company.summary()``, which is what ``GET /api/companies`` answers and what
+    the scope check runs over. Hand-written dicts let the shape drift away from
+    the check once — summaries publish the links as ``project_ids``, the check
+    read only ``projects`` — and the catalogue then listed no company at all.
+    """
+    documents = [owned(project_id).summary() for project_id in GRAPH] + [
+        Company(
+            id="company-default",
+            name="codx-junior",
+            slug="codx-junior",
+            is_default=True,
+        ).summary()
+    ]
 
     class FakeManager:
         def list_companies(self, include_archived=True, ensure_default=False):

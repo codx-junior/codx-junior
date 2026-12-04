@@ -90,6 +90,48 @@ whose baked entrypoint predates the identity is rebuilt instead of reused.
 `./install.sh --mode local --dev` delegates to this installer, so it inherits
 the same behaviour.
 
+### Updating the checkout of a running dev instance
+
+There are two ways to move a dev instance to the latest code. Both end in the
+same place, because both pull the same bind-mounted checkout:
+
+| Where | What to do | What it covers |
+|---|---|---|
+| UI (admin) | **Dev mode → Reload all + pull latest** (sidebar footer chip or avatar menu) | `git pull --ff-only` on the checkout, then `web`, `api-background` and `api` restart in that order; the page reloads when `/api/health` answers |
+| host | `cd <checkout> && git pull && ./dev-install-shared.sh` | everything the UI cannot do: `--sync-deps` after a dependency change, compose/env changes, `--rebuild-all` for the image and the identity |
+
+The UI entry is the day-to-day upgrade, and it is deliberately narrow: the pull
+is `--ff-only` (never a merge or a force), so local changes and a diverged
+branch are reported, not silently rewritten, and nothing is rebuilt. A change to
+`api/pyproject.toml`, `client/package.json`, `Dockerfile.dev`, the compose file
+or the entrypoint still needs the host command. If the API or `supervisord` is
+down the menu cannot help by definition: that is the case for the host.
+
+`dev-install*.sh` live in the **checkout root**, not in the container home: `~`
+holds `analytics`, `settings`, `api-logs`… and the mounted repo is
+`~/codx-junior`. From a shell in the dev instance (or from the host checkout):
+
+```bash
+cd ~/codx-junior              # host: the folder that contains dev-install.sh
+git pull
+./dev-install-shared.sh       # or --rebuild-all when the identity changed
+```
+
+Run the installer on the **Docker host**, not inside the dev container: the
+bind mount is resolved by the daemon, so the only valid `--source` is the path
+the daemon sees. Ask Docker for it instead of guessing:
+
+```bash
+docker inspect <container> \
+  --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'
+# on the instance this was written for: /data/dev/source -> /home/codx-junior/codx-junior
+```
+
+`./install.sh --rebuild-all` on its own is **refused on purpose**: that file is
+the front door to `codx-junior-installer/install.sh`, which has no dev stack to
+rebuild. Pass `--dev` (`./install.sh --dev --rebuild-all`) and it forwards here;
+with `--mode dind --dev` it rebuilds the nested dev image instead.
+
 Check any instance at any time:
 
 ```bash
@@ -159,9 +201,10 @@ from the branch first (never a merge or a force, so local changes are kept and
 a conflicting pull is reported as a warning).
 
 Backend: `GET /api/dev/info` and `POST /api/dev/reload` (admin-only, see
-`api/codx/junior/api/dev.py`). The pull runs inside the container as root, so
-git metadata in the shared checkout is updated as root, like any other
-container write.
+`api/codx/junior/api/dev.py`). The pull runs inside the container as the
+instance identity — `1000:1000` once the identity migration is applied, and
+`root` only on an image whose baked entrypoint still predates it — so git
+metadata in the shared checkout is owned like any other container write.
 
 ## The mount map
 
@@ -178,6 +221,8 @@ container write.
 | `<home>/logs/supervisor` | `/var/log/codx-junior-supervisor` | `api.log`, `api-background.log`, `web.log`, `supervisord.log` |
 | `<home>/logs/api` | `/var/log/codx-junior-api` | application log files |
 | `dev/supervisord.dev-shared.conf` | `/etc/supervisord.conf` | supervisor programs (reload pinned off) |
+| `<home>/tmp` | `/home/codx-junior/tmp` | `TMPDIR`: temp files of the API, Vite, pip and the tests |
+| `<home>/cache` | `/home/codx-junior/.cache` | `XDG_CACHE_HOME` + pip/uv/npm caches |
 
 Not mapped on purpose:
 
@@ -186,6 +231,28 @@ Not mapped on purpose:
 * `/tmp/codx-junior-runtime` — locks and worker heartbeats. It is per
   installation: sharing it with another instance (e.g. a DIND one on the same
   projects tree) makes both report a dead worker.
+
+## Scratch never lands in the checkout
+
+The checkout is a bind mount, so anything the stack writes to a relative
+`tmp/`, `.cache/`, `__pycache__/` or `.pytest_cache/` stays in the repo, where
+the host sees it (editors, backups, `du`). Two rules keep it out:
+
+* inside the container `TMPDIR`, `XDG_CACHE_HOME`, `PIP_CACHE_DIR`,
+  `UV_CACHE_DIR`, `NPM_CONFIG_CACHE` and `PYTHONPYCACHEPREFIX` point at
+  `<home>/tmp`, `<home>/cache` and `/home/codx-junior/.pycache` — all outside
+  the mount (`dev/docker-compose.dev-shared.yaml`);
+* what tooling still drops in the repo is reported and moved out:
+
+```bash
+./dev-install-shared.sh --clean-scratch         # report, with sizes
+./dev-install-shared.sh --clean-scratch --yes   # move it to ../codx-junior-scratch
+scripts/clean_scratch.sh --apply --delete       # delete instead of moving
+```
+
+`clean_scratch.sh` only matches known scratch names. It never touches `.git`,
+`node_modules/`, `api/.venv/` (the venv the API tests use) or `.codx/` runtime
+state, so a cleaned checkout still runs the test suite.
 
 ## Why the API does not auto-reload
 
@@ -213,7 +280,8 @@ which is why this stack mounts its own `dev/supervisord.dev-shared.conf`
   creates there belong to that identity, not to root, so a host writer must use
   the same uid or `chown` what it owns; `--rebuild-all` migrates a tree that
   another user left behind. Python bytecode is redirected to
-  `/home/codx-junior/.pycache`, outside the mount.
+  `/home/codx-junior/.pycache`, and temp files plus package caches to
+  `<home>/tmp` and `<home>/cache` (see *Scratch never lands in the checkout*).
 * **Python dependencies** come from the image venv. After a `pyproject.toml`
   change: `--sync-deps` (pip into the running container, lost on recreate) or
   rebuild the dev image. Node dependencies live in the shared

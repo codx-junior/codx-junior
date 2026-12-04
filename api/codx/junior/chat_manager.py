@@ -2313,6 +2313,51 @@ class ChatManager:
         )
         return True
 
+    def _merge_channel_section(self, chat: Chat, current_chat: Optional[Chat]) -> None:
+        """
+        Keep the stored channel section when the saved document is older than it.
+
+        The summary and the pinned resources of a channel live on the chat
+        document (``summary*`` / ``linked_resources``) and are written by
+        :class:`~codx.junior.channels.manager.ChannelManager`, while the
+        conversation is written by the assistant from an in-memory ``Chat``
+        loaded at the start of the turn. Pinning a task in the middle of a turn
+        therefore used to be undone by the next save of that stale snapshot,
+        which wrote ``linked_resources: []`` back to disk.
+
+        ``Chat.channel_updated_at`` is the watermark every channel write stamps.
+        When the document being saved carries the SAME or a NEWER watermark its
+        section is authoritative (a pin/unpin made through this very chat
+        object); when it is older — or missing, as in a snapshot taken before
+        the field existed — the stored section is newer and wins.
+
+        :param chat: The chat being saved (mutated in place).
+        :param current_chat: The persisted chat, or ``None`` for a new one.
+        """
+        if current_chat is None:
+            return
+        stored_at = str(getattr(current_chat, "channel_updated_at", "") or "")
+        if not stored_at:
+            return
+        saved_at = str(getattr(chat, "channel_updated_at", "") or "")
+        if saved_at and _parse_timestamp(saved_at) >= _parse_timestamp(stored_at):
+            return
+        for field in (
+            "summary",
+            "summary_source",
+            "summary_updated_at",
+            "linked_resources",
+            "channel_updated_at",
+        ):
+            if hasattr(chat, field) and hasattr(current_chat, field):
+                setattr(chat, field, getattr(current_chat, field))
+        logger.debug(
+            "save_chat: kept the stored channel section of '%s' (saved=%s stored=%s)",
+            getattr(chat, "id", ""),
+            saved_at or "-none-",
+            stored_at,
+        )
+
     def save_chat(
         self,
         chat: Chat,
@@ -2368,6 +2413,11 @@ class ChatManager:
             current_chat = self._load_stored_chat(chat)
         if chat_only and current_chat:
             chat.messages = current_chat.messages
+
+        # The channel (Messenger) section is written by ChannelManager, not by
+        # the conversation: a full write of a snapshot taken BEFORE a pin, an
+        # unpin or a summary must not discard it (see _merge_channel_section).
+        self._merge_channel_section(chat=chat, current_chat=current_chat)
 
         # Ancestor invariant: every chat must know its root (main task).
         self._ensure_root_id(chat=chat)

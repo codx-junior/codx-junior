@@ -225,6 +225,43 @@ export class ChatAttachment {
     return this.file_type.startsWith('audio/')
   }
 
+  // Plain-text payloads. The script of a voice note is stored as `text/plain`
+  // next to its audio (`api/codx/junior/db.py`, ALLOWED_TEXT_TYPES).
+  isText() {
+    return String(this.file_type || '').startsWith('text/')
+  }
+
+  // The script of a voice note: a text attachment whose name carries the note
+  // stem (`voice-note-<stamp>.txt`, see utils/voice/note.js) so it can be paired
+  // with its audio and rendered as a text chip instead of a generic file icon.
+  isVoiceTranscript() {
+    return this.isText() && /^voice-note-[^.]+\.(txt|md)$/i.test(String(this.file_name || ''))
+  }
+
+  /**
+   * Decoded text of the attachment (UTF-8), empty when it cannot be decoded.
+   *
+   * Used to show a voice note's script — in the preview chip and in the modal —
+   * without a download round trip.
+   *
+   * @param {number} [maxChars] Longest text kept, 0 for all of it.
+   * @return {string}
+   */
+  getTextContent(maxChars = 4000) {
+    const raw = String(this.base64_data || '')
+    if (!raw) return ''
+    try {
+      const binary = typeof atob === 'function'
+        ? atob(raw)
+        : Buffer.from(raw, 'base64').toString('binary')
+      const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+      const text = new TextDecoder('utf-8').decode(bytes)
+      return maxChars > 0 ? text.slice(0, maxChars) : text
+    } catch (error) {
+      return ''
+    }
+  }
+
   isDocument() {
     const docTypes = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument']
     return docTypes.some(type => this.file_type.includes(type))

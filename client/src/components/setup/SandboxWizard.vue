@@ -35,6 +35,11 @@ const company = ref(null)
 const customPrompt = ref('')
 
 const projectName = computed(() => props.project?.project_name || 'project')
+
+// A scaffolded custom definition is not a built image: the sandbox starts on
+// the default desktop, so the space always has a machine to open.
+const FALLBACK_DESKTOP_IMAGE = 'lscr.io/linuxserver/webtop:debian-kde'
+
 const images = computed(() => {
   const seen = new Set()
   return catalog.value.filter((item) => {
@@ -46,6 +51,27 @@ const images = computed(() => {
 const selected = computed(() => images.value.find((item) => item.id === selectedId.value) || null)
 const needsCustom = computed(() => customSelected.value || (!selected.value && Boolean(suggestion.value?.needs_custom)))
 const aiReady = computed(() => ai.value?.configured === true)
+
+/**
+ * Resolve the company the sandbox space hangs from.
+ *
+ * A coworking space belongs to a company document, and the list is PROJECT
+ * SCOPED (the API answers only the documents attached to the wizard's project).
+ * It is read here — and not only on load — so the last step never bails out
+ * silently: a missing document becomes a message the user can act on.
+ */
+async function resolveCompany() {
+  const companies = await API.companies.list().catch(() => [])
+  const list = Array.isArray(companies) ? companies : (companies?.companies || [])
+  company.value = list.find((item) => item.is_default) || list[0] || null
+  if (!company.value) {
+    throw new Error(
+      `No company workspace is available for ${projectName.value}. ` +
+      'Create the project company (project menu → Company) and retry.'
+    )
+  }
+  return company.value
+}
 
 function resetForProject() {
   step.value = 'welcome'
@@ -69,22 +95,6 @@ async function load() {
   try {
     const status = await API.get('/api/setup/status').catch(() => null)
     ai.value = status?.ai || { configured: false }
-    const companies = await API.companies.list().catch(() => [])
-    const list = Array.isArray(companies) ? companies : (companies?.companies || [])
-    company.value = list.find((item) => item.is_default) || list[0] || null
-    if (!company.value) {
-      error.value = 'No company workspace is available for this installation.'
-      return
-    }
-    const spaces = await API.companies.spaces(company.value.id).catch(() => [])
-    existing.value = (spaces || []).find((item) =>
-      (item.project_ids || []).map(String).includes(String(props.project.project_id)) &&
-      /sandbox/i.test(item.name || '')
-    )
-    if (existing.value) {
-      step.value = 'existing'
-      return
-    }
     // The image catalog is project scoped: make the wizard's project active
     // before asking for it, including when the sandbox is offered at the end of
     // the installation wizard (before "Open workspace").
@@ -93,6 +103,19 @@ async function load() {
     }
     const response = await API.computers.imageCatalog({ type: 'desktop' }).catch(() => null)
     catalog.value = response?.images || response?.items || response?.catalog || []
+    // A missing company is reported, never a silent stop: `create()` resolves it
+    // again on the last step and explains why when it cannot.
+    try {
+      const current = await resolveCompany()
+      const spaces = await API.companies.spaces(current.id).catch(() => [])
+      existing.value = (spaces || []).find((item) =>
+        (item.project_ids || []).map(String).includes(String(props.project.project_id)) &&
+        /sandbox/i.test(item.name || '')
+      )
+      if (existing.value) step.value = 'existing'
+    } catch (companyEx) {
+      error.value = companyEx?.message || 'Cannot read the company workspace.'
+    }
   } catch (ex) {
     error.value = ex?.message || 'Cannot read the sandbox options.'
   } finally {
@@ -147,27 +170,33 @@ function nextFromImage() {
 }
 
 async function create() {
-  if (!company.value) return
   creating.value = true
   error.value = ''
   try {
+    // Never a silent no-op: the space hangs from the company document, so it is
+    // resolved here again (the list can fail, or be empty, when the wizard
+    // opens) and a missing one is reported on the button the user just pressed.
+    const target = company.value || await resolveCompany()
     if ($storex.projects.activeProject?.project_id !== props.project.project_id) {
       await $storex.projects.activeProjectChanged(props.project)
     }
-    const linked = (company.value.project_ids || []).map(String)
+    const linked = (target.project_ids || []).map(String)
     if (!linked.includes(String(props.project.project_id))) {
-      await API.companies.linkProject(company.value.id, {
+      await API.companies.linkProject(target.id, {
         project_id: props.project.project_id
       }).catch(() => {})
     }
-    space.value = await API.companies.createSpace(company.value.id, {
+    space.value = await API.companies.createSpace(target.id, {
       name: `Sandbox — ${projectName.value}`,
       description: notes.value.trim() || `Sandbox for ${projectName.value}: run and test the project in a coworking desktop.`,
       project_ids: [props.project.project_id],
       icon: 'fa-solid fa-cube',
       color: '#6366f1'
     })
-    if (needsCustom.value) {
+    // A sandbox always ends up with a machine to open: when no catalog image was
+    // picked (the stack matched nothing) the project image is scaffolded instead
+    // of leaving a space with nothing inside it.
+    if (needsCustom.value || !selected.value) {
       const image = await API.computers.createCoworkingImage({
         name: `${projectName.value}-sandbox`,
         description: notes.value.trim() || `Sandbox image for ${projectName.value}`,
@@ -178,7 +207,18 @@ async function create() {
         scaffold: true
       })
       customPrompt.value = image?.assistant_prompt || ''
-    } else if (selected.value) {
+      // The definition still has to be built: start the default desktop so the
+      // sandbox has a machine now, and finish the image from CoWorking.
+      session.value = await $storex.browsers.createSession({
+        name: `Sandbox — ${projectName.value}`,
+        description: notes.value.trim() || `Sandbox for ${projectName.value}`,
+        kind: 'linux',
+        image: FALLBACK_DESKTOP_IMAGE,
+        image_provider: 'linuxserver',
+        share_project: true,
+        background: true
+      })
+    } else {
       const image = selected.value
       session.value = await $storex.browsers.createSession({
         name: `Sandbox — ${projectName.value}`,

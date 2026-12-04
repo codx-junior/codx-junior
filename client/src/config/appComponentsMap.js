@@ -53,6 +53,10 @@ export const APP_COMPONENTS_MAP = {
   'knowledge_settings': lazy(() => import('../views/KnowledgeSettings.vue')),
   'team': lazy(() => import('../views/TeamView.vue')),
   'home': lazy(() => import('../views/HomeView.vue')),
+  // The voice assistant as its own desktop tab/panel (config/apps.js →
+  // 'assistant'): the SAME panel as the docked/floating surfaces, embedded in
+  // the work area.
+  'assistant': lazy(() => import('../components/voice/VoiceAssistantTab.vue')),
   'settings': lazy(() => import('../views/ProjectSettings.vue')),
   'wiki': lazy(() => import('../views/WikiView.vue')),
   'docs': lazy(() => import('../views/DocsView.vue')),

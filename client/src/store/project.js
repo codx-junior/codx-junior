@@ -639,6 +639,91 @@ export const actions = actionTree(
       $storex.projects.setAllProjects([])
       state.activeProject = null
     },
+
+    /**
+     * Merge the project settings that were just saved into the cached
+     * catalogue.
+     *
+     * The settings ARE the catalogue item of the project (name, icon, paths),
+     * so a save must update the stored project objects: the views render the
+     * project from `allProjects` / `activeProject`, and without this merge the
+     * shell kept showing the previous name and icon until a full reload.
+     *
+     * The merge is in place on purpose: replacing the objects (a full
+     * `loadAllProjects`) would drop the `$api` / `$state` of every project and
+     * tear down the data of the active one.
+     *
+     * @param {Object} settings Saved project settings (`GET /api/settings`).
+     * @returns {Object|null} The updated project, when it is in the catalogue.
+     */
+    applyProjectSettings({ state }, settings) {
+      if (!settings?.project_id) return null
+      const FIELDS = [
+        'project_name',
+        'project_icon',
+        'project_icon_path',
+        'project_path',
+        'abs_project_path',
+        'codx_path',
+        'repo_url',
+        'watching',
+        'parent_id'
+      ]
+      // The same project may be reachable through several references (and often
+      // they are one object): update each one exactly once.
+      const targets = new Set(
+        [
+          state.allProjectsById[settings.project_id],
+          (state.allProjects || []).find(p => p.project_id === settings.project_id),
+          state.activeProject?.project_id === settings.project_id ? state.activeProject : null
+        ].filter(Boolean)
+      )
+      targets.forEach((project) => {
+        FIELDS.forEach((field) => {
+          if (settings[field] !== undefined) {
+            project[field] = settings[field]
+          }
+        })
+      })
+      try {
+        if (API.activeProject?.project_id === settings.project_id) {
+          FIELDS.forEach((field) => {
+            if (settings[field] !== undefined) {
+              API.activeProject[field] = settings[field]
+            }
+          })
+        }
+      } catch {
+        // `API` is not initialized during the first bootstrap.
+      }
+      return state.allProjectsById[settings.project_id] || null
+    },
+
+    /**
+     * Drop a deleted project from the cached catalogue.
+     *
+     * @param {String} projectId Id of the project that no longer exists.
+     */
+    removeProject({ state }, projectId) {
+      if (!projectId) return
+      state.allProjects = (state.allProjects || [])
+        .filter(project => project.project_id !== projectId)
+      if (state.allProjectsById) {
+        delete state.allProjectsById[projectId]
+      }
+      state.recentProjects = (state.recentProjects || [])
+        .filter(project => project.project_id !== projectId)
+      try {
+        API.allProjects = (API.allProjects || [])
+          .filter(project => project.project_id !== projectId)
+        if (API.activeProject?.project_id === projectId) {
+          API.activeProject = null
+        }
+      } catch {
+        // `API` is not initialized during the first bootstrap.
+      }
+    },
+
     async restoreLastActiveProject({ state }) {
       try {
         const base = import.meta.env.BASE_URL || '/'

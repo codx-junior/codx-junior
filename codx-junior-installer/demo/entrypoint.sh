@@ -59,6 +59,9 @@ mkdir -p \
     "${CODX_JUNIOR_RUN_FOLDER}" \
     "${CODX_JUNIOR_RUNTIME_PATH}" "${PYTHONPYCACHEPREFIX}" \
     "${HOME}/.config" "${HOME}/.cache" "${HOME}/.local" \
+    "${CODX_JUNIOR_API_LOGS_DATA_PATH:-${HOME}/api-logs}" \
+    "${CODX_JUNIOR_CALENDAR_PATH:-${HOME}/calendar}" \
+    "${CODX_JUNIOR_COMPANIES_PATH:-${HOME}/companies}" \
     || echo "WARNING: some data folders could not be created (owned by root? run scripts/fix_permissions.sh --apply)." >&2
 
 if command -v docker >/dev/null 2>&1; then
@@ -100,6 +103,12 @@ CLAIM_PATHS=(
     "${CODX_JUNIOR_PROJECTS_PATH}"
     "${CODX_JUNIOR_CONFIG_FOLDER}"
     "${CODX_JUNIOR_API_ANALYTICS_DATA_PATH}"
+    # HOME-rooted data roots the API writes (codx.junior.globals): created here
+    # so a container whose image predates them still boots, and claimed so a
+    # root-era folder is repaired instead of crashing the API at import time.
+    "${CODX_JUNIOR_API_LOGS_DATA_PATH:-${HOME}/api-logs}"
+    "${CODX_JUNIOR_CALENDAR_PATH:-${HOME}/calendar}"
+    "${CODX_JUNIOR_COMPANIES_PATH:-${HOME}/companies}"
     "${CODX_JUNIOR_STATIC_FOLDER}"
     "${CODX_SUPERVISOR_LOG_FOLDER}"
     "${CODX_JUNIOR_RUN_FOLDER}"

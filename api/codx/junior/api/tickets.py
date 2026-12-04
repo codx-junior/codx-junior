@@ -121,6 +121,28 @@ class TicketCreateRequest(BaseModel):
         default=None,
         description="Optional profile (agent) for the run; it must exist in the target.",
     )
+    notify_mode: Optional[str] = Field(
+        default=None,
+        description=(
+            "How this project wants to be told the ticket moved: 'none', 'comment' "
+            "or 'resume'."
+        ),
+    )
+    notify_statuses: List[str] = Field(
+        default_factory=list,
+        description="Statuses that fire the notification (default done + declined).",
+    )
+    notify_chat: Optional[str] = Field(
+        default=None,
+        description="Task/chat of THIS project that receives the outcome.",
+    )
+    notify_note: Optional[str] = Field(
+        default=None, description="Extra context posted with the outcome."
+    )
+    notify_wake_at: Optional[str] = Field(
+        default=None,
+        description="Alarm clock armed on the task for 'resume' (empty means now).",
+    )
 
 
 class TicketAutonomyRequest(BaseModel):
@@ -331,6 +353,11 @@ def create_ticket(request: Request, payload: TicketCreateRequest) -> Dict[str, A
             assignees=payload.assignees,
             autonomous=payload.autonomous,
             autonomy_profile=payload.autonomy_profile,
+            notify_mode=payload.notify_mode,
+            notify_statuses=payload.notify_statuses,
+            notify_chat=payload.notify_chat,
+            notify_note=payload.notify_note,
+            notify_wake_at=payload.notify_wake_at,
         )
     except TicketError as ex:
         raise _failure(ex) from ex
@@ -440,6 +467,57 @@ def cancel_ticket_autonomy(request: Request, ticket_id: str) -> Dict[str, Any]:
     service = _autonomy_service(request)
     try:
         return service.cancel(ticket_id)
+    except TicketError as ex:
+        raise _failure(ex) from ex
+
+
+@router.get("/tickets/notifications")
+def list_ticket_notifications(
+    request: Request, include_acknowledged: bool = False
+) -> Dict[str, Any]:
+    """
+    List the ticket notifications waiting for THIS project (the requester).
+
+    A notification exists when a ticket this project placed carries a contract
+    (``notify_mode`` / ``notify_statuses`` / ``notify_chat``) and its status is
+    one of the watched ones — the target delivered it, refused it or it was
+    withdrawn.
+
+    Args:
+        include_acknowledged: Also return the ones already consumed.
+
+    Returns:
+        ``{"notifications": [...], "count": n}``.
+    """
+    service = _service(request)
+    try:
+        items = service.notifications(include_acknowledged=include_acknowledged)
+    except TicketError as ex:
+        raise _failure(ex) from ex
+    return {"notifications": items, "count": len(items)}
+
+
+@router.post("/tickets/{ticket_id}/acknowledge")
+def acknowledge_ticket_notification(
+    request: Request, ticket_id: str, note: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Consume a ticket notification and continue the requester's own task.
+
+    Args:
+        ticket_id: Ticket id (== chat id).
+        note: Extra context posted with the outcome.
+
+    Returns:
+        The notification payload plus ``applied`` and ``already_acknowledged``.
+
+    Raises:
+        HTTPException: 400 when the caller is not the requester or nothing fired
+            yet, 404 when the ticket is unknown.
+    """
+    service = _service(request)
+    try:
+        return service.acknowledge(ticket_id=ticket_id, note=note)
     except TicketError as ex:
         raise _failure(ex) from ex
 

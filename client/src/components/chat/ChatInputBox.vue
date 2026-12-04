@@ -90,8 +90,9 @@ import FindReplaceBox from './FindReplaceBox.vue'
 
       <!-- Toolbar -->
       <!-- The voice note recorder lives in the toolbar: it only renders/emits,
-           the MediaRecorder lifecycle stays here so the mic is released whenever
-           the composer is collapsed, unmounted or the recording is cancelled. -->
+           the assistant owns the microphone and the transcription, and the
+           composer only uploads the two files the note produced
+           (`script .txt` + audio) through the normal upload pipeline. -->
       <ChatInputToolbar
         :waiting="waiting"
         :is-editing="isEditing"
@@ -131,9 +132,11 @@ import FindReplaceBox from './FindReplaceBox.vue'
 import {
   COMPOSER_ENTER,
   COMPOSER_SHORTCUT_HINT,
+  COMPOSER_SHORTCUT_HINT_TOUCH,
   composerKeepsKeyDefault,
   resolveComposerEnterAction
 } from '@/utils/composerKeyboard.js'
+import { NOTE_MAX_SECONDS, formatNoteTime } from '@/utils/voice/note.js'
 
 export default {
   props: {
@@ -189,19 +192,7 @@ export default {
       // True once the user typed: hydration never overwrites in-progress text.
       draftDirty: false,
       draftTimer: null,
-      draftDebounceMs: 700,
-      // Discoverable shortcut hint of the composer (tooltip of the textarea)
-      shortcutHint: COMPOSER_SHORTCUT_HINT,
-      // ── Voice note recorder ──
-      isRecording: false,
-      recordingSeconds: 0,
-      recordingMaxSeconds: 300,
-      recordingMimeType: '',
-      recordingChunks: [],
-      recordingTimer: null,
-      discardVoiceNote: false,
-      mediaRecorder: null,
-      recordingStream: null
+      draftDebounceMs: 700
     }
   },
   computed: {
@@ -219,12 +210,37 @@ export default {
     draftChatId() {
       return this.chatId || null
     },
+    // ── Voice note (recorded by the assistant, only mirrored here) ──
+    voiceNote() {
+      return this.$store?.state?.voice?.note || {}
+    },
+    isRecording() {
+      return Boolean(this.voiceNote.active)
+    },
+    noteSeconds() {
+      return this.voiceNote.seconds || 0
+    },
+    noteMaxSeconds() {
+      return this.voiceNote.maxSeconds || NOTE_MAX_SECONDS
+    },
     // Label rendered by the toolbar while recording: "0:12 / 5:00"
     recordingLabel() {
-      return `${this.formatRecordingTime(this.recordingSeconds)} / ${this.formatRecordingTime(this.recordingMaxSeconds)}`
+      return `${formatNoteTime(this.noteSeconds)} / ${formatNoteTime(this.noteMaxSeconds)}`
+    },
+    // Discoverable shortcut hint of the composer (tooltip of the textarea).
+    // Mobile has no send shortcut: Enter is a line break there and the send
+    // button is the only way to send, so the desktop hint would lie.
+    shortcutHint() {
+      return this.isMobile ? COMPOSER_SHORTCUT_HINT_TOUCH : COMPOSER_SHORTCUT_HINT
     }
   },
   watch: {
+    // The note is taken by the assistant: the composer only mirrors its clock
+    // and closes it at the cap, so a forgotten note cannot grow unbounded.
+    noteSeconds(seconds) {
+      if (!this.isRecording) return
+      if (seconds >= this.noteMaxSeconds) this.stopVoiceNoteRecording(false)
+    },
     collapsed(collapsed) {
       if (collapsed) {
         // The editor is unmounted while collapsed, keep the draft in memory
@@ -267,8 +283,8 @@ export default {
     document.removeEventListener('click', this.onDocumentClick)
     // Never leave a debounce timer writing for a destroyed composer
     this.cancelDraftTimer()
-    // Release the microphone if the composer is destroyed mid-recording
-    this.cleanupVoiceNoteRecorder()
+    // Never leave the assistant recording for a destroyed composer
+    if (this.isRecording) this.$store.dispatch('voice/stopVoiceNote', { cancel: true })
   },
   methods: {
     // ── Mobile collapse ─────────────────────────────────────
@@ -393,9 +409,11 @@ export default {
       }
 
       // Enter sends, Ctrl/Cmd+Enter adds a new line (see utils/composerKeyboard).
+      // Mobile inverts it: Enter adds a new line and the send button sends.
       const action = resolveComposerEnterAction(event, {
         suggestionsOpen: this.emojiPickerOpen,
-        disabled: this.readOnly || this.waiting
+        disabled: this.readOnly || this.waiting,
+        mobile: this.isMobile
       })
       if (action === COMPOSER_ENTER.none) return
       // A line break is what the textarea does by default: it is never cancelled,
@@ -542,142 +560,40 @@ export default {
       return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     },
 
-    // ── Voice notes ─────────────────────────────────────────
+    // ── Voice notes (recorded by the assistant) ─────────
 
-    isVoiceNoteSupported() {
-      return !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder)
-    },
-    // First codec container the browser can actually record
-    pickVoiceNoteMimeType() {
-      const candidates = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/ogg;codecs=opus',
-        'audio/mp4'
-      ]
-      return candidates.find(type => window.MediaRecorder?.isTypeSupported?.(type)) || ''
-    },
-    voiceNoteExtension(mimeType) {
-      if (mimeType.includes('mp4')) return 'm4a'
-      if (mimeType.includes('ogg')) return 'ogg'
-      if (mimeType.includes('wav')) return 'wav'
-      return 'webm'
-    },
-    formatRecordingTime(seconds) {
-      const total = Math.max(0, Math.floor(seconds || 0))
-      const minutes = Math.floor(total / 60)
-      const secs = `${total % 60}`.padStart(2, '0')
-      return `${minutes}:${secs}`
-    },
+    /**
+     * The mic never opens its own MediaRecorder: it asks the VOICE ASSISTANT to
+     * take the note, so the component that owns the microphone is also the one
+     * that writes the script (`POST /api/voice/transcribe`) and produces the two
+     * attachments (script + audio). The composer only uploads them.
+     */
     async startVoiceNoteRecording() {
       if (this.isRecording || this.readOnly) return
-      if (!this.isVoiceNoteSupported()) {
-        this.$ui?.addNotification?.({ text: 'Voice notes are not supported in this browser', type: 'warning' })
-        return
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        const mimeType = this.pickVoiceNoteMimeType()
-        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
-
-        this.recordingChunks = []
-        this.recordingStream = stream
-        this.recordingMimeType = recorder.mimeType || mimeType || 'audio/webm'
-        this.discardVoiceNote = false
-        this.recordingSeconds = 0
-
-        recorder.ondataavailable = (event) => {
-          if (event.data?.size) this.recordingChunks.push(event.data)
-        }
-        recorder.onstop = () => this.onVoiceNoteRecorderStop()
-
-        this.mediaRecorder = recorder
-        recorder.start()
-        this.isRecording = true
-        this.startRecordingTimer()
-        // Escape cancels the recording, matching the rest of the composer shortcuts
-        document.addEventListener('keydown', this.onRecordingKeyDown)
-      } catch (error) {
-        console.error('[VoiceNote] Unable to start recording', error)
-        this.cleanupVoiceNoteRecorder()
-        this.$ui?.addNotification?.({ text: 'Microphone access denied', type: 'error' })
-      }
+      const chat = this.draftChatId ? this.$storex?.chats?.chats?.[this.draftChatId] : null
+      const result = await this.$store.dispatch('voice/startVoiceNote', { chat })
+      if (!result?.started) return
+      // Escape cancels the recording, matching the rest of the composer shortcuts
+      document.addEventListener('keydown', this.onRecordingKeyDown)
     },
-    stopVoiceNoteRecording(cancel = false) {
-      if (!this.mediaRecorder) {
-        this.cleanupVoiceNoteRecorder()
-        return
-      }
-      this.discardVoiceNote = cancel
-      this.isRecording = false
-      this.stopRecordingTimer()
+    /**
+     * Stop (or cancel) the assistant's note and publish what it produced.
+     *
+     * The assistant resolves with its files, and the composer uploads them
+     * through the normal pipeline, so the script and the audio are stored,
+     * previewed and removable exactly like any other attachment.
+     */
+    async stopVoiceNoteRecording(cancel = false) {
       document.removeEventListener('keydown', this.onRecordingKeyDown)
-      if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop()
-      else this.cleanupVoiceNoteRecorder()
-    },
-    onVoiceNoteRecorderStop() {
-      const chunks = this.recordingChunks
-      const mimeType = this.recordingMimeType
-      const discard = this.discardVoiceNote
-
-      this.cleanupVoiceNoteRecorder()
-
-      if (discard || !chunks.length) return
-
-      // `MediaRecorder.mimeType` carries the codec list ("audio/webm;codecs=opus").
-      // The attachment stores the container type only: a bare mime type keeps the
-      // `data:` URL used by the preview player valid in every browser and avoids
-      // the attachment type being rejected when the message is persisted.
-      const fileType = (mimeType || 'audio/webm').split(';')[0].trim()
-      const extension = this.voiceNoteExtension(fileType)
-      const blob = new Blob(chunks, { type: fileType })
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      const file = new File([blob], `voice-note-${stamp}.${extension}`, {
-        type: fileType,
-        lastModified: Date.now()
-      })
-
-      // Reuse the composer upload pipeline: the parent turns the file into a
-      // ChatAttachment, which is stored, previewed and removable like any other
-      this.$emit('upload-files', [file])
+      const result = await this.$store.dispatch('voice/stopVoiceNote', { cancel })
+      if (cancel) return
+      if (result?.files?.length) this.$emit('upload-files', result.files)
     },
     onRecordingKeyDown(event) {
       if (event.key === 'Escape') {
         event.preventDefault()
         this.stopVoiceNoteRecording(true)
       }
-    },
-    startRecordingTimer() {
-      this.stopRecordingTimer()
-      this.recordingTimer = setInterval(() => {
-        this.recordingSeconds++
-        // Hard cap so a forgotten recording can never grow unbounded
-        if (this.recordingSeconds >= this.recordingMaxSeconds) {
-          this.stopVoiceNoteRecording(false)
-        }
-      }, 1000)
-    },
-    stopRecordingTimer() {
-      if (this.recordingTimer) clearInterval(this.recordingTimer)
-      this.recordingTimer = null
-    },
-    cleanupVoiceNoteRecorder() {
-      this.stopRecordingTimer()
-      document.removeEventListener('keydown', this.onRecordingKeyDown)
-
-      // Stopping the tracks releases the microphone indicator
-      this.recordingStream?.getTracks().forEach(track => track.stop())
-      this.recordingStream = null
-
-      if (this.mediaRecorder) {
-        this.mediaRecorder.ondataavailable = null
-        this.mediaRecorder.onstop = null
-      }
-      this.mediaRecorder = null
-      this.recordingChunks = []
-      this.recordingSeconds = 0
-      this.isRecording = false
-      this.discardVoiceNote = false
     }
   },
   expose: [

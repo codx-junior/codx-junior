@@ -3,6 +3,7 @@ import { $storex } from '.'
 import { resolveSpeechLanguage } from '@/config/languages'
 import { createMicLevelMonitor } from '@/utils/audioLevel'
 import { BARGE_WARMUP_MS, isAssistantEcho } from '@/utils/voice/bargeIn'
+import { liveCaption as resolveLiveCaption } from '@/utils/voice/captions'
 import {
   createNoiseDucker,
   createNoiseGate,
@@ -20,7 +21,7 @@ import {
   resolveChatQuery
 } from '@/utils/voice/commands'
 import { nextProgressPlan } from '@/utils/voice/progress'
-import { visualRoute } from '@/utils/voice/visual'
+import { requestProfileFor, visualRoute } from '@/utils/voice/visual'
 import {
   createFillerScheduler,
   defaultFillerSettings,
@@ -38,6 +39,11 @@ import {
   mutePlan,
   utteranceMode
 } from '@/utils/voice/mute'
+import {
+  NOTE_MAX_SECONDS,
+  createVoiceNoteRecorder,
+  formatNoteTime
+} from '@/utils/voice/note'
 import { createVoicePlayer } from '@/utils/voice/player'
 import { createSpeechStream } from '@/utils/voice/streamingSpeech'
 import { createTurnTimer } from '@/utils/voice/turnTiming'
@@ -59,6 +65,9 @@ import {
  */
 
 let capture = null
+// Voice note recorder: the note belongs to the assistant, so the composer never
+// touches the microphone (see actions `startVoiceNote` / `stopVoiceNote`).
+let noteRecorder = null
 
 // Client half of the latency record (utils/voice/turnTiming.js): only the
 // browser knows when the user stopped talking and when the first audio frame
@@ -223,6 +232,15 @@ export const state = () => ({
     mediaRecorder: false
   },
   captureMode: null,
+  // Voice note taken by the assistant: `active` mirrors the microphone, `status`
+  // is `recording|transcribing|idle` and the composer only mirrors this state.
+  note: {
+    active: false,
+    status: 'idle',
+    seconds: 0,
+    maxSeconds: NOTE_MAX_SECONDS,
+    level: 0
+  },
   recentSessions: [],
   loadingSessions: false,
   switching: false,
@@ -240,6 +258,10 @@ export const state = () => ({
   // What the call is showing instead of telling: { profile, kind, reason }.
   visualRoute: null,
   spokenText: '',
+  // Words already handed to the speaker for the current answer, the sentence
+  // being said included. `spokenText` only grows when a sentence has finished
+  // playing (it reports what was really heard), so it cannot feed a live caption.
+  speakingText: '',
   narrateProgress: true,
   progressText: '',
   // Editable conversational fillers (see utils/voice/filler.js) and the phrase
@@ -266,6 +288,20 @@ export const getters = getterTree(state, {
     return Boolean(state.chatId && $storex.chats.activeChatId === state.chatId)
   },
   statusLabel: state => STATUS_LABELS[state.status] || state.status,
+  // One line of live captions for the call window while the text messages are
+  // hidden: the words detected from the user, or the words being said by the
+  // assistant (utils/voice/captions.js).
+  liveCaption: state =>
+    resolveLiveCaption({
+      status: state.status,
+      interim: state.interim,
+      speakingText: state.speakingText,
+      fillerText: state.fillerText
+    }),
+  // Label of the voice note being recorded: "0:12 / 5:00".
+  noteLabel: state =>
+    `${formatNoteTime(state.note.seconds)} / ${formatNoteTime(state.note.maxSeconds)}`,
+  isTakingNote: state => Boolean(state.note.active),
   statusTone: state => {
     if (state.status === 'listening') return 'success'
     if (state.status === 'speaking') return 'info'
@@ -374,6 +410,18 @@ export const mutations = mutationTree(state, {
   setSupport(state, support) {
     state.support = { ...state.support, ...(support || {}) }
   },
+  setNote(state, patch) {
+    state.note = { ...state.note, ...(patch || {}) }
+  },
+  resetNote(state) {
+    state.note = {
+      active: false,
+      status: 'idle',
+      seconds: 0,
+      maxSeconds: NOTE_MAX_SECONDS,
+      level: 0
+    }
+  },
   setCaptureMode(state, mode) {
     state.captureMode = mode || null
   },
@@ -411,6 +459,10 @@ export const mutations = mutationTree(state, {
   setSpokenText(state, text) {
     state.spokenText = text || ''
   },
+
+  setSpeakingText(state, text) {
+    state.speakingText = text || ''
+  },
   setNarrateProgress(state, value) {
     state.narrateProgress = Boolean(value)
   },
@@ -424,6 +476,21 @@ export const mutations = mutationTree(state, {
     state.fillerText = value || ''
   }
 })
+
+/**
+ * Profiles of the project the call is talking to (the store cache).
+ *
+ * Used to decide whether a profile name may be sent with a turn: an unknown
+ * list routes nothing, and a pinned name the project does not list is dropped
+ * instead of failing the turn on the server.
+ */
+function projectProfileList() {
+  try {
+    return $storex.profiles?.profiles || []
+  } catch (error) {
+    return []
+  }
+}
 
 function newMessageId() {
   if (window.crypto?.randomUUID) return window.crypto.randomUUID()
@@ -546,6 +613,13 @@ function disposeCapture() {
     try { capture.stop() } catch (error) { /* already gone */ }
     capture = null
   }
+}
+
+function disposeNoteRecorder() {
+  if (!noteRecorder) return
+  const recorder = noteRecorder
+  noteRecorder = null
+  try { recorder.stop({ cancel: true }) } catch (error) { /* already gone */ }
 }
 
 function disposePlayer() {
@@ -1369,6 +1443,111 @@ export const actions = actionTree(
     },
 
     /**
+     * Record a VOICE NOTE with the assistant.
+     *
+     * The composer's mic calls this instead of opening its own MediaRecorder: the
+     * assistant owns the microphone and the speech-to-text backend, so a note is
+     * recorded by the same assistant that writes its script
+     * (`utils/voice/note.js`) and produces the TWO attachments the model needs —
+     * the script and the audio.
+     *
+     * No call is started and no turn is sent: a note is captured silently for the
+     * chat in front of the user, and the composer uploads the files it produced.
+     */
+    async startVoiceNote({ state, commit, dispatch }, { chat = null } = {}) {
+      if (state.note.active) return { started: false, reason: 'already-recording' }
+      if (!state.capabilities) await dispatch('loadCapabilities')
+      const transcription = Boolean(state.capabilities?.transcription?.available)
+      if (!transcription) {
+        // The audio can still be attached, but nobody writes the script: say it
+        // now instead of after the note has been taken.
+        $storex.ui.addNotification({
+          text: 'Voice notes will be attached without a script: the assistant has no speech-to-text backend configured.',
+          type: 'warning'
+        })
+      }
+      disposeNoteRecorder()
+      const target = chat || $storex.chats.activeChat
+      if (target?.id) {
+        commit('setSetupChatId', target.id)
+        commit('setChatId', target.id)
+      }
+      noteRecorder = createVoiceNoteRecorder({
+        language: state.language,
+        serverTranscribe: transcription
+          ? async blob => {
+              const response = await $storex.api.voice.transcribe(blob, state.language)
+              return response?.text || ''
+            }
+          : null,
+        maxSeconds: state.note.maxSeconds,
+        onLevel: level => commit('setNote', { level }),
+        onTick: seconds => commit('setNote', { seconds }),
+        onStateChange: status => commit('setNote', { status }),
+        onError: error => dispatch('handleNoteError', error)
+      })
+      commit('setError', null)
+      commit('setNote', { active: true, status: 'recording', seconds: 0, level: 0 })
+      try {
+        await noteRecorder.start()
+      } catch (error) {
+        dispatch('handleNoteError', error)
+        return { started: false, reason: 'capture-failed' }
+      }
+      return { started: true }
+    },
+
+    /**
+     * Close the note and hand its files back to the composer.
+     *
+     * @return {Promise<{cancelled: boolean, transcript: string, seconds: number,
+     *   files: File[]}>} `files` holds the script and the audio, in that order.
+     */
+    async stopVoiceNote({ commit, dispatch }, { cancel = false } = {}) {
+      const recorder = noteRecorder
+      noteRecorder = null
+      commit('setNote', { active: false })
+      if (!recorder) {
+        commit('resetNote')
+        return { cancelled: true, audio: null, transcript: '', seconds: 0, files: [] }
+      }
+      let result
+      try {
+        result = await recorder.stop({ cancel })
+      } catch (error) {
+        dispatch('handleNoteError', error)
+        result = { cancelled: true, audio: null, transcript: '', seconds: 0, files: [] }
+      } finally {
+        commit('resetNote')
+      }
+      if (cancel) return result
+      if (!result.files?.length) {
+        $storex.ui.addNotification({
+          text: 'The voice note was empty: nothing was attached',
+          type: 'warning'
+        })
+        return result
+      }
+      if (!result.transcript) {
+        $storex.ui.addNotification({
+          text: 'The voice note was attached, but the assistant could not write its script',
+          type: 'warning'
+        })
+      }
+      return result
+    },
+
+    /** A note failure never leaves the microphone open. */
+    handleNoteError({ commit }, error) {
+      const message = error?.message || String(error)
+      console.warn('[voice] note error', error)
+      disposeNoteRecorder()
+      commit('resetNote')
+      commit('setError', message)
+      $storex.ui.addNotification({ text: message, type: 'error' })
+    },
+
+    /**
      * Mute/unmute the USER's microphone.
      *
      * Only the microphone side of the call changes: the capture stops, the
@@ -1871,6 +2050,7 @@ export const actions = actionTree(
       currentSentenceText = preview
       const currentPlayer = ensurePlayer()
       commit('setStatus', 'speaking')
+      commit('setSpeakingText', preview)
       if (allowBargeIn && !state.muted) {
         // Fire and forget: opening the monitor must never delay the answer.
         dispatch('startBargeMonitor')
@@ -1900,7 +2080,11 @@ export const actions = actionTree(
         })
       } finally {
         stopBargeMonitor()
-        if (speechToken === speechGeneration) currentSpeechText = ''
+        if (speechToken === speechGeneration) {
+          currentSpeechText = ''
+          // The announcement is over: the caption line must not keep its words.
+          commit('setSpeakingText', '')
+        }
         if (speechToken !== speechGeneration) return
         if (state.session?.status === 'active' && !state.muted) {
           commit('setStatus', 'listening')
@@ -2004,6 +2188,8 @@ export const actions = actionTree(
       commit('setResponding', true)
       commit('setInterrupted', false)
       commit('setSpokenText', '')
+      // A new turn starts: the previous answer's caption is stale.
+      commit('setSpeakingText', '')
       commit('setStatus', 'thinking')
       commit('setInterim', '')
       commit('setError', null)
@@ -2065,7 +2251,12 @@ export const actions = actionTree(
             user_message_id: userMessage.doc_id,
             text: value,
             language: state.language,
-            profile: turnProfile || state.profile || undefined,
+            profile:
+              requestProfileFor({
+                turnProfile,
+                profile: state.profile,
+                available: projectProfileList()
+              }) || undefined,
             screen_path: window.location?.pathname || '',
             screen_title: document.title || '',
             client_stt_ms: clientSttMs || undefined
@@ -2227,6 +2418,10 @@ export const actions = actionTree(
             recentSpeechText = `${recentSpeechText} ${text}`.trim().slice(-600)
             currentSpeechText = recentSpeechText
             currentSentenceText = text
+            // Live caption: the newest words generated, updated as each sentence
+            // is handed to the player (not when it finishes, which is what
+            // `spokenText` reports).
+            commit('setSpeakingText', recentSpeechText)
             const serverAudio =
               state.useServerVoice && state.capabilities?.synthesis?.available
                 ? async speech => {
@@ -2366,12 +2561,7 @@ export const actions = actionTree(
      * @returns {string} profile of this turn, '' to keep the call's profile.
      */
     routeTurnProfile({ state, commit }, { text = '' } = {}) {
-      let available = []
-      try {
-        available = $storex.profiles?.profiles || []
-      } catch (error) {
-        available = []
-      }
+      const available = projectProfileList()
       const route = visualRoute({ text, profile: state.profile, available })
       commit('setTurnProfile', route?.profile || '')
       commit('setVisualRoute', route || null)

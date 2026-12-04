@@ -29,6 +29,74 @@ export function captionList(messages) {
 }
 
 /**
+ * Longest live caption kept in the single line the call shows while the text
+ * messages are hidden. The NEWEST words are the ones that matter, so the text is
+ * cut on the left and the cut is marked with a leading ellipsis.
+ */
+export const LIVE_CAPTION_CHARS = 160
+
+// Statuses in which the microphone is (or is about to be) the source of words:
+// while listening the user is speaking, while transcribing the words already
+// heard are being written down.
+const LISTENING_STATUSES = ['listening', 'transcribing']
+
+/**
+ * Last words of a text, on a single line.
+ *
+ * Collapses whitespace (a transcript arrives with newlines and repeated spaces)
+ * and keeps only the tail, so the line always reads like a caption.
+ *
+ * @param {string} [text]
+ * @param {number} [maxChars]
+ * @returns {string} The tail, empty when there is nothing to show.
+ */
+export function captionTail(text, maxChars = LIVE_CAPTION_CHARS) {
+  const flat = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!flat) return ''
+  const limit = Math.max(8, Number(maxChars) || LIVE_CAPTION_CHARS)
+  return flat.length <= limit ? flat : `…${flat.slice(-limit)}`
+}
+
+/**
+ * Single caption line of the call, shown when the text messages are hidden.
+ *
+ * The call window hides the messages by default (voice-only mode). Without this
+ * line a user who speaks sees only the orb: no confirmation of what was heard
+ * and no text while the assistant answers. The line follows whichever side owns
+ * the floor right now:
+ *
+ * - listening / transcribing → the words detected from the user (`interim`),
+ * - speaking → the words generated and being said by the assistant,
+ * - thinking → the spoken filler phrase, when one is being said.
+ *
+ * @param {Object} state
+ * @param {string} [state.status] Call status (`store/voice.js`).
+ * @param {string} [state.interim] In-progress user transcription.
+ * @param {string} [state.speakingText] Words handed to the speaker.
+ * @param {string} [state.fillerText] Filler phrase being said while thinking.
+ * @param {number} [state.maxChars] Longest caption kept.
+ * @returns {{role: 'user'|'assistant', text: string}|null} Caption, or null when
+ *   nobody is talking (idle, connecting, ended, error).
+ */
+export function liveCaption({ status, interim, speakingText, fillerText, maxChars } = {}) {
+  let role = null
+  let text = ''
+  if (LISTENING_STATUSES.includes(status)) {
+    role = 'user'
+    text = interim
+  } else if (status === 'speaking') {
+    role = 'assistant'
+    text = speakingText
+  } else if (status === 'thinking') {
+    role = 'assistant'
+    text = fillerText
+  }
+  if (!role) return null
+  const tail = captionTail(text, maxChars)
+  return tail ? { role, text: tail } : null
+}
+
+/**
  * Shape signature of the caption list (ids plus content lengths).
  *
  * Used to detect that rows changed — a new message, or a growing answer — without

@@ -32,6 +32,7 @@ import ProjectDetailt from '@/components/ProjectDetailt.vue'
           <ChatIcon :mode="chat.mode" class="text-xs" />
         </div>
         <ul tabindex="0" class="dropdown-content bg-base-100 menu bg-base-100 rounded-box z-20 w-44 p-1 shadow text-xs">
+          <li @click="setChatMode('quick')"><a><ChatIcon mode="quick" /> Quick</a></li>
           <li @click="setChatMode('chat')"><a><ChatIcon mode="chat" /> Conversation</a></li>
           <li @click="setChatMode('task')"><a><ChatIcon mode="task" /> Document</a></li>
           <li @click="setChatMode('topic')"><a><ChatIcon mode="topic" /> Group chat</a></li>

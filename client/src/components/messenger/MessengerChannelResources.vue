@@ -81,7 +81,7 @@
             <span v-else>Save summary</span>
           </button>
         </div>
-        <p v-else class="text-xs text-base-content/80 whitespace-pre-line leading-relaxed">{{ summary.text || 'No summary yet.' }}</p>
+        <Document v-else class="text-xs text-base-content/80 leading-relaxed" :content="summary.text || 'No summary yet.'" />
       </div>
 
       <!-- ── Linked resources (same section as the summary) ── -->
@@ -91,7 +91,13 @@
           :key="resource.id"
           class="group flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-lg border border-base-content/10 bg-base-100 hover:border-primary/40 transition-colors max-w-full"
         >
+          <TaskLink
+            v-if="isTaskResource(resource)"
+            :resource="resource"
+            @open="openResource(resource)"
+          />
           <button
+            v-else
             type="button"
             class="flex items-center gap-1.5 min-w-0 text-[11px] text-base-content/80 hover:text-primary"
             :title="resource.target"
@@ -194,6 +200,22 @@
 </template>
 
 <script>
+import Document from '@/components/document/Document.vue'
+import TaskLink from '@/components/tasks/TaskLink.vue'
+import { TASK_LINK_KINDS } from '@/utils/taskLinkMeta'
+
+// Live task links: a pinned task chip shows the state of the task, so the
+// section follows the task/board socket events (and a slow clock for the "from
+// now" label) instead of keeping the state it read when the channel opened.
+const TASK_SOCKET_EVENTS = [
+  'codx-junior-tasks',
+  'codx-junior-task',
+  'codx-junior-board',
+  'codx-junior-chat-turns',
+  'codx-junior-orchestration'
+]
+const LIVE_RELOAD_DELAY = 1200
+
 /**
  * Channel section: the auto summary and the linked resources of a Messenger
  * channel, plus starting a meeting from it.
@@ -204,12 +226,13 @@
  */
 export default {
   name: 'MessengerChannelResources',
+  components: { Document, TaskLink },
   props: {
     chat: { type: Object, default: null }
   },
   data() {
     return {
-      expanded: true,
+      expanded: false,
       loading: false,
       saving: false,
       startingMeet: false,
@@ -222,7 +245,9 @@ export default {
       addOpen: false,
       pickerOpen: false,
       picker: { path: '', items: [], loading: false },
-      form: { kind: 'file', target: '', title: '' }
+      form: { kind: 'file', target: '', title: '' },
+      // Socket events the section currently follows (live task links).
+      subscribedEvents: []
     }
   },
   computed: {
@@ -270,9 +295,21 @@ export default {
       }
     }
   },
+  mounted() {
+    // The task links must react to the tasks they point at: subscribe once and
+    // let the payload reload bring the new status / last message time in.
+    this.subscribeTaskEvents()
+  },
+  beforeUnmount() {
+    this.unsubscribeTaskEvents()
+    clearTimeout(this._liveTimer)
+    this._liveTimer = null
+  },
   methods: {
     reset() {
       this.error = ''
+      // Every channel starts collapsed, whatever the previous one was left at
+      this.expanded = false
       this.editing = false
       this.draft = ''
       this.addOpen = false
@@ -291,9 +328,6 @@ export default {
           return
         }
         this.apply(payload)
-        // Collapsed by default once the channel has content: the conversation
-        // keeps the room, the section is one click away.
-        if (!this.resources.length && !this.summary.text) this.expanded = true
       } catch (err) {
         console.error('[ChannelResources] load error', err)
         this.error = 'Could not load the channel section'
@@ -317,6 +351,8 @@ export default {
 
     // ── summary ────────────────────────────────────────────────────────
     startEdit() {
+      // The editor lives inside the collapsible body: reveal it before focusing.
+      this.expanded = true
       this.draft = this.summary.text || ''
       this.editing = true
     },
@@ -368,8 +404,37 @@ export default {
     },
 
     // ── resources ──────────────────────────────────────────────────────
+    // ── task links ─────────────────────────────────────────────────────
+    // A pinned task is a LINK: its chip shows the status of the task and how
+    // long ago its last message was written, so the section follows it.
+    isTaskResource(resource) {
+      return TASK_LINK_KINDS.includes(String(resource?.kind || '').toLowerCase())
+    },
+    subscribeTaskEvents() {
+      const manager = this.api?.socket
+      if (!manager || this.subscribedEvents.length) return false
+      this.subscribedEvents = TASK_SOCKET_EVENTS.slice()
+      this.subscribedEvents.forEach(event => manager.on(event, this.scheduleLiveReload))
+      return true
+    },
+    unsubscribeTaskEvents() {
+      const manager = this.api?.socket
+      if (manager) this.subscribedEvents.forEach(event => manager.off(event))
+      this.subscribedEvents = []
+    },
+    scheduleLiveReload() {
+      // Debounced: one reload per burst of task events, never per token.
+      clearTimeout(this._liveTimer)
+      this._liveTimer = setTimeout(() => {
+        this._liveTimer = null
+        if (this.chat?.id) this.load()
+      }, LIVE_RELOAD_DELAY)
+    },
+
     toggleAdd() {
       this.addOpen = !this.addOpen
+      // The link form lives in the collapsible body: open it with the section.
+      if (this.addOpen) this.expanded = true
       if (!this.addOpen) this.pickerOpen = false
     },
     selectKind(kind) {

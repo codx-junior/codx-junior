@@ -167,6 +167,59 @@ class ChannelManagerTest(unittest.TestCase):
         chat = Chat(id="c", linked_resources=[{"kind": "file", "target": "a.py"}])
         self.assertEqual(chat.model_dump()["linked_resources"][0]["target"], "a.py")
 
+    # ── a stale snapshot never discards the section ──────────────────────
+    def test_a_pin_made_mid_turn_survives_the_next_save_of_a_stale_snapshot(self):
+        # The assistant loads the conversation when its turn starts...
+        stale = self.chat_manager.find_by_id("chan")
+        self.assertFalse(stale.channel_updated_at)
+        # ...the user pins a task meanwhile...
+        self.manager.link(self.chat, "task", "9247c5a6", added_by="alice")
+        # ...and the turn saves its own document (it also edits metadata).
+        stale.description = "edited by the agent"
+        self.chat_manager.save_chat(chat=stale)
+
+        persisted = self.chat_manager.find_by_id("chan")
+        self.assertEqual(
+            [(item.kind, item.target) for item in persisted.linked_resources],
+            [("task", "9247c5a6")],
+        )
+        # Only the channel section is protected: the rest of the document is
+        # the one that was saved.
+        self.assertEqual(persisted.description, "edited by the agent")
+
+    def test_an_unpin_made_mid_turn_survives_the_next_save_of_a_stale_snapshot(self):
+        first = self.manager.link(self.chat, "task", "aaaa")
+        self.manager.link(self.chat, "task", "bbbb")
+        stale = self.chat_manager.find_by_id("chan")
+
+        self.manager.unlink(self.chat, first.id)
+        self.chat_manager.save_chat(chat=stale)
+
+        persisted = self.chat_manager.find_by_id("chan")
+        self.assertEqual([item.target for item in persisted.linked_resources], ["bbbb"])
+
+    def test_a_summary_written_mid_turn_is_not_reverted_by_a_stale_save(self):
+        stale = self.chat_manager.find_by_id("chan")
+
+        self.manager.set_summary(self.chat, "- decision: export in CSV", source="user")
+        self.chat_manager.save_chat(chat=stale)
+
+        persisted = self.chat_manager.find_by_id("chan")
+        self.assertEqual(persisted.summary, "- decision: export in CSV")
+        self.assertEqual(persisted.summary_source, "user")
+
+    def test_every_channel_write_stamps_the_section_watermark(self):
+        self.assertFalse(self.chat.channel_updated_at)
+
+        self.manager.link(self.chat, "url", "codx.local/roadmap")
+
+        first = self.chat_manager.find_by_id("chan").channel_updated_at
+        self.assertTrue(first)
+        self.manager.set_summary(self.chat, "- keep it short")
+        self.assertGreater(
+            self.chat_manager.find_by_id("chan").channel_updated_at, first
+        )
+
     # ── summary ──────────────────────────────────────────────────────────
     def test_the_automatic_summary_describes_the_channel_and_its_resources(self):
         self.manager.link(self.chat, "file", "docs/spec.md")

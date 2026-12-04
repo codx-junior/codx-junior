@@ -32,6 +32,7 @@ feature needs — is in the
 | Feature | Summary |
 | --- | --- |
 | [Chats and agents](/features/chats-and-agents) | Project-aware chats with modes, attachments and a tool-using agent loop. |
+| [Quick chat mode](/features/quick-chat-mode) | `mode="quick"`: the "answer me now" path — no plan, no RAG search, bounded rounds and a 120 s cap. |
 | [Agent team & profiles](/features/profiles) | Role-specific agents (PM, developer, QA, security) with their own instructions, tools and model; a task picks the role. |
 | [Knowledge (RAG)](/features/knowledge) | Projects indexed into embedded LanceDB so the agent finds the right context first. |
 | [Vibe coding](/features/vibe-coding) | The conversation and the live file changes side by side. |

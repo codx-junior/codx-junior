@@ -53,6 +53,15 @@ services:
       # fresh container. Without it, every API restart writes root-owned
       # __pycache__ folders into the shared tree.
       PYTHONPYCACHEPREFIX: /home/codx-junior/.pycache
+      # Same rule for EVERY other byte the stack writes while it works: temp
+      # files, the pip/npm/uv caches and anything using XDG_CACHE_HOME. They
+      # point at the instance state folder, which is mounted OUTSIDE the shared
+      # checkout, so `tmp/`, `.cache/` and friends never appear in the repo.
+      TMPDIR: /home/codx-junior/tmp
+      XDG_CACHE_HOME: /home/codx-junior/.cache
+      PIP_CACHE_DIR: /home/codx-junior/.cache/pip
+      UV_CACHE_DIR: /home/codx-junior/.cache/uv
+      NPM_CONFIG_CACHE: /home/codx-junior/.cache/npm
 
       # ---------------------------------------------------------------------
       # Container paths. These are fixed: the HOST paths are only used by the
@@ -117,6 +126,9 @@ services:
       - ${CODX_DEV_API_FILE_LOGS:?CODX_DEV_API_FILE_LOGS is required}:/var/log/codx-junior-api
       # Supervisor programs: api / api-background / web(Vite), reload pinned off.
       - ${CODX_DEV_SUPERVISORD_CONF:?CODX_DEV_SUPERVISORD_CONF is required}:/etc/supervisord.conf:ro
+      # Scratch and caches on the host state folder, never in the checkout.
+      - ${CODX_DEV_TMP:?CODX_DEV_TMP is required}:/home/codx-junior/tmp
+      - ${CODX_DEV_CACHE:?CODX_DEV_CACHE is required}:/home/codx-junior/.cache
 
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:19980/api/health"]

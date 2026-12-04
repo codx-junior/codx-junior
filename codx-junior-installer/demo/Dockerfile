@@ -64,6 +64,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CODX_JUNIOR_SKIP_INSTALL=1 \
     CODX_JUNIOR_APPS=api
 
+# Chromium (Playwright and browser-use) installs OUTSIDE HOME on purpose.
+# `~/.cache/ms-playwright` is ~700 MB, and the start-up ownership pass
+# (codx-junior-installer/demo/entrypoint.sh -> codx_identity_claim) chowns the
+# folders that are not already the identity: on overlayfs every chown of a
+# lower-layer file is a copy-up, measured at ~4 minutes per container start.
+# /opt is root-owned and read-only, which is what a baked binary should be.
+# api/codx/junior/browser/browser.py honours the variable at runtime too.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+
 # Runtime tools used by document conversion, OCR, audio and browser rendering.
 # TeX Live is intentionally the full metapackage: xelatex alone is not enough
 # for every template the document converter accepts.
@@ -166,6 +175,16 @@ ARG CODX_GID=1000
 # on) and put the API back on a different identity than the spaces and the
 # files. The entrypoint resolves at runtime; `docker run -e CODX_UID=...
 # -e CODX_GID=...` (and the installer's compose env) still pins it explicitly.
+#
+# HOME is handed to the identity, non-recursively: the API creates HOME-rooted
+# data roots while it is being imported (api/codx/junior/globals.py:
+# API_LOGS_DATA_PATH=~/api-logs, CODX_JUNIOR_CALENDAR_PATH=~/calendar,
+# CODX_JUNIOR_COMPANIES_PATH=~/companies). A root-owned HOME turns the first
+# os.makedirs into PermissionError, uvicorn exits 1 before it can listen and the
+# release smoke test reports "/api/health never answered" (2026-12-03 release).
+# The three roots are also created here so the contract is visible, not implicit.
+# The sources and the venv underneath keep their root ownership: they are never
+# re-owned, and they stay read-only for the runtime identity.
 
 RUN set -eux; \
     if ! getent group "${CODX_GID}" >/dev/null; then \
@@ -179,7 +198,10 @@ RUN set -eux; \
     install -d -o "${CODX_UID}" -g "${CODX_GID}" \
         /home/codx-junior/.config /home/codx-junior/.cache /home/codx-junior/.local \
         /home/codx-junior/.pycache /home/codx-junior/.codx-junior-runtime \
+        /home/codx-junior/api-logs /home/codx-junior/calendar \
+        /home/codx-junior/companies \
         /tmp/codx-junior; \
+    chown "${CODX_UID}:${CODX_GID}" /home/codx-junior; \
     chown "${CODX_UID}:${CODX_GID}" \
         "${CODX_JUNIOR_PROJECTS_PATH}" \
         "${CODX_JUNIOR_CONFIG_FOLDER}" \

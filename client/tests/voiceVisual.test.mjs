@@ -15,6 +15,8 @@ import {
   availableProfileNames,
   canRouteProfile,
   isVisualProfile,
+  knownProfile,
+  requestProfileFor,
   turnProfileFor,
   visualIntent,
   visualRoute
@@ -145,6 +147,30 @@ await test('the route describes what the call is showing', () => {
     visualRoute({ text: 'make a deck', available: ['codx-junior'] }),
     null
   )
+})
+
+await test('the request profile never names a missing profile', () => {
+  // Regression: a call pinned to `Canvas` in a project that does not list it
+  // failed every turn with `profile 'Canvas' not found`.
+  assert.equal(knownProfile('Canvas', ['codx-junior']), '')
+  assert.equal(knownProfile('Canvas', PROJECT), 'Canvas')
+  assert.equal(knownProfile('@Canvas', PROJECT), 'Canvas')
+  assert.equal(knownProfile('', PROJECT), '')
+  // An unknown list keeps the caller's choice: there is nothing to compare with.
+  assert.equal(knownProfile('Canvas', []), 'Canvas')
+  assert.equal(knownProfile('Canvas', null), 'Canvas')
+
+  assert.equal(requestProfileFor({ profile: 'Canvas', available: ['codx-junior'] }), '')
+  assert.equal(requestProfileFor({ profile: 'Canvas', available: PROJECT }), 'Canvas')
+  assert.equal(
+    requestProfileFor({
+      turnProfile: 'Mockups',
+      profile: 'Canvas',
+      available: ['codx-junior']
+    }),
+    'Mockups'
+  )
+  assert.equal(requestProfileFor({ available: PROJECT }), '')
 })
 
 if (failed) {

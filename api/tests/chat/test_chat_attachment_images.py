@@ -88,7 +88,7 @@ def test_mobile_image_types_are_stored(file_type):
 
 def test_non_image_attachment_types_are_still_validated():
     with pytest.raises(ValueError):
-        attachment("notes.txt", "text/plain", b"hello")
+        attachment("notes.zip", "application/zip", b"PK\x03\x04")
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +142,11 @@ def test_voice_note_is_never_sent_as_an_image():
     result = prepared(attachment("voice-note.webm", "audio/webm", b"webm-bytes"))
 
     assert result["part"] is None
-    assert "is not an image" in result["note"]
+    # The note names the script stored next to the audio and the tool that reads
+    # it (see tests/chat/test_voice_note_attachments.py): the model decides.
+    assert "voice note audio" in result["note"]
+    assert "voice-note.txt" in result["note"]
+    assert "chat_attachment" in result["note"]
 
 
 def test_undecodable_image_is_reported_instead_of_breaking_the_request():

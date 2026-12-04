@@ -22,11 +22,11 @@ checkout:
 npm ci && npm test
 ```
 
-Regenerating the lockfile needs npm plus network access, and no agent profile can do it: the
-runtime has **no `npm` binary at all** — `qa_run_tests(suite="npm")` returns
-`npm: npm not found in PATH` with `[high] tests.no-runner`, and `qa_plan()` lists the declared
-`npm` suite as `available: false` for the same reason. That one step is a host/CI action (IT team
-card `537e8ee7`, split out of `46c91d6b`).
+Regenerating the lockfile needed npm plus network access, which no agent profile had at the time
+(IT team card `537e8ee7`, split out of `46c91d6b`). It has been regenerated since: the committed
+`package-lock.json` carries `vitest` 2.1.9 and its dependency tree, `node_modules/vitest` is present,
+and `qa_run_tests(suite="npm")` collects the suite — the reports in this folder are the artifacts of
+that run. `grep -c vitest package-lock.json` returning `0` is the **old** state, not the current one.
 
 `npm test` is `vitest run`: non-interactive, exits non-zero on any failed assertion, and
 `passWithNoTests: false` so a run that discovers no test fails instead of reporting success.
@@ -38,7 +38,7 @@ card `537e8ee7`, split out of `46c91d6b`).
 | **T1** | `srcExclude` keeps the two `features/workspaces-*-review.md` engineering reviews out of the published build | the exclusion is deleted or edited so a review page becomes a live, indexable URL | `07006e18` |
 | **T2** | every `link` in `nav` and in every `sidebar` block resolves to a real `.md` file | a sidebar/nav line points at a page that does not exist | `54658755` |
 | **T3** | every publishable `features/*.md` is reachable from the `/features/` sidebar or from `features/index.md` | a page is published but linked from nowhere | `07ba6b72` |
-| **T4** | every `METHOD /api/...` claim written in `features/*.md` exists in a REST table published by those pages | a page claims an endpoint no route table declares (or a claim scan/table parse breaks silently — both have canaries) | `49007737` |
+| **T4** | every `METHOD /api/...` claim written in `features/*.md` exists in a route declaration published by those pages — a REST table row or a fenced route list | a page claims an endpoint neither a table nor a fence declares (or a claim scan/declaration parse breaks silently — both have canaries) | `49007737`, `8b828be8` |
 
 T2 exists because `ignoreDeadLinks: true` (`.vitepress/config.mts:15`) was set deliberately so
 cross-links inside page bodies do not fail the build. That also means `npm run docs:build` can
@@ -47,8 +47,13 @@ never fail on a broken nav entry — this test is the only automated check for i
 T4 exists because `97583327` shipped a route claim (`/api/computers`) that the published route
 table does not contain, and both the build and T1–T3 stayed green. Its oracle is the docs' own
 REST tables: a row whose first cell names an HTTP method and whose route cell holds `/api/...`,
-or a path relative to the `... are under `/api/x`` sentence that introduces the table. A claim
-outside a table must match a published route segment for segment, or be exactly one segment
+or a path relative to the `... are under `/api/x`` sentence that introduces the table. A **fenced
+block of `METHOD  /api/route  [note]` lines is a declaration too**: showing a transport as a code
+block is a documentation shape, not a claim that some other page must carry a table
+(`features/api-mcp-server.md:21-26` documents `GET /api/mcp/info` that way, card `8b828be8`). A
+fence declares exactly the routes its lines name — not the subtree below them — and the canaries
+below keep a fence from excusing a route it does not mention. A claim
+outside a declaration must match a published route segment for segment, or be exactly one segment
 deeper than one (a concrete action of a published resource) — `/api/computers` being published
 does not cover `/api/computers/{id}/recording/start`. A `{}` written in a *claim* must also be
 matched by a `{}` in the table, so `/api/computers/{id}/recording` is never absorbed by
@@ -83,14 +88,20 @@ call must not re-enqueue the card — is card `35a21c13`; this sequence is the w
 lands, and `delivery-contract.md` (section *Posting a reviewer verdict*) points here so the
 contract and this runbook cannot drift. Documenting it: card `106eef6b`.
 
-## Current state — expected green: verified statically, not yet by a run
+## Current state — expected green: `27 passed`, from one real run that predates T2b
 
-The suite declares twenty-three `it()` cases — the groups below plus the canary assertions that
+The suite declares twenty-seven `it()` cases — the groups below plus the canary assertions that
 fail when an exclusion, a directory scan or a route-claim scan becomes empty. Each expectation was
-re-checked against the config and the files it points at, so the expected output is `23 passed`. The last recorded run
-(2026-11-19) reported `1 failed | 6 passed`: that was before `features/channel-creator.md` was
-linked and before the canary assertions were added. Until the command prints the current code's
-output, this section states what the tree implies — not what a terminal showed.
+re-checked against the config and the files it points at, so the expected output is `27 passed`
+(3 T1 + 2 T2 + 1 T2b + 2 T3 + 11 T4 + 8 T5). The last recorded run is the committed
+`qa/vitest-report.json`, written in the 2026-12-03 ~11:06Z shift (`startTime: 1796295831577`):
+6/6 suites, `numTotalTests: 26`, `numPassedTests: 26`, `numFailedTests: 0`, `success: true`. That
+artifact **predates T2b** — the single case added by the tracked-files oracle fix (`f247ada9`) — so
+it is stale by exactly one test and is not a green run of the current file; expected green is
+`27 passed`. The 2026-11-19 run reported `1 failed | 6 passed`: that was before
+`features/channel-creator.md` was linked and before the canary assertions were added. Regenerate,
+never retype, the numbers with
+`npx vitest run --reporter=json --outputFile=qa/vitest-report.json`, run from `docs/`.
 
 - **T1** — `srcExclude` is `['features/workspaces-*-review.md', 'transformation/**']`
   (`.vitepress/config.mts:13`) and the glob matches both review pages.
@@ -121,15 +132,18 @@ output, this section states what the tree implies — not what a terminal showed
   `features/index.md:16`. The only unlinked pages left are the two `workspaces-*-review.md`
   reviews, which `srcExclude` keeps out of the build on purpose.
 
-Nothing in this tree can execute the suite yet. The runner's cwd is this tree (a deliberately
-wrong `--config docs/vite.config.js` fails with `Could not resolve
+The suite does execute in this tree — the 2026-12-03 artifact above is its own output — but the
+harness path the QA gate calls still returns no usable counters. The runner's cwd is this tree (a
+deliberately wrong `--config docs/vite.config.js` fails with `Could not resolve
 …/docs/docs/docs/vite.config.js`), and the suite command is declared correctly —
-`command: ["npm", "test", "--silent"]`, `cwd: "."`, which is `vitest run` here. What is missing is
-the installed package: `node_modules/` contains no `vitest`, so the run is reported as
-`0 passed / 0 failed / 0 errors` with the finding `[low] tests.no-tests` instead of `23 passed`
-(card `537e8ee7`). Installing the lockfile on the host is the only remaining step; the first
-verbatim output — the value this section must then match line for line — is a host/CI action
-(cards `537e8ee7`, `b776e9a7`). No policy or config change is outstanding.
+`command: ["npm", "test", "--silent"]`, `cwd: "."`, which is `vitest run` here.
+`node_modules/vitest` **is** present (measured 2026-12-03), so the
+`0 passed / 0 failed / 0 errors` report with the finding `[low] tests.no-tests` is **no longer a
+missing package**: the harness's own counters are the open defect (cards `48d513e3`, `d4e7cd0d`),
+and the `--reporter=json` artifact above is the workaround until a run can go red. A host-clean
+`npm test` printing `27 passed` is the last verification step (cards `537e8ee7`, `b776e9a7`); the
+value this section must then match line for line is `27 passed`. No policy or
+config change is outstanding.
 
 ## Scope — deliberately not here
 

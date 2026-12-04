@@ -34,6 +34,17 @@ the ``codx-junior`` profile (:data:`VOICE_TASK_PROFILES`), so the background
 chat keeps the harness contract (tools, quality gate, delivery report) while
 the user keeps talking. The model may add more profiles, never drop that one.
 
+Created tasks are harness sessions
+----------------------------------
+``create_task`` does not leave a loose board card behind: it creates a
+**harness session** through
+:class:`~codx.junior.harness.sessions.HarnessSessionService`
+(:func:`_harness_session`), so the task lands on the project's ``Harness`` board
+with the harness tag/descriptor and the harness brief, and the user follows it
+in harness mode like any other session. Only chats recognised by
+``is_harness_chat`` are listed by ``GET /api/harness/sessions``, and a card
+created by ``project_manager`` is not one of them.
+
 Creating a task starts it
 -------------------------
 A profile only works when the engine runs, so ``create_task`` does not stop at
@@ -102,6 +113,12 @@ ASSISTANT_ACTIONS = [
 #: delegates the work to the ``codx-junior`` profile instead of leaving an
 #: anonymous card behind: the background chat is what actually executes.
 VOICE_TASK_PROFILES = ("codx-junior",)
+
+#: Where a task created by voice runs: the project checkout. The harness
+#: composer lets the user cut an isolated worktree per ticket; a spoken "create a
+#: task" must not cut a checkout behind their back, and the harness view follows
+#: the run in the project tree exactly like a task started from the board.
+VOICE_TASK_WORKSPACE = "current"
 
 ACTION_ALIASES = {
     "status": "overview",
@@ -1162,6 +1179,163 @@ def _stamp_notification(project: Any, chat_id: str) -> None:
         logger.debug("assistant_workspace: notification stamp failed: %s", ex)
 
 
+def _harness_session(
+    project: Any, *, name: str = "", description: str = "", profiles: Any = None
+) -> Dict[str, Any]:
+    """Create the task as a harness session of *project*.
+
+    A task created by voice is work the user follows in the harness view, so it
+    is created by :class:`~codx.junior.harness.sessions.HarnessSessionService`
+    and not by ``project_manager``: the session lands on the ``Harness`` board,
+    carries the harness tag/descriptor and the harness brief, and the harness
+    sidebar receives the created event. A plain board card is a task but NOT a
+    harness session, so ``GET /api/harness/sessions`` never listed it and the
+    work could not be followed in harness mode.
+
+    Args:
+        project: Settings of the project that must do the work.
+        name: Task/session title.
+        description: The ticket (the first user message of the session).
+        profiles: Profiles for the session (``codx-junior`` first).
+
+    Returns:
+        The session summary of the created chat.
+    """
+    from codx.junior.harness.sessions import HarnessSessionService
+
+    service = HarnessSessionService(
+        settings=project, chat_manager=_chat_manager(project)
+    )
+    return service.create(
+        str(description or "").strip() or str(name or "").strip(),
+        name=str(name or "").strip() or None,
+        profiles=list(profiles or []),
+        workspace=VOICE_TASK_WORKSPACE,
+    )
+
+
+async def _apply_task_details(
+    project: Any,
+    chat_id: str,
+    *,
+    board: str = "",
+    column: str = "",
+    priority: str = "",
+    assignees: Optional[List[str]] = None,
+) -> str:
+    """Honour an explicit destination/priority on the created session.
+
+    The session is created on the ``Harness`` board; when the user names a
+    board, a column, a priority or an assignee those fields are applied with the
+    same ``project_manager`` validation the board UI uses. Membership of the
+    harness list is the harness tag, never the board, so a moved session stays
+    visible in harness mode.
+
+    Returns:
+        A warning line, or ``''`` when nothing had to be applied.
+    """
+    details = {
+        "board": board or None,
+        "column": column or None,
+        "priority": priority or None,
+        "assignees": assignees or None,
+    }
+    details = {key: value for key, value in details.items() if value}
+    if not chat_id or not details:
+        return ""
+    try:
+        result = await project_manager(
+            action="update_task",
+            chat_id=chat_id,
+            settings=project,
+            session=None,
+            **details,
+        )
+    except Exception as ex:  # noqa: BLE001 - a move must never break the call
+        logger.warning(
+            "assistant_workspace: could not update task '%s': %s", chat_id, ex
+        )
+        return f"⚠️ Could not apply {', '.join(sorted(details))}: {ex}"
+    if _task_failed(result):
+        return f"⚠️ {result.user_response}"
+    return ""
+
+
+async def _create_harness_task(
+    project: Any,
+    *,
+    name: str = "",
+    description: str = "",
+    board: str = "",
+    column: str = "",
+    priority: str = "",
+    assignees: Optional[List[str]] = None,
+    profiles: Optional[List[str]] = None,
+    start: bool = False,
+) -> ToolResponse:
+    """Create a voice task AS a harness session and start it when asked.
+
+    The answer states that the task lives in the harness, so a spoken "create a
+    task for X" ends with the user knowing where to follow the work. With
+    ``start=True`` the first turn is queued in the background
+    (:func:`_start_created_task`) and the card is never left unworked.
+    """
+    text = str(description or "").strip() or str(name or "").strip()
+    if not text:
+        return ToolResponse(
+            "I need a name and a description to create the task.",
+            _json({"ok": False, "reason": "name_and_description_required"}),
+        )
+    selected = _voice_profiles(profiles)
+    try:
+        session = _harness_session(
+            project, name=name, description=text, profiles=selected
+        )
+    except Exception as ex:  # noqa: BLE001 - report, never break the voice turn
+        logger.warning(
+            "assistant_workspace: cannot create the harness session: %s", ex
+        )
+        return ToolResponse(
+            f"❌ I could not create the task: {ex}",
+            _json({"ok": False, "reason": "create_failed", "error": str(ex)}),
+        )
+
+    chat_id = str(session.get("session_id") or "")
+    task = {
+        "id": chat_id,
+        "name": session.get("name") or name,
+        "board": session.get("board"),
+        "column": session.get("column"),
+        "status": session.get("status"),
+        "phase": session.get("phase"),
+        "harness": True,
+        "profiles": selected,
+    }
+    created = ToolResponse(
+        f"✅ Task created in the harness: **{task['name']}** "
+        f"(`{task['board'] or 'Harness'}` / `{task['column'] or 'Working'}`) — "
+        "follow it in the harness view.",
+        _json({"status": "created", "task": task, "session": session}),
+    )
+    warning = await _apply_task_details(
+        project,
+        chat_id,
+        board=board,
+        column=column,
+        priority=priority,
+        assignees=assignees,
+    )
+    if warning:
+        created = ToolResponse(
+            f"{created.user_response}\n{warning}", created.llm_response
+        )
+    # The user must hear about it when the background work ends.
+    _stamp_notification(project, chat_id)
+    if not start:
+        return created
+    return await _start_created_task(project, created)
+
+
 async def _queue_task_turn(
     project: Any, chat_id: str, comment: str = ""
 ) -> ToolResponse:
@@ -1247,11 +1421,26 @@ async def _task_action(
 ) -> ToolResponse:
     """Delegate a read/write task operation to the project manager.
 
-    A creation is always stamped with :data:`VOICE_TASK_PROFILES`: the card the
-    voice assistant leaves behind is worked by the ``codx-junior`` profile. With
-    ``start=True`` the first turn of the created task is queued immediately, so
-    "create a task for X" also means "X is being worked on".
+    A creation is never delegated to ``project_manager``: it becomes a harness
+    session (:func:`_create_harness_task`) stamped with
+    :data:`VOICE_TASK_PROFILES`, so the work is visible in the harness view and
+    runs under the ``codx-junior`` profile. With ``start=True`` the first turn of
+    the created task is queued immediately, so "create a task for X" also means
+    "X is being worked on". Every other action (list/get/update) keeps using the
+    project manager, which is what validates boards, columns and states.
     """
+    if action == "create_task":
+        return await _create_harness_task(
+            project,
+            name=name,
+            description=description,
+            board=board,
+            column=column,
+            priority=priority,
+            assignees=assignees,
+            profiles=profiles,
+            start=start,
+        )
     tasks = _tasks(project)
     chat_id = ""
     if action in ("get_task", "update_task"):
@@ -1303,19 +1492,9 @@ async def _task_action(
         "priority": priority or None,
         "progress": progress,
         "assignees": assignees or None,
-        "profiles": (
-            _voice_profiles(profiles) if action == "create_task"
-            else (profiles or None)
-        ),
+        "profiles": profiles or None,
     }
     result = await project_manager(**{k: v for k, v in kwargs.items() if v is not None})
-    if action == "create_task":
-        # The user must hear about it when the background work ends.
-        _stamp_notification(project, _created_task_id(result))
-    if action == "create_task" and start:
-        # A profile only works when the engine runs: the task is started here so
-        # a spoken "create X" never leaves a card nobody works on.
-        return await _start_created_task(project, result, comment=description)
     if action == "get_task" and result.llm_response:
         # A task conversation can be long. The voice model only needs the state
         # and the recent messages to answer a spoken question.

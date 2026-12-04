@@ -1,0 +1,1650 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codx-junior · Agenda / Calendar manager — prototype</title>
+<!--
+  STANDALONE UX PROTOTYPE — visualises the design in ../01-analysis.md.
+  No build step, no network, no external dependency. Open it directly in a browser.
+
+  It intentionally contains its own tiny date layer: in the real implementation the
+  SERVER returns occurrences (already timezone-shifted and recurrence-expanded) and
+  the browser only formats them. See analysis §8.
+-->
+<style>
+  :root{
+    --bg: oklch(18% 0.04 240);
+    --raised: oklch(22% 0.04 240);
+    --overlay: oklch(26% 0.04 240);
+    --sunken: oklch(15% 0.03 240);
+    --text: oklch(96% 0.02 240);
+    --muted: color-mix(in oklch, var(--text) 55%, transparent);
+    --faint: color-mix(in oklch, var(--text) 32%, transparent);
+    --border: color-mix(in oklch, var(--text) 12%, transparent);
+    --border-strong: color-mix(in oklch, var(--text) 22%, transparent);
+    --primary: oklch(65% 0.32 320);
+    --primary-ink: oklch(18% 0.04 320);
+    --info: oklch(75% 0.22 220);
+    --success: oklch(68% 0.28 140);
+    --warning: oklch(82% 0.26 70);
+    --error: oklch(68% 0.32 25);
+    --hph: 44px;
+    --radius: 12px;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:var(--sans); font-size:13px; -webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+  button{font:inherit; color:inherit; background:none; border:0; cursor:pointer}
+  input,select,textarea{font:inherit; color:inherit}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:var(--border-strong); border-radius:8px}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* ── shell ─────────────────────────────────────────────────────────── */
+  #app{display:grid; grid-template-columns:264px 1fr; grid-template-rows:56px auto 1fr; height:100vh}
+  .topbar{
+    grid-column:1/-1; display:flex; align-items:center; gap:12px; padding:0 12px;
+    border-bottom:1px solid var(--border); background:var(--raised);
+  }
+  /* Project filter bar — the calendar is GLOBAL: one agenda, every project.
+     Changing the filter never reloads or re-scopes the screen (analysis §3.1). */
+  .filterbar{
+    grid-column:1/-1; display:flex; align-items:center; gap:6px; padding:6px 12px;
+    border-bottom:1px solid var(--border); background:var(--bg); overflow-x:auto;
+  }
+  .filterbar .lbl{font-size:10px;text-transform:uppercase;letter-spacing:.08em;
+    color:var(--faint);white-space:nowrap;margin-right:2px}
+  .pchip{border:1px solid var(--border);background:var(--overlay);border-radius:999px;
+    padding:3px 10px;font-size:11px;white-space:nowrap;color:var(--muted)}
+  .pchip:hover{border-color:var(--border-strong);color:var(--text)}
+  .pchip[aria-pressed="true"]{background:color-mix(in oklch,var(--primary) 24%,var(--overlay));
+    border-color:var(--primary);color:var(--text);font-weight:600}
+  .filterbar .count{margin-left:auto;font-size:10px;font-family:var(--mono);color:var(--faint);white-space:nowrap}
+  .brand{display:flex; align-items:center; gap:8px; font-weight:600; letter-spacing:.01em; white-space:nowrap}
+  .brand .dot{width:9px;height:9px;border-radius:50%;background:var(--primary);box-shadow:0 0 12px var(--primary)}
+  .brand small{color:var(--faint);font-weight:500;font-size:10px;text-transform:uppercase;letter-spacing:.09em}
+  .btn{
+    border:1px solid var(--border); background:var(--overlay); border-radius:999px;
+    padding:6px 12px; transition:background .12s, border-color .12s;
+  }
+  .btn:hover{background:color-mix(in oklch, var(--overlay) 70%, var(--text) 10%); border-color:var(--border-strong)}
+  .btn.icon{width:30px;height:30px;padding:0;display:grid;place-items:center;border-radius:50%}
+  .btn.primary{background:var(--primary); color:var(--primary-ink); border-color:transparent; font-weight:600}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.ghost{border-color:transparent;background:transparent}
+  .btn.ghost:hover{background:var(--overlay)}
+  .btn.danger{color:var(--error);border-color:color-mix(in oklch,var(--error) 40%,transparent)}
+  #range-label{font-size:15px;font-weight:600;min-width:180px;white-space:nowrap}
+  .seg{display:flex;border:1px solid var(--border);border-radius:999px;overflow:hidden;background:var(--overlay)}
+  .seg button{padding:6px 12px;font-size:12px;color:var(--muted)}
+  .seg button[aria-selected="true"]{background:var(--primary);color:var(--primary-ink);font-weight:600}
+  .spacer{flex:1}
+  .sim{
+    display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:999px;
+    border:1px dashed color-mix(in oklch,var(--warning) 45%,transparent);
+    background:color-mix(in oklch,var(--warning) 8%,transparent); font-size:11px;
+  }
+  .sim b{font-family:var(--mono);font-weight:600;color:var(--warning)}
+  .sim .btn{padding:3px 8px;font-size:11px}
+  .bell{position:relative;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:15px}
+  .bell:hover{background:var(--overlay)}
+  .bell .badge{
+    position:absolute;top:0;right:0;min-width:16px;height:16px;border-radius:9px;padding:0 4px;
+    background:var(--error);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center;
+    border:2px solid var(--raised);
+  }
+
+  /* ── sidebar ───────────────────────────────────────────────────────── */
+  aside{
+    border-right:1px solid var(--border); background:var(--raised);
+    overflow:auto; padding:12px; display:flex; flex-direction:column; gap:14px;
+  }
+  .create{display:flex;align-items:center;gap:10px;border:1px solid var(--border-strong);
+    background:var(--overlay);border-radius:999px;padding:9px 14px;font-weight:600;
+    box-shadow:0 1px 0 color-mix(in oklch,var(--text) 6%,transparent)}
+  .create:hover{background:color-mix(in oklch,var(--overlay) 80%, var(--primary) 12%)}
+  .create .plus{width:18px;height:18px;display:grid;place-items:center;color:var(--primary);font-size:16px}
+
+  .mini{user-select:none}
+  .mini-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  .mini-title{font-size:12px;font-weight:600}
+  .mini-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:1px;text-align:center}
+  .mini-grid .dow{font-size:10px;color:var(--faint);padding:2px 0}
+  .mini-day{
+    position:relative;padding:4px 0;border-radius:50%;font-size:11px;color:var(--muted);
+    aspect-ratio:1;display:grid;place-items:center;
+  }
+  .mini-day:hover{background:var(--overlay);color:var(--text)}
+  .mini-day.other{opacity:.35}
+  .mini-day.today{background:var(--primary);color:var(--primary-ink);font-weight:700}
+  .mini-day.cursor{outline:1.5px solid var(--primary);outline-offset:-1px}
+  .mini-dots{position:absolute;bottom:1px;left:0;right:0;display:flex;gap:1px;justify-content:center}
+  .mini-dots i{width:3px;height:3px;border-radius:50%;display:block}
+
+  .section-title{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);font-weight:700;margin-bottom:2px}
+  .cal-list{display:flex;flex-direction:column;gap:1px}
+  .cal-row{display:flex;align-items:center;gap:9px;padding:6px 6px;border-radius:8px;text-align:left;width:100%}
+  .cal-row:hover{background:var(--overlay)}
+  .cal-check{
+    width:14px;height:14px;border-radius:4px;border:1.5px solid var(--cc);
+    display:grid;place-items:center;flex:0 0 auto;background:var(--cc);
+  }
+  .cal-check.off{background:transparent}
+  .cal-check svg{opacity:0}
+  .cal-check:not(.off) svg{opacity:1}
+  .cal-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cal-row .meta{font-size:10px;color:var(--faint);font-family:var(--mono)}
+  .cal-row.readonly .cal-name{color:var(--muted)}
+  .tag{font-size:9px;text-transform:uppercase;letter-spacing:.06em;padding:1px 5px;border-radius:4px;
+    border:1px solid var(--border-strong);color:var(--faint)}
+  .tag.ro{color:var(--warning);border-color:color-mix(in oklch,var(--warning) 40%,transparent)}
+  .tag.sc{color:var(--faint);border-color:var(--border-strong);font-size:9px}
+  .tag.prj{color:var(--muted);border-color:var(--border-strong)}
+  .cal-group + .cal-group{margin-top:12px}
+  .hint{font-size:11px;line-height:1.5;color:var(--faint);margin:0}
+  details.help{border-top:1px solid var(--border);padding-top:10px}
+  details.help summary{cursor:pointer;font-size:11px;color:var(--muted);font-weight:600}
+  details.help ul{margin:8px 0 0 14px;padding:0;font-size:11px;line-height:1.6;color:var(--faint)}
+  details.help kbd{font-family:var(--mono);font-size:10px;border:1px solid var(--border-strong);
+    border-radius:4px;padding:0 4px;background:var(--sunken)}
+
+  /* ── main ──────────────────────────────────────────────────────────── */
+  main{overflow:hidden;position:relative;display:flex;flex-direction:column;min-width:0}
+  .week-head{display:grid;grid-template-columns:56px repeat(7,1fr);border-bottom:1px solid var(--border);
+    background:var(--raised);flex:0 0 auto}
+  .week-head .corner{border-right:1px solid var(--border)}
+  .day-head{padding:6px 4px;text-align:center;border-right:1px solid var(--border)}
+  .day-head .dow{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint)}
+  .day-head .num{font-size:17px;font-weight:600;line-height:1.2}
+  .day-head.today .num{color:var(--primary)}
+  .day-head .num{display:inline-grid;place-items:center;min-width:30px;height:30px;border-radius:50%;margin-top:2px}
+  .day-head.today .num{background:var(--primary);color:var(--primary-ink)}
+  .allday-row{display:grid;grid-template-columns:56px repeat(7,1fr);border-bottom:1px solid var(--border);
+    background:var(--bg);flex:0 0 auto;max-height:92px;overflow:auto}
+  .allday-row .label{font-size:10px;color:var(--faint);text-align:right;padding:4px 6px;border-right:1px solid var(--border)}
+  .allday-cell{padding:2px 3px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:2px;min-height:26px}
+
+  .scroll{overflow:auto;flex:1;position:relative}
+  .grid{display:grid;grid-template-columns:56px repeat(7,1fr);position:relative}
+  .hours{position:relative}
+  .hour-lab{height:var(--hph);font-size:10px;color:var(--faint);text-align:right;padding-right:6px;
+    transform:translateY(-6px);font-family:var(--mono)}
+  .day-col{position:relative;border-right:1px solid var(--border);height:calc(24 * var(--hph))}
+  .day-col .slot{position:absolute;left:0;right:0;height:var(--hph);border-top:1px solid
+    color-mix(in oklch,var(--text) 7%,transparent)}
+  .day-col .slot:hover{background:color-mix(in oklch,var(--text) 4%, transparent)}
+  .day-col.weekend{background:color-mix(in oklch,var(--text) 2.5%, transparent)}
+  .nowline{position:absolute;left:0;right:0;height:0;border-top:2px solid var(--error);z-index:5;pointer-events:none}
+  .nowline::before{content:"";position:absolute;left:-5px;top:-5px;width:8px;height:8px;border-radius:50%;background:var(--error)}
+
+  /* ── chips ─────────────────────────────────────────────────────────── */
+  .chip{
+    position:relative;display:block;width:100%;text-align:left;border-radius:6px;
+    padding:2px 6px 2px 7px;font-size:11px;line-height:1.35;overflow:hidden;
+    background:color-mix(in oklch, var(--cc) 22%, var(--raised));
+    border-left:3px solid var(--cc); cursor:pointer;
+  }
+  .chip:hover{background:color-mix(in oklch, var(--cc) 34%, var(--raised))}
+  .chip.multi{border-left-color:transparent;
+    background-image:linear-gradient(to right, var(--cc) 0 3px, var(--cc2) 3px 6px, transparent 6px),
+      linear-gradient(color-mix(in oklch,var(--cc) 20%, var(--raised)), color-mix(in oklch,var(--cc2) 20%, var(--raised)));
+    background-size:6px 100%, 100% 100%; background-repeat:no-repeat;
+    padding-left:10px;}
+  .chip.timed{border-left-width:3px;padding:2px 5px 2px 6px;border-radius:5px}
+  .chip .t{color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums}
+  .chip .badges{display:inline-flex;gap:3px;margin-left:4px;vertical-align:baseline}
+  .badge-src{font-size:8px;text-transform:uppercase;letter-spacing:.05em;padding:0 3px;border-radius:3px;
+    background:color-mix(in oklch,var(--text) 14%,transparent);color:var(--text);font-weight:700}
+  .badge-src.due{background:color-mix(in oklch,var(--warning) 30%,transparent);color:var(--warning)}
+  .badge-src.overdue{background:color-mix(in oklch,var(--error) 30%,transparent);color:var(--error)}
+  .chip.past{opacity:.55}
+  .chip .dots{display:inline-flex;gap:2px;margin-left:4px}
+  .chip .dots i{width:5px;height:5px;border-radius:50%;display:block}
+  .block{
+    position:absolute;left:2px;border-radius:6px;padding:2px 5px;overflow:hidden;font-size:11px;
+    line-height:1.3;border-left:3px solid var(--cc);
+    background:color-mix(in oklch, var(--cc) 26%, var(--raised));
+    box-shadow:0 1px 2px rgba(0,0,0,.35); cursor:pointer;
+  }
+  .block:hover{background:color-mix(in oklch, var(--cc) 38%, var(--raised));z-index:6}
+  .block .ttl{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .block .t{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .block .resize{position:absolute;left:0;right:0;bottom:0;height:6px;cursor:ns-resize}
+
+  /* ── month ─────────────────────────────────────────────────────────── */
+  .month{display:flex;flex-direction:column;flex:1;overflow:hidden}
+  .month-head{display:grid;grid-template-columns:repeat(7,1fr);border-bottom:1px solid var(--border);
+    background:var(--raised);flex:0 0 auto}
+  .month-head div{padding:6px;text-align:center;font-size:10px;letter-spacing:.08em;
+    text-transform:uppercase;color:var(--faint);border-right:1px solid var(--border)}
+  .month-body{flex:1;display:grid;grid-template-columns:repeat(7,1fr);grid-template-rows:repeat(6,1fr);
+    overflow:auto}
+  .mcell{border-right:1px solid var(--border);border-bottom:1px solid var(--border);padding:3px 4px;
+    display:flex;flex-direction:column;gap:2px;min-height:0;overflow:hidden;position:relative}
+  .mcell.other{background:color-mix(in oklch,var(--text) 2%, transparent)}
+  .mcell.today{background:color-mix(in oklch,var(--primary) 8%, transparent)}
+  .mcell .num{font-size:11px;color:var(--muted);text-align:center;width:20px;height:20px;
+    display:grid;place-items:center;border-radius:50%;font-variant-numeric:tabular-nums}
+  .mcell.today .num{background:var(--primary);color:var(--primary-ink);font-weight:700}
+  .mcell .more{font-size:10px;color:var(--muted);padding-left:6px;text-align:left}
+  .mcell .more:hover{color:var(--text)}
+  .mcell .clickzone{position:absolute;inset:0;z-index:0}
+
+  /* ── agenda ────────────────────────────────────────────────────────── */
+  .agenda{overflow:auto;padding:8px 16px 60px;flex:1}
+  .ag-day{margin-top:14px}
+  .ag-day h4{position:sticky;top:0;background:var(--bg);margin:0;padding:6px 0;font-size:11px;
+    text-transform:uppercase;letter-spacing:.08em;color:var(--faint);z-index:2;
+    display:flex;gap:8px;align-items:center}
+  .ag-day h4 .line{flex:1;height:1px;background:var(--border)}
+  .ag-day.today h4{color:var(--primary)}
+  .ag-row{display:flex;gap:12px;align-items:flex-start;padding:8px 10px;border-radius:10px;
+    border:1px solid transparent;cursor:pointer}
+  .ag-row:hover{background:var(--raised);border-color:var(--border)}
+  .ag-time{width:96px;flex:0 0 auto;font-family:var(--mono);font-size:11px;color:var(--muted);padding-top:2px}
+  .ag-main{flex:1;min-width:0}
+  .ag-title{font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .ag-sub{font-size:11px;color:var(--faint);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ag-cal{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:var(--muted)}
+  .ag-cal i{width:7px;height:7px;border-radius:50%;display:block}
+  .empty{padding:40px;text-align:center;color:var(--faint)}
+
+  /* ── popovers / modals ─────────────────────────────────────────────── */
+  #detail{position:fixed;z-index:60;width:330px;background:var(--overlay);border:1px solid var(--border-strong);
+    border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:none;overflow:hidden}
+  #detail.open{display:block}
+  #detail .bar{height:5px;background:var(--cc)}
+  #detail .body{padding:14px}
+  #detail h3{margin:0 0 2px;font-size:15px;line-height:1.3}
+  #detail .when{font-size:12px;color:var(--muted);margin-bottom:10px}
+  #detail .field{font-size:12px;color:var(--muted);display:flex;gap:8px;margin-top:8px;line-height:1.5}
+  #detail .field span:first-child{width:16px;flex:0 0 auto;text-align:center;opacity:.7}
+  #detail .calchips{display:flex;gap:4px;flex-wrap:wrap;margin-top:10px}
+  #detail .calchip{display:inline-flex;align-items:center;gap:5px;font-size:10px;padding:2px 7px;
+    border-radius:999px;border:1px solid var(--border);color:var(--muted)}
+  #detail .calchip i{width:6px;height:6px;border-radius:50%;display:block}
+  #detail .actions{display:flex;gap:6px;justify-content:flex-end;padding:10px 14px;
+    border-top:1px solid var(--border);background:var(--raised)}
+
+  .backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);backdrop-filter:blur(2px);
+    z-index:70;display:none;align-items:center;justify-content:center;padding:20px}
+  .backdrop.open{display:flex}
+  .modal{width:min(560px,100%);max-height:90vh;overflow:auto;background:var(--overlay);
+    border:1px solid var(--border-strong);border-radius:16px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+  .modal header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;
+    border-bottom:1px solid var(--border)}
+  .modal header h2{margin:0;font-size:15px}
+  .modal .content{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+  .modal footer{display:flex;gap:8px;justify-content:flex-end;padding:12px 18px;
+    border-top:1px solid var(--border);background:var(--raised)}
+  .row{display:flex;gap:10px}
+  .row > *{flex:1;min-width:0}
+  label.f{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted);font-weight:600}
+  label.f input,label.f select,label.f textarea{
+    background:var(--sunken);border:1px solid var(--border-strong);border-radius:8px;
+    padding:8px 10px;font-size:13px;color:var(--text);font-weight:400;width:100%;
+  }
+  label.f input:focus,label.f select:focus,label.f textarea:focus{outline:2px solid var(--primary);outline-offset:-1px}
+  label.f textarea{resize:vertical;min-height:58px}
+  .checkbox{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  .checkbox input{width:15px;height:15px;accent-color:var(--primary)}
+  .calpick{display:flex;flex-wrap:wrap;gap:6px}
+  .calpick label{display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:5px 9px;
+    border:1px solid var(--border-strong);border-radius:999px;cursor:pointer;color:var(--muted)}
+  .calpick label.on{border-color:var(--cc);background:color-mix(in oklch,var(--cc) 22%, transparent);color:var(--text)}
+  .calpick input{display:none}
+  .calpick i{width:7px;height:7px;border-radius:50%;display:block}
+  .swatches{display:flex;gap:6px;flex-wrap:wrap}
+  .swatches button{width:22px;height:22px;border-radius:50%;border:2px solid transparent}
+  .swatches button.on{border-color:var(--text)}
+  .err{color:var(--error);font-size:11px;min-height:0}
+
+  /* ── notifications ─────────────────────────────────────────────────── */
+  #notif-panel{
+    position:fixed;top:52px;right:12px;width:390px;max-height:min(70vh,560px);z-index:80;
+    background:var(--overlay);border:1px solid var(--border-strong);border-radius:14px;
+    box-shadow:0 24px 60px rgba(0,0,0,.55);display:none;flex-direction:column;overflow:hidden;
+  }
+  #notif-panel.open{display:flex}
+  #notif-panel header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border)}
+  #notif-panel header h3{margin:0;font-size:13px;flex:1}
+  .tabs{display:flex;gap:2px;padding:8px 12px 0}
+  .tabs button{font-size:11px;padding:4px 9px;border-radius:7px;color:var(--muted)}
+  .tabs button[aria-selected="true"]{background:var(--raised);color:var(--text);font-weight:600}
+  .nlist{overflow:auto;padding:6px}
+  .nitem{display:flex;gap:9px;padding:9px;border-radius:9px;cursor:pointer;align-items:flex-start}
+  .nitem:hover{background:var(--raised)}
+  .nitem .ico{width:20px;flex:0 0 auto;text-align:center;font-size:12px;padding-top:1px}
+  .nitem .txt{flex:1;min-width:0}
+  .nitem .ttl{font-size:12px;font-weight:600;display:flex;gap:6px;align-items:center}
+  .nitem .sub{font-size:11px;color:var(--faint);margin-top:2px;line-height:1.45}
+  .nitem .when{font-size:10px;color:var(--faint);font-family:var(--mono);white-space:nowrap}
+  .nitem.unread .ttl::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--primary);flex:0 0 auto}
+  .nitem.missed{background:color-mix(in oklch,var(--warning) 9%, transparent)}
+  .nfooter{border-top:1px solid var(--border);padding:8px 12px;display:flex;gap:8px;justify-content:space-between}
+
+  /* ── toasts / reminder popups ──────────────────────────────────────── */
+  #toasts{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;gap:10px;
+    width:360px;max-width:calc(100vw - 32px)}
+  .toast{background:var(--overlay);border:1px solid var(--border-strong);border-radius:14px;
+    box-shadow:0 20px 50px rgba(0,0,0,.6);overflow:hidden;animation:slidein .18s ease-out}
+  @keyframes slidein{from{transform:translateY(12px);opacity:0}to{transform:translateY(0);opacity:1}}
+  .toast .bar{height:4px;background:var(--primary)}
+  .toast .in{padding:12px 14px}
+  .toast .kick{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--primary);
+    font-weight:700;display:flex;gap:6px;align-items:center}
+  .toast h4{margin:6px 0 2px;font-size:14px}
+  .toast p{margin:0;font-size:12px;color:var(--muted);line-height:1.45}
+  .toast .acts{display:flex;gap:6px;padding:0 14px 12px}
+  .toast .acts .btn{font-size:11px;padding:5px 10px}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="topbar">
+    <div class="brand"><span class="dot"></span>codx-junior <small>calendar</small></div>
+    <button class="btn" id="btn-today">Today</button>
+    <button class="btn icon" id="btn-prev" title="Previous (←)">‹</button>
+    <button class="btn icon" id="btn-next" title="Next (→)">›</button>
+    <div id="range-label">—</div>
+    <div class="spacer"></div>
+    <div class="sim" title="Simulated clock: reminders fire from this clock, not the real one">
+      <span>sim</span><b id="sim-clock">--:--</b>
+      <button class="btn" id="sim-play" title="Toggle time flow">❚❚</button>
+      <button class="btn" id="sim-next" title="Jump to the next pending reminder">⏭ next</button>
+      <button class="btn" id="sim-reset" title="Back to real time">now</button>
+    </div>
+    <div class="seg" role="tablist" id="view-switch">
+      <button role="tab" data-view="month" aria-selected="true">Month</button>
+      <button role="tab" data-view="week" aria-selected="false">Week</button>
+      <button role="tab" data-view="day" aria-selected="false">Day</button>
+      <button role="tab" data-view="agenda" aria-selected="false">Agenda</button>
+    </div>
+    <button class="bell" id="btn-bell" title="Notifications">
+      <span aria-hidden="true">🔔</span>
+      <span class="badge" id="notif-badge" hidden>0</span>
+    </button>
+    <button class="btn primary" id="btn-new">+ New event</button>
+  </div>
+
+  <!-- Which projects are in scope. Nothing is re-scoped when you switch project:
+       the store is global, the filter is the only thing that changes. -->
+  <div class="filterbar" id="filterbar" role="group" aria-label="Filter by project"></div>
+
+  <aside>
+    <button class="create" id="btn-create"><span class="plus">+</span> Create</button>
+    <div class="mini" id="mini"></div>
+    <!-- Grouped by SCOPE, not by project: private / shared / system (analysis §3.1) -->
+    <div id="cal-groups"></div>
+    <button class="cal-row" id="btn-add-cal" style="color:var(--primary);font-weight:600">
+      <span style="width:14px;text-align:center">+</span> Add calendar
+    </button>
+    <div class="spacer"></div>
+    <details class="help">
+      <summary>About this prototype</summary>
+      <ul>
+        <li>Open a cell to create an event; click a chip for details.</li>
+        <li>The calendar is <b>global</b>: one agenda across <b>every project</b>. Use the
+          <b>project filter</b> above to narrow it.</li>
+        <li><b>Work · Personal</b> are <b>private</b> (only you see them). <b>Team — Platform</b> is a
+          <b>group</b> calendar and <b>All hands</b> is installation-wide. <b>codx-junior</b> is a
+          read-only projection of tasks, runs and meets from <i>all</i> projects.</li>
+        <li>“Sprint 42 review” lives in <b>two</b> calendars: the chip shows a two-tone bar and both dots.</li>
+        <li>Reminders fire from the <b>simulated clock</b>: use ❚❚ / ⏭ next.</li>
+        <li>Keys: <kbd>n</kbd> new · <kbd>t</kbd> today · <kbd>m</kbd><kbd>w</kbd><kbd>d</kbd><kbd>a</kbd>
+          views · <kbd>←</kbd><kbd>→</kbd> move · <kbd>Esc</kbd> close.</li>
+        <li>Data is demo data kept in localStorage. <button class="btn ghost" id="btn-reset"
+          style="padding:0;font-size:11px;color:var(--error);text-decoration:underline">Reset demo data</button></li>
+      </ul>
+    </details>
+  </aside>
+
+  <main id="view"></main>
+</div>
+
+<div id="detail" role="dialog" aria-label="Event details"></div>
+
+<div class="backdrop" id="backdrop">
+  <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="notif-panel" role="dialog" aria-label="Notifications"></div>
+
+<div id="toasts" aria-live="polite"></div>
+<div class="sr" id="sr-status" aria-live="polite"></div>
+
+<script>
+"use strict";
+/* ════════════════════════════════════════════════════════════════════════
+   0. tiny date layer
+   The prototype stores NAIVE LOCAL iso strings ("2026-02-10T09:00") so the
+   demo is stable in any timezone. The real API stores UTC + the calendar's
+   timezone and returns occurrences (analysis §8).
+   ════════════════════════════════════════════════════════════════════════ */
+const MIN = 60000, HOUR = 3600000, DAY = 86400000;
+const DOW = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const DOW_LONG = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+const MON = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const pad2 = n => String(n).padStart(2, "0");
+const pdate = iso => iso ? new Date(iso) : null;                 // naive-local iso -> Date
+function isoLocal(d){
+  return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+const dateKey = d => `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate()+n, d.getHours(), d.getMinutes());
+const addMonths = (d, n) => new Date(d.getFullYear(), d.getMonth()+n, 1);
+function startOfWeek(d){ const s = startOfDay(d); const w = (s.getDay()+6)%7; return addDays(s, -w); }
+const sameDay = (a,b) => a.getFullYear()===b.getFullYear() && a.getMonth()===b.getMonth() && a.getDate()===b.getDate();
+const daysBetween = (a,b) => Math.round((startOfDay(b) - startOfDay(a))/DAY);
+function fmtTime(d){ return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+function fmtTimeRange(a,b){ return `${fmtTime(a)} – ${fmtTime(b)}`; }
+function fmtDay(d){ return `${DOW_LONG[(d.getDay()+6)%7]}, ${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`; }
+function fmtShort(d){ return `${DOW[(d.getDay()+6)%7]} ${d.getDate()} ${MON[d.getMonth()].slice(0,3)}`; }
+
+/* ════════════════════════════════════════════════════════════════════════
+   1. demo data  (mirrors design/06-calendar/03-fixtures/calendar-fixture.json)
+   ════════════════════════════════════════════════════════════════════════ */
+const STORE_KEY = "codx-calendar-prototype-v3";
+
+/* The GLOBAL calendar sees every project. These are the ids the events below
+   carry; "personal" means an event with no project (project_id === null). */
+const PROJECTS = [
+  { id:"codx-junior-platform", name:"codx-junior platform" },
+  { id:"acme-web",             name:"acme-web" },
+  { id:"internal-wiki",        name:"internal-wiki" },
+  { id:"personal",             name:"Personal · no project" }
+];
+
+function seed(){
+  const today = startOfDay(new Date());
+  const now = new Date();
+  const at = (dayOffset, h, m=0, durMin=60) => {
+    const s = new Date(today.getFullYear(), today.getMonth(), today.getDate()+dayOffset, h, m);
+    const e = new Date(s.getTime() + durMin*MIN);
+    return { start: isoLocal(s), end: isoLocal(e) };
+  };
+  const soon = new Date(now.getTime() + 9*MIN);
+  soon.setSeconds(0,0);
+  const soonEnd = new Date(soon.getTime() + 30*MIN);
+
+  // Calendars are GLOBAL (analysis §3.1). `scope` decides who sees them:
+  //   private → owner only · team → a group · workspace → everyone
+  //   system  → virtual codx-junior projection · external → imported ICS
+  const ME = "alice";
+  const calendars = [
+    { id:"cal_work",     name:"Work",              color:"#CC0099", scope:"private",  owner:ME, read_only:false, visible:true,
+      default_reminders:[{channel:"popup",minutes_before:10}] },
+    { id:"cal_personal", name:"Personal",          color:"#4696DC", scope:"private",  owner:ME, read_only:false, visible:true,
+      default_reminders:[{channel:"popup",minutes_before:30}] },
+    { id:"cal_team",     name:"Team — Platform",   color:"#3CB450", scope:"team",     owner:ME, read_only:false, visible:true,
+      audience:{ kind:"team", name:"Platform", project:"codx-junior-platform", members:["alice","marta","jordi"] },
+      default_reminders:[{channel:"popup",minutes_before:10}] },
+    { id:"cal_allhands", name:"All hands",         color:"#14B8A6", scope:"workspace", owner:"admin", read_only:false, visible:true,
+      default_reminders:[{channel:"popup",minutes_before:15}] },
+    { id:"cal_codx",     name:"codx-junior",       color:"#FFB428", scope:"system",   owner:null, read_only:true,  visible:true,
+      default_reminders:[] },
+    { id:"cal_ics",      name:"Holidays (ICS)",    color:"#7C5CFF", scope:"external", owner:null, read_only:true,  visible:false,
+      default_reminders:[] }
+  ];
+
+  const ev = (o) => Object.assign({
+    calendar_ids:["cal_work"], description:"", location:"", all_day:false, recurrence:null,
+    reminders:[], status:"confirmed", visibility:"default", source:"native", refs:{},
+    guests:[], created_by:ME, revision:1, project_id:null
+  }, o);
+
+  // Recurring series START IN THE PAST, like a real calendar: a series that only
+  // begins today would leave every previous month empty and would hide the fact
+  // that occurrences (not events) are what the grid renders.
+  const seriesStart = (dayOffset, h, m, durMin) => {
+    const s = new Date(today.getFullYear(), today.getMonth(), today.getDate()+dayOffset, h, m);
+    return { start: isoLocal(s), end: isoLocal(new Date(s.getTime() + durMin*MIN)) };
+  };
+  const standup = seriesStart(-42, 9, 15, 15);
+  const retro = seriesStart(-21, 15, 0, 60);
+
+  const events = [
+    ev({ id:"evt_standup", calendar_ids:["cal_team","cal_work"], title:"Daily standup",
+         project_id:"codx-junior-platform",
+         start:standup.start, end:standup.end,
+         location:"Meet · platform", guests:["marta","jordi"], source:"meet",
+         refs:{ meet_id:"9f2a41" }, reminders:[{channel:"popup",minutes_before:5}],
+         recurrence:{ rrule:"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL:" + isoLocal(addDays(today,45)).replace(/[-:]/g,"").slice(0,8) + "T235959Z" } }),
+
+    ev({ id:"evt_spec", calendar_ids:["cal_work"], title:"Spec review — calendar manager",
+         project_id:"codx-junior-platform",
+         start:isoLocal(soon), end:isoLocal(soonEnd),
+         description:"Walk through storage + reminders sections before M0.",
+         location:"Meet /meet/9f2a", guests:["marta"],
+         reminders:[{channel:"popup",minutes_before:15},{channel:"popup",minutes_before:0}] }),
+
+    ev({ id:"evt_sprint", calendar_ids:["cal_codx","cal_work"], title:"Sprint 42 review",
+         project_id:"codx-junior-platform",
+         start:at(1,16).start, end:at(1,17).end, source:"task",
+         refs:{ chat_id:"chat_7fd2", project_id:"codx-junior-platform", task_status:"doing" },
+         description:"Task card in board “Delivery” · column “In progress”.",
+         reminders:[{channel:"popup",minutes_before:10}],
+         override_color:null }),
+
+    ev({ id:"evt_1on1", calendar_ids:["cal_work","cal_personal"], title:"1:1 with Marta",
+         start:at(2,12).start, end:at(2,12,30).end, guests:["marta"],
+         description:"Growth plan + Q2 goals.", reminders:[{channel:"popup",minutes_before:10}] }),
+
+    ev({ id:"evt_offsite", calendar_ids:["cal_work"], title:"Team offsite",
+         project_id:"codx-junior-platform",
+         start:at(10,0).start, end:at(12,23,59).end, all_day:true, location:"Girona",
+         description:"Two days out of the office.", reminders:[] }),
+
+    ev({ id:"evt_flight", calendar_ids:["cal_personal"], title:"Flight to Lisbon",
+         start:at(8,7,30).start, end:at(8,10,5).end, location:"BCN → LIS",
+         reminders:[{channel:"popup",minutes_before:180},{channel:"popup",minutes_before:60}] }),
+
+    ev({ id:"evt_due", calendar_ids:["cal_codx"], title:"Fix onboarding copy",
+         project_id:"internal-wiki",
+         start:isoLocal(addDays(today,-1)), end:isoLocal(addDays(today,-1)),
+         all_day:true, source:"task", refs:{ chat_id:"chat_91ab", task_status:"todo" },
+         description:"Due date marker — read-only, managed by the Task Manager." }),
+
+    ev({ id:"evt_run", calendar_ids:["cal_codx"], title:"Run: autonomous-profiles (7 steps)",
+         project_id:"codx-junior-platform",
+         start:at(0,11,30,90).start, end:at(0,11,30,90).end, source:"orchestration",
+         refs:{ run_id:"run_a91f", run_status:"running" },
+         description:"2/7 steps done · budget 60 % left." }),
+
+    ev({ id:"evt_retro", calendar_ids:["cal_team"], title:"Team retro",
+         project_id:"codx-junior-platform",
+         start:retro.start, end:retro.end, guests:["marta","jordi","ana"],
+         reminders:[{channel:"popup",minutes_before:10}],
+         recurrence:{ rrule:"FREQ=MONTHLY;INTERVAL=1;UNTIL:" + isoLocal(addDays(today,180)).replace(/[-:]/g,"").slice(0,8) + "T235959Z" } }),
+
+    ev({ id:"evt_release", calendar_ids:["cal_work","cal_codx"], title:"Release v2.4 window",
+         project_id:"acme-web",
+         start:at(5,9,0,180).start, end:at(5,9,0,180).end, source:"task",
+         refs:{ chat_id:"chat_3c11", task_status:"todo" },
+         description:"Freeze + smoke tests. Read-only: change the task to move it." }),
+
+    // A second project in the same agenda: this is what the project filter isolates.
+    ev({ id:"evt_kickoff", calendar_ids:["cal_allhands","cal_work"], title:"Acme web — kickoff",
+         project_id:"acme-web",
+         start:at(3,10,0,60).start, end:at(3,10,0,60).end, guests:["marta","ana","jordi"],
+         location:"Meet /meet/4c8b", description:"Kickoff of a second project — one item of the filter.",
+         reminders:[{channel:"popup",minutes_before:10}] }),
+
+    ev({ id:"evt_holiday", calendar_ids:["cal_ics"], title:"Bank holiday",
+         start:isoLocal(addDays(today,14))+"T00:00", end:isoLocal(addDays(today,15))+"T00:00",
+         all_day:true, source:"external", description:"Imported from an ICS feed (read-only)." })
+  ];
+
+  const notifications = [
+    { id:"n1", kind:"system", title:"Task moved to In progress", at:Date.now()-25*MIN,
+      body:"“Sprint 42 review” · board Delivery", read:false },
+    { id:"n2", kind:"system", title:"Run completed", at:Date.now()-3*HOUR,
+      body:"Orchestration run “wiki-refresh” finished · 4 steps, 1.2 cxjcoins", read:true }
+  ];
+
+  return { calendars, events, notifications, delivered:{}, snoozes:{} };
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   2. state
+   ════════════════════════════════════════════════════════════════════════ */
+const state = {
+  view: "month",
+  cursor: startOfDay(new Date()),
+  now: Date.now(),
+  speed: 60,             // 60× so reminders are observable; 0 = paused
+  calendars: [], events: [], notifications: [],
+  delivered: {}, snoozes: {},
+  pfilter: [],           // selected project ids; empty = every project
+  detail: null, editing: null, notifTab: "all", notifOpen: false
+};
+
+const $ = s => document.querySelector(s);
+const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
+function load(){
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem(STORE_KEY) || "null"); } catch(e){ data = null; }
+  if (!data || !data.calendars) data = seed();
+  state.calendars = data.calendars;
+  state.events = data.events;
+  state.notifications = data.notifications || [];
+  state.delivered = data.delivered || {};
+  state.snoozes = data.snoozes || {};
+}
+function save(){
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      calendars: state.calendars, events: state.events,
+      notifications: state.notifications.slice(0,60),
+      delivered: state.delivered, snoozes: state.snoozes
+    }));
+  } catch(e){ /* quota: prototype only */ }
+}
+const calById = id => state.calendars.find(c => c.id === id) || null;
+const isVisible = ev => ev.calendar_ids.some(id => { const c = calById(id); return c && c.visible; });
+const projectOf = ev => ev.project_id || "personal";
+const matchesProject = ev => !state.pfilter.length || state.pfilter.includes(projectOf(ev));
+const primaryCal = ev => calById(ev.calendar_ids[0]) || { color:"#888", name:"—" };
+
+/* ════════════════════════════════════════════════════════════════════════
+   3. recurrence + occurrence expansion  (bounded, prototype-grade)
+   ════════════════════════════════════════════════════════════════════════ */
+function parseRRule(str){
+  const out = { freq:"DAILY", interval:1, byday:null, until:null, count:null };
+  if (!str) return out;
+  const map = { FREQ:v=>out.freq=v, INTERVAL:v=>out.interval=Math.max(1,parseInt(v,10)||1),
+                BYDAY:v=>out.byday=v.split(","), UNTIL:v=>out.until=v, COUNT:v=>out.count=parseInt(v,10), };
+  str.split(";").forEach(part => { const [k,v] = part.split("="); if (map[k]) map[k](v); });
+  return out;
+}
+const WD = { SU:0, MO:1, TU:2, WE:3, TH:4, FR:5, SA:6 };
+
+function eventOccurrences(ev, rangeStart, rangeEnd){
+  const s0 = pdate(ev.start), e0 = pdate(ev.end);
+  if (!s0 || !e0) return [];
+  const dur = Math.max(MIN, e0 - s0);
+  const out = [];
+  const push = (start) => out.push({
+    key: ev.id + "|" + isoLocal(start),
+    event: ev, start, end: new Date(start.getTime() + dur),
+    calendar_ids: ev.calendar_ids, source: ev.source, refs: ev.refs || {},
+    all_day: !!ev.all_day, read_only: ev.calendar_ids.every(id => (calById(id)||{}).read_only)
+  });
+
+  if (!ev.recurrence || !ev.recurrence.rrule){
+    if (s0 < rangeEnd && e0 > rangeStart) push(s0);
+    return out;
+  }
+
+  const rule = parseRRule(ev.recurrence.rrule);
+  const until = rule.until
+    ? new Date(+rule.until.slice(0,4), +rule.until.slice(4,6)-1, +rule.until.slice(6,8), 23, 59)
+    : null;
+  // Walk day by day over the window (+alignment), the matcher is order-independent.
+  const from = Math.max(startOfDay(s0).getTime(), rangeStart.getTime() - dur - 32*DAY);
+  const to   = Math.min(rangeEnd.getTime(), until ? until.getTime() : rangeEnd.getTime());
+  let generated = 0, guard = 0;
+  for (let t = from; t <= to && guard < 1200; t += DAY, guard++){
+    const d = new Date(t);
+    const diff = daysBetween(s0, d);
+    if (diff < 0) continue;
+    const dow = (d.getDay()+6)%7;                       // 0 = Monday
+    let hit = false;
+    if (rule.freq === "DAILY")       hit = diff % rule.interval === 0;
+    else if (rule.freq === "WEEKLY") hit = Math.floor(diff/7) % rule.interval === 0 &&
+                                            (!rule.byday || rule.byday.includes(Object.keys(WD).find(k => WD[k] === d.getDay())));
+    else if (rule.freq === "MONTHLY"){ const md = (d.getFullYear()-s0.getFullYear())*12 + (d.getMonth()-s0.getMonth());
+                                        hit = md % rule.interval === 0 && d.getDate() === s0.getDate(); }
+    if (!hit) continue;
+    generated++;
+    if (rule.count && generated > rule.count) break;
+    const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), s0.getHours(), s0.getMinutes());
+    const end = new Date(start.getTime() + dur);
+    if (start < rangeEnd && end > rangeStart) push(start);
+  }
+  return out;
+}
+
+function occurrencesBetween(from, to, opts){
+  const includeHidden = opts && opts.includeHidden;
+  let occs = [];
+  for (const ev of state.events){
+    if (!includeHidden && !isVisible(ev)) continue;
+    if (!includeHidden && !matchesProject(ev)) continue;   // global store, filtered view
+    occs = occs.concat(eventOccurrences(ev, from, to));
+  }
+  return occs.sort((a,b) => a.start - b.start);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   4. notifications + reminders
+   ════════════════════════════════════════════════════════════════════════ */
+function pushNotification(n){
+  state.notifications.unshift(Object.assign({ id:"n_" + Math.random().toString(36).slice(2,9),
+    at:Date.now(), read:false, kind:"system" }, n));
+  if (state.notifications.length > 80) state.notifications.length = 80;
+  renderBell(); renderNotifPanel(); save();
+}
+const unreadCount = () => state.notifications.filter(n => !n.read).length;
+
+function renderBell(){
+  const badge = $("#notif-badge"), n = unreadCount();
+  badge.hidden = n === 0;
+  badge.textContent = n > 99 ? "99+" : String(n);
+}
+
+function remindersOf(ev, occ){
+  if (occ.read_only) return ev.reminders || [];
+  const list = (ev.reminders || []).slice();
+  if (!list.length){
+    const cal = primaryCal(ev);
+    (cal.default_reminders || []).forEach(r => list.push(r));
+  }
+  return list;
+}
+
+// A trigger older than this is reported as "missed" in the notification centre
+// instead of popping a toast: analysis §7.2 — the centre is the record, the popup
+// is for the present. Without it, catching up after a closed tab showed a storm.
+const MISSED_AFTER_MS = 10*MIN;
+
+/** Fires every simulated minute. Mirrors the server tick (analysis §7). */
+function checkReminders(catchUpMs){
+  const now = state.now;
+  const lookBack = catchUpMs || 0;
+  const occs = occurrencesBetween(new Date(now - 6*HOUR), new Date(now + 3*DAY), { includeHidden:true });
+  for (const occ of occs){
+    const keys = [];
+    for (const r of remindersOf(occ.event, occ)){
+      const trig = occ.start.getTime() - (r.minutes_before||0)*MIN;
+      const key = `${occ.event.id}|${isoLocal(occ.start)}|${r.minutes_before}`;
+      if (state.delivered[key]) continue;
+      if (trig <= now && trig >= now - lookBack){
+        keys.push({ key, r, missed: (now - trig) > MISSED_AFTER_MS });
+      }
+    }
+    // snnooze re-fires
+    const skey = `${occ.event.id}|${isoLocal(occ.start)}`;
+    if (state.snoozes[skey] && state.snoozes[skey].at <= now){
+      delete state.snoozes[skey];
+      fireReminder(occ, { minutes_before:0, snoozed:true });
+    }
+    for (const { key, r, missed } of keys){
+      state.delivered[key] = new Date(now).toISOString();
+      fireReminder(occ, r, missed);
+    }
+  }
+  pruneDelivered();
+  save();
+}
+
+function pruneDelivered(){
+  const limit = Date.now() - 30*DAY;
+  Object.keys(state.delivered).forEach(k => {
+    if (new Date(state.delivered[k]).getTime() < limit) delete state.delivered[k];
+  });
+}
+
+function fireReminder(occ, r, missed){
+  const ev = occ.event;
+  const when = occ.all_day ? "all day" : fmtTimeRange(occ.start, occ.end);
+  pushNotification({
+    kind:"reminder", title:ev.title, body:`${when} · ${primaryCal(ev).name}`,
+    eventId:ev.id, occurrenceKey:occ.key, minutesBefore:r.minutes_before, missed:!!missed
+  });
+  if (!missed) showToast(occ, r);
+  $("#sr-status").textContent = `Reminder: ${ev.title} at ${when}`;
+}
+
+function showToast(occ, r){
+  const ev = occ.event, cal = primaryCal(ev);
+  const when = occ.all_day ? "all day" : fmtTimeRange(occ.start, occ.end);
+  const lead = r.snoozed ? "Snoozed reminder" : (r.minutes_before === 0 ? "Starting now" : `In ${r.minutes_before} min`);
+  const t = el("div", "toast");
+  t.style.setProperty("--cc", cal.color);
+  t.innerHTML = `
+    <div class="bar" style="background:${cal.color}"></div>
+    <div class="in">
+      <div class="kick" style="color:${cal.color}">🔔 ${esc(lead)}</div>
+      <h4>${esc(ev.title)}</h4>
+      <p>${esc(when)}${ev.location ? " · " + esc(ev.location) : ""}</p>
+    </div>
+    <div class="acts">
+      <button class="btn" data-act="open">Open</button>
+      <button class="btn" data-act="snooze">Snooze 5 min</button>
+      <button class="btn danger" data-act="dismiss">Dismiss</button>
+    </div>`;
+  const close = () => { t.remove(); };
+  t.querySelector('[data-act="open"]').onclick = () => { close(); openDetail(occ); };
+  t.querySelector('[data-act="snooze"]').onclick = () => {
+    state.snoozes[`${ev.id}|${isoLocal(occ.start)}`] = { at: state.now + 5*MIN };
+    pushNotification({ kind:"system", title:"Reminder snoozed 5 min", body:ev.title });
+    save(); close();
+  };
+  t.querySelector('[data-act="dismiss"]').onclick = close;
+  $("#toasts").appendChild(t);
+  setTimeout(() => { if (t.isConnected) close(); }, 45000);
+}
+
+function renderNotifPanel(){
+  const p = $("#notif-panel");
+  const items = state.notifications.filter(n => state.notifTab === "all" || n.kind === state.notifTab);
+  p.innerHTML = `
+    <header>
+      <h3>Notifications</h3>
+      <button class="btn icon" data-act="close" title="Close">✕</button>
+    </header>
+    <div class="tabs" id="ntabs">
+      <button data-tab="all" aria-selected="${state.notifTab==="all"}">All</button>
+      <button data-tab="reminder" aria-selected="${state.notifTab==="reminder"}">Reminders</button>
+      <button data-tab="system" aria-selected="${state.notifTab==="system"}">System</button>
+    </div>
+    <div class="nlist">
+      ${items.length ? items.map(n => `
+        <div class="nitem ${n.read ? "" : "unread"} ${n.missed ? "missed" : ""}" data-id="${n.id}">
+          <div class="ico">${n.kind === "reminder" ? "🔔" : "⚡"}</div>
+          <div class="txt">
+            <div class="ttl">${esc(n.title || "")}${n.missed ? ' <span class="tag">missed</span>' : ""}</div>
+            <div class="sub">${esc(n.body || "")}</div>
+          </div>
+          <div class="when">${fmtTime(new Date(n.at))}</div>
+        </div>`).join("") : `<div class="empty">No ${state.notifTab === "all" ? "" : state.notifTab + " "}notifications</div>`}
+    </div>
+    <div class="nfooter">
+      <button class="btn" data-act="readall">Mark all read</button>
+      <button class="btn danger" data-act="clear">Clear</button>
+    </div>`;
+
+  p.querySelector('[data-act="close"]').onclick = () => toggleNotif(false);
+  p.querySelectorAll("#ntabs button").forEach(b => b.onclick = () => { state.notifTab = b.dataset.tab; renderNotifPanel(); });
+  p.querySelectorAll(".nitem").forEach(node => node.onclick = () => {
+    const n = state.notifications.find(x => x.id === node.dataset.id);
+    if (!n) return;
+    n.read = true; renderBell(); renderNotifPanel(); save();
+    if (n.eventId){
+      const ev = state.events.find(e => e.id === n.eventId);
+      if (ev) openDetail({ event:ev, start:pdate(ev.start), end:pdate(ev.end),
+        calendar_ids:ev.calendar_ids, all_day:ev.all_day, source:ev.source, refs:ev.refs||{},
+        read_only:ev.calendar_ids.every(id => (calById(id)||{}).read_only) });
+    }
+  });
+  p.querySelector('[data-act="readall"]').onclick = () => {
+    state.notifications.forEach(n => n.read = true); renderBell(); renderNotifPanel(); save();
+  };
+  p.querySelector('[data-act="clear"]').onclick = () => {
+    state.notifications = state.notifications.filter(n => !n.read); renderBell(); renderNotifPanel(); save();
+  };
+}
+function toggleNotif(force){
+  state.notifOpen = force === undefined ? !state.notifOpen : force;
+  $("#notif-panel").classList.toggle("open", state.notifOpen);
+  if (state.notifOpen) renderNotifPanel();
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   5. rendering — sidebar
+   ════════════════════════════════════════════════════════════════════════ */
+function renderSidebar(){
+  // Grouped by SCOPE: visibility is decided by ownership, not by project.
+  const groups = [
+    { title:"My calendars",   items: state.calendars.filter(c => c.scope === "private") },
+    { title:"Shared with me", items: state.calendars.filter(c => c.scope === "team" || c.scope === "workspace") },
+    { title:"codx-junior",    items: state.calendars.filter(c => c.scope === "system") },
+    { title:"Other",          items: state.calendars.filter(c => c.scope === "external") }
+  ];
+  const scopeTag = c => c.scope === "team" ? '<span class="tag sc">team</span>'
+    : c.scope === "workspace" ? '<span class="tag sc">all</span>'
+    : c.scope === "private" ? '<span class="tag sc">me</span>' : "";
+  const row = c => {
+    const count = state.events.filter(e => e.calendar_ids.includes(c.id)).length;
+    const n = el("button", "cal-row" + (c.read_only ? " readonly" : ""));
+    n.style.setProperty("--cc", c.color);
+    n.innerHTML = `
+      <span class="cal-check ${c.visible ? "" : "off"}"><svg width="9" height="9" viewBox="0 0 10 10">
+        <path d="M1 5.2 L3.7 8 L9 2.2" fill="none" stroke="#101114" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="cal-name">${esc(c.name)}</span>
+      ${scopeTag(c)}
+      ${c.read_only ? '<span class="tag ro">ro</span>' : ""}
+      <span class="meta">${count}</span>`;
+    n.querySelector(".cal-check").onclick = ev => {
+      ev.stopPropagation();
+      c.visible = !c.visible; save(); renderAll();
+    };
+    n.onclick = () => { if (!c.read_only) openCalendarEditor(c); };
+    return n;
+  };
+  const host = $("#cal-groups");
+  host.innerHTML = "";
+  groups.filter(g => g.items.length).forEach(g => {
+    const wrap = el("div", "cal-group");
+    wrap.appendChild(el("div", "section-title", esc(g.title)));
+    const list = el("div", "cal-list");
+    g.items.forEach(c => list.appendChild(row(c)));
+    wrap.appendChild(list);
+    host.appendChild(wrap);
+  });
+}
+
+/* The project filter: the ONLY thing that narrows a global agenda. */
+function renderFilters(){
+  const host = $("#filterbar");
+  const chip = (label, pressed, on) => {
+    const b = el("button", "pchip", esc(label));
+    b.setAttribute("aria-pressed", String(pressed));
+    b.onclick = on;
+    return b;
+  };
+  host.innerHTML = "";
+  host.appendChild(el("span", "lbl", "Projects"));
+  host.appendChild(chip("All", !state.pfilter.length, () => { state.pfilter = []; renderAll(); }));
+  PROJECTS.forEach(p => {
+    const on = state.pfilter.includes(p.id);
+    host.appendChild(chip(p.name, on, () => {
+      state.pfilter = on ? state.pfilter.filter(x => x !== p.id) : state.pfilter.concat([p.id]);
+      renderAll();
+    }));
+  });
+  const total = state.events.length;
+  const shown = state.events.filter(e => isVisible(e) && matchesProject(e)).length;
+  host.appendChild(el("span", "count", `${shown}/${total} events · ${state.calendars.length} calendars`));
+}
+
+function renderMini(){
+  const c = state.cursor;
+  const first = new Date(c.getFullYear(), c.getMonth(), 1);
+  const gridStart = startOfWeek(first);
+  const html = [`<div class="mini-head">
+      <span class="mini-title">${MON[c.getMonth()]} ${c.getFullYear()}</span>
+      <span><button class="btn ghost" data-nav="-1" style="padding:0 6px">‹</button>
+      <button class="btn ghost" data-nav="1" style="padding:0 6px">›</button></span>
+    </div>`,
+    '<div class="mini-grid">',
+    DOW.map(d => `<div class="dow">${d[0]}</div>`).join("")].join("");
+  let out = html;
+  for (let i = 0; i < 42; i++){
+    const d = addDays(gridStart, i);
+    const other = d.getMonth() !== c.getMonth();
+    const today = sameDay(d, new Date());
+    const cur = sameDay(d, c);
+    const occ = occurrencesBetween(startOfDay(d), new Date(startOfDay(d).getTime() + DAY));
+    const colors = [...new Set(occ.map(o => primaryCal(o.event).color))].slice(0,3);
+    out += `<button class="mini-day ${other ? "other" : ""} ${today ? "today" : ""} ${cur && !today ? "cursor" : ""}"
+      data-day="${dateKey(d)}">${d.getDate()}
+      <span class="mini-dots">${colors.map(col => `<i style="background:${col}"></i>`).join("")}</span></button>`;
+  }
+  out += "</div>";
+  const node = $("#mini");
+  node.innerHTML = out;
+  node.querySelectorAll("[data-nav]").forEach(b => b.onclick = () => {
+    state.cursor = addMonths(state.cursor, parseInt(b.dataset.nav,10)); renderAll();
+  });
+  node.querySelectorAll("[data-day]").forEach(b => b.onclick = () => {
+    const [y,m,dd] = b.dataset.day.split("-").map(Number);
+    state.cursor = new Date(y, m-1, dd); renderAll();
+  });
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   6. rendering — views
+   ════════════════════════════════════════════════════════════════════════ */
+function chipHtml(occ, cls){
+  const ev = occ.event, cals = ev.calendar_ids.map(calById).filter(Boolean);
+  const c1 = cals[0] ? cals[0].color : "#888";
+  const c2 = cals[1] ? cals[1].color : c1;
+  const multi = cals.length > 1;
+  const time = occ.all_day ? "" : `<span class="t">${fmtTime(occ.start)}</span> `;
+  const badges = [];
+  if (occ.source === "task") badges.push(`<span class="badge-src ${occ.refs.task_status === "done" ? "" : ""}">task</span>`);
+  if (occ.source === "orchestration") badges.push('<span class="badge-src">run</span>');
+  if (occ.source === "meet") badges.push('<span class="badge-src">meet</span>');
+  if (occ.source === "external") badges.push('<span class="badge-src">ics</span>');
+  const dots = multi ? `<span class="dots">${cals.slice(0,3).map(c => `<i style="background:${c.color}"></i>`).join("")}</span>` : "";
+  const past = occ.end < new Date(state.now) ? " past" : "";
+  return `<button class="chip ${multi ? "multi" : ""} ${cls || ""}${past}"
+      style="--cc:${c1};--cc2:${c2}" data-key="${occ.key}"
+      title="${esc(ev.title)} · ${esc(cals.map(c => c.name).join(" + "))}">
+      ${time}<b style="font-weight:600">${esc(ev.title)}</b>${badges.length ? `<span class="badges">${badges.join("")}</span>` : ""}${dots}
+    </button>`;
+}
+
+function renderHeader(range){
+  $("#range-label").textContent = range;
+  document.querySelectorAll("#view-switch button").forEach(b => {
+    b.setAttribute("aria-selected", String(b.dataset.view === state.view));
+  });
+}
+
+function renderMonth(){
+  const c = state.cursor;
+  const gridStart = startOfWeek(new Date(c.getFullYear(), c.getMonth(), 1));
+  renderHeader(`${MON[c.getMonth()]} ${c.getFullYear()}`);
+  const gridEnd = addDays(gridStart, 42);
+  const occs = occurrencesBetween(gridStart, gridEnd);
+  const byDay = {};
+  occs.forEach(o => {
+    const span = Math.max(1, Math.ceil((startOfDay(o.end) - startOfDay(o.start)) / DAY) || 1);
+    for (let i = 0; i < span; i++){
+      const d = addDays(o.start, i);
+      const k = dateKey(d);
+      (byDay[k] = byDay[k] || []).push(o);
+    }
+  });
+
+  let html = '<div class="month"><div class="month-head">' + DOW.map(d => `<div>${d}</div>`).join("") + "</div>";
+  html += '<div class="month-body">';
+  for (let i = 0; i < 42; i++){
+    const d = addDays(gridStart, i);
+    const other = d.getMonth() !== c.getMonth();
+    const today = sameDay(d, new Date());
+    const items = (byDay[dateKey(d)] || []).sort((a,b) => {
+      if (a.all_day !== b.all_day) return a.all_day ? -1 : 1;
+      return a.start - b.start;
+    });
+    const shown = items.slice(0, 3), extra = items.length - shown.length;
+    html += `<div class="mcell ${other ? "other" : ""} ${today ? "today" : ""}" data-day="${dateKey(d)}">
+      <button class="clickzone" data-create="${dateKey(d)}" aria-label="Create event on ${dateKey(d)}"></button>
+      <span class="num">${d.getDate()}</span>
+      <div style="position:relative;z-index:1;display:flex;flex-direction:column;gap:2px">
+        ${shown.map(o => o.all_day && o.end.getDate() !== o.start.getDate()
+            ? chipHtml(o) : chipHtml(o)).join("")}
+        ${extra > 0 ? `<button class="more" data-more="${dateKey(d)}">+${extra} more…</button>` : ""}
+      </div>
+    </div>`;
+  }
+  html += "</div></div>";
+  $("#view").innerHTML = html;
+
+  $("#view").querySelectorAll("[data-create]").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    const [y,m,dd] = b.dataset.create.split("-").map(Number);
+    openEventEditor(null, new Date(y, m-1, dd, 9, 0));
+  });
+  $("#view").querySelectorAll("[data-more]").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    const [y,m,dd] = b.dataset.more.split("-").map(Number);
+    state.cursor = new Date(y, m-1, dd); state.view = "day"; renderAll();
+  });
+  bindChips();
+}
+
+function laneLayout(occs){
+  // simple greedy lane assignment for overlapping timed events of one day
+  const sorted = occs.slice().sort((a,b) => a.start - b.start || b.end - a.end);
+  const lanes = [];
+  sorted.forEach(o => {
+    let placed = false;
+    for (let i = 0; i < lanes.length; i++){
+      if (lanes[i] <= o.start){ lanes[i] = o.end; o._lane = i; placed = true; break; }
+    }
+    if (!placed){ o._lane = lanes.length; lanes.push(o.end); }
+  });
+  return { items: sorted, lanes: Math.max(1, lanes.length) };
+}
+
+function renderTimeGrid(days){
+  const c = state.cursor;
+  const cols = days.length;
+  // Week -> the Monday of the cursor's week. Day -> the cursor itself.
+  const gridStart = cols === 1 ? startOfDay(c) : startOfWeek(c);
+  renderHeader(cols === 7
+    ? `${MON[gridStart.getMonth()]} ${gridStart.getFullYear()} · week of ${gridStart.getDate()}`
+    : fmtDay(c));
+
+  const from = startOfDay(gridStart), to = addDays(from, cols);
+  const occs = occurrencesBetween(from, to);
+  const timedByDay = {}, allDayByDay = {};
+  occs.forEach(o => {
+    const k = dateKey(o.start);
+    if (o.all_day) (allDayByDay[k] = allDayByDay[k] || []).push(o);
+    else (timedByDay[k] = timedByDay[k] || []).push(o);
+  });
+
+  const min5 = 5*MIN;
+  let html = "";
+  html += '<div class="week-head"><div class="corner"></div>';
+  for (let i = 0; i < cols; i++){
+    const d = addDays(gridStart, i);
+    html += `<div class="day-head ${sameDay(d, new Date()) ? "today" : ""}">
+      <div class="dow">${DOW[(d.getDay()+6)%7]}</div><div class="num">${d.getDate()}</div></div>`;
+  }
+  html += "</div>";
+
+  const hasAllDay = Object.keys(allDayByDay).length > 0;
+  if (hasAllDay){
+    html += '<div class="allday-row"><div class="label">all day</div>';
+    for (let i = 0; i < cols; i++){
+      const d = addDays(gridStart, i);
+      const items = (allDayByDay[dateKey(d)] || []);
+      html += `<div class="allday-cell">${items.map(o => `<button class="chip"
+        style="--cc:${primaryCal(o.event).color}" data-key="${o.key}">${esc(o.event.title)}</button>`).join("")}</div>`;
+    }
+    html += "</div>";
+  }
+
+  html += '<div class="scroll" id="gridscroll"><div class="grid" style="grid-template-columns:56px repeat(' + cols + ',1fr)">';
+  html += '<div class="hours">';
+  for (let h = 0; h < 24; h++) html += `<div class="hour-lab">${pad2(h)}:00</div>`;
+  html += "</div>";
+
+  for (let i = 0; i < cols; i++){
+    const d = addDays(gridStart, i);
+    const weekend = d.getDay() === 0 || d.getDay() === 6;
+    html += `<div class="day-col ${weekend ? "weekend" : ""}" data-day="${dateKey(d)}">`;
+    // `top` is explicit: an absolutely positioned sibling with `top:auto` sits at
+    // the static position, so every slot (and every hour line) collapsed at the
+    // top of the column.
+    for (let h = 0; h < 24; h++) html += `<div class="slot" style="top:${h*44}px" data-create="${dateKey(d)}" data-hour="${h}"></div>`;
+
+    const dayStart = startOfDay(d);
+    const lay = laneLayout((timedByDay[dateKey(d)] || []));
+    lay.items.forEach(o => {
+      const top = ((o.start - dayStart) / HOUR) * 44;
+      const height = Math.max(18, ((o.end - o.start) / HOUR) * 44 - 2);
+      const w = 100 / lay.lanes, left = o._lane * w;
+      const cal = primaryCal(o.event);
+      html += `<div class="block" data-key="${o.key}" style="top:${top}px;height:${height}px;
+        left:calc(${left}% + 2px);width:calc(${w}% - 4px);--cc:${cal.color}"
+        title="${esc(o.event.title)} · ${fmtTimeRange(o.start, o.end)}">
+        <div class="ttl">${esc(o.event.title)}</div>
+        <div class="t">${fmtTimeRange(o.start, o.end)}</div>
+        ${o.read_only ? "" : '<div class="resize" title="Resize"></div>'}
+      </div>`;
+    });
+    html += `<div class="nowline" data-now="${dateKey(d)}" hidden></div>`;
+    html += "</div>";
+  }
+  html += "</div></div>";
+  $("#view").innerHTML = html;
+
+  $("#view").querySelectorAll("[data-create]").forEach(b => b.onclick = () => {
+    const [y,m,dd] = b.dataset.create.split("-").map(Number);
+    openEventEditor(null, new Date(y, m-1, dd, parseInt(b.dataset.hour,10), 0));
+  });
+  bindChips(() => true);
+  const sc = $("#gridscroll");
+  if (sc) sc.scrollTop = 7.5*44;
+  updateNowLine();
+}
+
+function renderAgenda(){
+  const from = startOfDay(state.cursor), to = addDays(from, 30);
+  renderHeader(`Agenda · ${fmtShort(from)} → ${fmtShort(addDays(to,-1))}`);
+  const occs = occurrencesBetween(from, to);
+  const byDay = {};
+  occs.forEach(o => { const k = dateKey(o.start); (byDay[k] = byDay[k] || []).push(o); });
+
+  let html = '<div class="agenda">';
+  if (!occs.length) html += '<div class="empty">Nothing scheduled in the next 30 days.</div>';
+  for (let i = 0; i < 30; i++){
+    const d = addDays(from, i);
+    const items = byDay[dateKey(d)];
+    if (!items) continue;
+    html += `<div class="ag-day ${sameDay(d, new Date()) ? "today" : ""}">
+      <h4>${sameDay(d, new Date()) ? "Today · " : ""}${fmtDay(d)}<span class="line"></span></h4>`;
+    items.sort((a,b) => (a.all_day === b.all_day) ? a.start - b.start : (a.all_day ? -1 : 1))
+      .forEach(o => {
+        const cals = o.event.calendar_ids.map(calById).filter(Boolean);
+        html += `<div class="ag-row" data-key="${o.key}">
+          <div class="ag-time">${o.all_day ? "All day" : fmtTimeRange(o.start, o.end)}</div>
+          <div class="ag-main">
+            <div class="ag-title">
+              <span style="width:3px;height:15px;border-radius:2px;background:${(cals[0]||{}).color};display:inline-block"></span>
+              ${esc(o.event.title)}
+              <span class="tag prj">${esc(o.event.project_id || "personal")}</span>
+              ${o.source === "task" ? '<span class="badge-src">task</span>' : ""}
+              ${o.source === "orchestration" ? '<span class="badge-src">run</span>' : ""}
+              ${o.source === "meet" ? '<span class="badge-src">meet</span>' : ""}
+              ${o.source === "external" ? '<span class="badge-src">ics</span>' : ""}
+              ${o.read_only ? '<span class="tag ro">read-only</span>' : ""}
+            </div>
+            <div class="ag-sub">${esc(o.event.location || o.event.description || "")}</div>
+            <div class="ag-cal">${cals.map(c => `<i style="background:${c.color}"></i>${esc(c.name)}`).join(" · ")}</div>
+          </div>
+        </div>`;
+      });
+    html += "</div>";
+  }
+  html += "</div>";
+  $("#view").innerHTML = html;
+  bindChips();
+}
+
+function bindChips(){
+  const all = occurrencesBetween(addDays(startOfDay(state.cursor), -400), addDays(startOfDay(state.cursor), 400), { includeHidden:true });
+  const map = new Map(all.map(o => [o.key, o]));
+  document.querySelectorAll(".chip[data-key], .block[data-key], .ag-row[data-key]").forEach(node => {
+    node.addEventListener("click", e => {
+      e.stopPropagation();
+      const occ = map.get(node.dataset.key);
+      if (occ) openDetail(occ, e.clientX, e.clientY);
+    });
+  });
+}
+
+function renderAll(){
+  renderSidebar(); renderFilters(); renderMini(); renderBell();
+  if (state.view === "month") renderMonth();
+  else if (state.view === "week") renderTimeGrid([0,1,2,3,4,5,6]);
+  else if (state.view === "day") renderTimeGrid([0]);
+  else renderAgenda();
+  renderNotifPanel();
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   7. detail popover
+   ════════════════════════════════════════════════════════════════════════ */
+function openDetail(occ, x, y){
+  const ev = occ.event, cals = ev.calendar_ids.map(calById).filter(Boolean);
+  const cal = cals[0] || { color:"#888", name:"—" };
+  const srcLabel = { task:"Task", orchestration:"Orchestration run", meet:"Meet", external:"Imported (ICS)", native:"Event" }[occ.source] || "Event";
+  const when = occ.all_day
+    ? `${fmtDay(occ.start)} · all day`
+    : `${fmtDay(occ.start)} · ${fmtTimeRange(occ.start, occ.end)}`;
+  const d = $("#detail");
+  d.style.setProperty("--cc", cal.color);
+  d.innerHTML = `
+    <div class="bar"></div>
+    <div class="body">
+      <h3>${esc(ev.title)}</h3>
+      <div class="when">${esc(when)}</div>
+      <div class="field"><span>📁</span><span>${esc(ev.project_id || "Personal · no project")}</span></div>
+      ${ev.location ? `<div class="field"><span>📍</span><span>${esc(ev.location)}</span></div>` : ""}
+      ${ev.description ? `<div class="field"><span>📝</span><span>${esc(ev.description)}</span></div>` : ""}
+      ${ev.guests && ev.guests.length ? `<div class="field"><span>👥</span><span>${ev.guests.map(esc).join(", ")}</span></div>` : ""}
+      <div class="field"><span>🔔</span><span>${
+        (ev.reminders && ev.reminders.length)
+          ? ev.reminders.map(r => r.minutes_before === 0 ? "at start" : `${r.minutes_before} min before`).join(" · ")
+          : (cal.default_reminders && cal.default_reminders.length
+              ? `calendar default (${cal.default_reminders.map(r => r.minutes_before).join("/")} min)` : "no reminders")
+      }</span></div>
+      ${ev.recurrence ? `<div class="field"><span>🔁</span><span>${esc(ev.recurrence.rrule)}</span></div>` : ""}
+      <div class="field"><span>🏷</span><span>${esc(srcLabel)}${occ.read_only ? " · read-only" : ""}</span></div>
+      <div class="calchips">${cals.map(c => `<span class="calchip"><i style="background:${c.color}"></i>${esc(c.name)}</span>`).join("")}</div>
+      ${cals.length > 1 ? `<div class="field"><span>🗂</span><span>One item, ${cals.length} calendar memberships</span></div>` : ""}
+    </div>
+    <div class="actions">
+      ${occ.read_only
+        ? `<button class="btn" data-act="source">${occ.source === "task" ? "Open task" : "Open item"}</button>`
+        : `<button class="btn" data-act="edit">Edit</button>
+           <button class="btn danger" data-act="del">Delete</button>`}
+      <button class="btn" data-act="close">Close</button>
+    </div>`;
+  const w = 330, h = 320;
+  const left = Math.min(Math.max(12, (x || window.innerWidth/2) - w/2), window.innerWidth - w - 12);
+  const top = Math.min(Math.max(64, (y || 120) - 20), window.innerHeight - h - 12);
+  d.style.left = left + "px"; d.style.top = top + "px";
+  d.classList.add("open");
+  state.detail = occ;
+
+  d.querySelector('[data-act="close"]').onclick = closeDetail;
+  const edit = d.querySelector('[data-act="edit"]');
+  if (edit) edit.onclick = () => { closeDetail(); openEventEditor(ev); };
+  const del = d.querySelector('[data-act="del"]');
+  if (del) del.onclick = () => {
+    state.events = state.events.filter(e => e.id !== ev.id);
+    pushNotification({ kind:"system", title:"Event deleted", body:ev.title });
+    closeDetail(); save(); renderAll();
+  };
+  const src = d.querySelector('[data-act="source"]');
+  if (src) src.onclick = () => {
+    pushNotification({ kind:"system", title:"Opening source",
+      body: `${srcLabel}: ${ev.title} (prototype: no navigation)` });
+  };
+}
+function closeDetail(){ $("#detail").classList.remove("open"); }
+
+/* ════════════════════════════════════════════════════════════════════════
+   8. modals — event editor & calendar editor
+   ════════════════════════════════════════════════════════════════════════ */
+function openModal(html, onMount){
+  $("#modal").innerHTML = html;
+  $("#backdrop").classList.add("open");
+  onMount && onMount();
+}
+function closeModal(){ $("#backdrop").classList.remove("open"); $("#modal").innerHTML = ""; }
+
+function openEventEditor(ev, defaultStart){
+  const isNew = !ev;
+  const start = ev ? pdate(ev.start) : (defaultStart || new Date(state.cursor.getFullYear(), state.cursor.getMonth(), state.cursor.getDate(), 9, 0));
+  const end = ev ? pdate(ev.end) : new Date(start.getTime() + HOUR);
+  const editable = state.calendars.filter(c => !c.read_only);
+  const selIds = ev ? ev.calendar_ids.filter(id => { const c = calById(id); return c && !c.read_only; }) : [editable[0] ? editable[0].id : ""];
+  const primary = selIds[0] || (editable[0] || {}).id;
+
+  openModal(`
+    <header><h2>${isNew ? "New event" : "Edit event"}</h2>
+      <button class="btn icon" data-act="close">✕</button></header>
+    <div class="content">
+      <label class="f">Title
+        <input id="f-title" value="${esc(ev ? ev.title : "")}" placeholder="Spec review…" autofocus>
+      </label>
+      <div class="row">
+        <label class="f">Calendar
+          <select id="f-cal">
+            ${editable.map(c => `<option value="${c.id}" ${c.id === primary ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="f">Repeat
+          <select id="f-rep">
+            <option value="">Does not repeat</option>
+            <option value="DAILY" ${ev && ev.recurrence && /FREQ=DAILY/.test(ev.recurrence.rrule) ? "selected" : ""}>Daily</option>
+            <option value="WEEKLY" ${ev && ev.recurrence && /FREQ=WEEKLY/.test(ev.recurrence.rrule) ? "selected" : ""}>Weekly</option>
+            <option value="MONTHLY" ${ev && ev.recurrence && /FREQ=MONTHLY/.test(ev.recurrence.rrule) ? "selected" : ""}>Monthly</option>
+          </select>
+        </label>
+      </div>
+      <label class="checkbox"><input type="checkbox" id="f-allday" ${ev && ev.all_day ? "checked" : ""}> All day</label>
+      <div class="row">
+        <label class="f">Starts <input type="datetime-local" id="f-start" value="${isoLocal(start)}"></label>
+        <label class="f">Ends <input type="datetime-local" id="f-end" value="${isoLocal(end)}"></label>
+      </div>
+      <div class="row">
+        <label class="f">Reminder
+          <select id="f-rem">
+            <option value="-1">Use calendar default</option>
+            <option value="0">At start</option>
+            <option value="5">5 min before</option>
+            <option value="10">10 min before</option>
+            <option value="15">15 min before</option>
+            <option value="30">30 min before</option>
+            <option value="60">1 hour before</option>
+            <option value="180">3 hours before</option>
+          </select>
+        </label>
+        <label class="f">Second reminder
+          <select id="f-rem2">
+            <option value="-1">None</option>
+            <option value="0">At start</option>
+            <option value="5">5 min before</option>
+            <option value="10">10 min before</option>
+            <option value="60">1 hour before</option>
+          </select>
+        </label>
+      </div>
+      <label class="f">Location <input id="f-loc" value="${esc(ev ? ev.location : "")}" placeholder="Meet · platform"></label>
+      <label class="f">Also show in <span style="font-weight:400;color:var(--faint)">(a task or event can live in several calendars)</span>
+        <div class="calpick" id="f-also">
+          ${editable.map(c => `<label class="${selIds.includes(c.id) ? "on" : ""}" style="--cc:${c.color}">
+            <input type="checkbox" value="${c.id}" ${selIds.includes(c.id) ? "checked" : ""}>
+            <i style="background:${c.color}"></i>${esc(c.name)}</label>`).join("")}
+        </div>
+      </label>
+      <label class="f">Description <textarea id="f-desc">${esc(ev ? ev.description : "")}</textarea></label>
+      <label class="f">Guests <input id="f-guests" value="${esc(ev ? (ev.guests||[]).join(", ") : "")}" placeholder="marta, jordi"></label>
+      <div class="err" id="f-err"></div>
+    </div>
+    <footer>
+      <button class="btn" data-act="close">Cancel</button>
+      <button class="btn primary" data-act="save">${isNew ? "Create" : "Save"}</button>
+    </footer>`, () => {
+      const rep = $("#f-rep");
+      const preselect = (sel, val) => { if (val != null) sel.value = String(val); };
+      if (ev && ev.reminders && ev.reminders.length){
+        preselect($("#f-rem"), ev.reminders[0].minutes_before);
+        if (ev.reminders[1]) preselect($("#f-rem2"), ev.reminders[1].minutes_before);
+      } else if (ev){
+        preselect($("#f-rem"), -1);
+      }
+      $("#f-also").querySelectorAll("input").forEach(inp => inp.onchange = () => {
+        inp.closest("label").classList.toggle("on", inp.checked);
+      });
+      $("#f-allday").onchange = (e) => {
+        if (e.target.checked){
+          const s = $("#f-start").value.slice(0,10);
+          $("#f-start").value = s + "T00:00";
+          $("#f-end").value = s + "T23:59";
+        }
+      };
+      document.querySelectorAll("#modal [data-act='close']").forEach(b => b.onclick = closeModal);
+      $("#modal [data-act='save']").onclick = () => {
+        const title = $("#f-title").value.trim();
+        const err = $("#f-err");
+        if (!title){ err.textContent = "A title is required."; return; }
+        const ids = [...$("#f-also").querySelectorAll("input:checked")].map(i => i.value);
+        const primaryId = $("#f-cal").value;
+        const calendarIds = [...new Set([primaryId, ...ids])].filter(Boolean);
+        if (!calendarIds.length){ err.textContent = "Pick at least one calendar."; return; }
+        const startV = $("#f-start").value, endV = $("#f-end").value;
+        if (!startV || !endV){ err.textContent = "Start and end are required."; return; }
+        if (new Date(endV) <= new Date(startV)){ err.textContent = "The end must be after the start."; return; }
+
+        const reminders = [];
+        const r1 = parseInt($("#f-rem").value,10);
+        if (r1 >= 0) reminders.push({ channel:"popup", minutes_before:r1 });
+        const r2 = parseInt($("#f-rem2").value,10);
+        if (r2 >= 0) reminders.push({ channel:"popup", minutes_before:r2 });
+
+        let recurrence = null;
+        const freq = rep.value;
+        if (freq){
+          const until = isoLocal(new Date(new Date(startV).getTime() + 120*DAY)).replace(/[-:]/g,"").slice(0,8);
+          const byday = freq === "WEEKLY" ? ";BYDAY=" + ["MO","TU","WE","TH","FR","SA","SU"][(new Date(startV).getDay()+6)%7] : "";
+          recurrence = { rrule:`FREQ=${freq};INTERVAL=1${byday};UNTIL:${until}T235959Z`.replace(";UNTIL:", ";UNTIL="), exdates:[], overrides:{} };
+        }
+
+        const payload = {
+          title, calendar_ids:calendarIds, start:startV, end:endV,
+          all_day: $("#f-allday").checked, location:$("#f-loc").value.trim(),
+          description:$("#f-desc").value.trim(), guests: $("#f-guests").value.split(",").map(s => s.trim()).filter(Boolean),
+          reminders, recurrence, status:"confirmed", visibility:"default",
+          source: ev ? ev.source : "native", refs: ev ? (ev.refs || {}) : {}
+        };
+        if (isNew){
+          state.events.push(Object.assign({ id:"evt_" + Math.random().toString(36).slice(2,9),
+            created_by:"alice", revision:1, created_at:new Date().toISOString() }, payload));
+          pushNotification({ kind:"system", title:"Event created", body:title });
+        } else {
+          Object.assign(ev, payload, { revision:(ev.revision||1)+1, updated_at:new Date().toISOString() });
+          pushNotification({ kind:"system", title:"Event updated", body:title });
+        }
+        closeModal(); save(); renderAll();
+      };
+    });
+}
+
+function openCalendarEditor(cal){
+  const isNew = !cal;
+  const colors = ["#CC0099","#4696DC","#3CB450","#FFB428","#F05050","#7C5CFF","#14B8A6","#8F008F"];
+  openModal(`
+    <header><h2>${isNew ? "New calendar" : "Edit calendar"}</h2>
+      <button class="btn icon" data-act="close">✕</button></header>
+    <div class="content">
+      <label class="f">Name <input id="c-name" value="${esc(isNew ? "" : cal.name)}" placeholder="Work"></label>
+      <label class="f">Colour
+        <div class="swatches" id="c-swatches">
+          ${colors.map(c => `<button data-color="${c}" class="${(!isNew && cal.color === c) || (isNew && c === colors[0]) ? "on" : ""}"
+            style="background:${c}" aria-label="colour ${c}"></button>`).join("")}
+        </div>
+      </label>
+      <label class="f">Visibility
+        <select id="c-scope">
+          <option value="private">Private — only you see it</option>
+          <option value="team">Team — a group shares it</option>
+          <option value="workspace">Workspace — everyone in the installation</option>
+        </select>
+      </label>
+      <label class="f" id="c-audience-wrap">Shared with
+        <select id="c-team">
+          <option value="Platform">Team · Platform (codx-junior platform)</option>
+          <option value="Delivery">Team · Delivery (acme-web)</option>
+        </select>
+      </label>
+      <label class="f">Default reminder
+        <select id="c-rem">
+          <option value="-1">None</option>
+          <option value="0">At start</option>
+          <option value="5">5 min before</option>
+          <option value="10">10 min before</option>
+          <option value="30">30 min before</option>
+        </select>
+      </label>
+      <label class="checkbox"><input type="checkbox" id="c-visible" ${isNew || cal.visible ? "checked" : ""}> Visible</label>
+      <div class="err" id="c-err"></div>
+    </div>
+    <footer>
+      ${isNew ? "" : '<button class="btn danger" data-act="del" style="margin-right:auto">Delete calendar</button>'}
+      <button class="btn" data-act="close">Cancel</button>
+      <button class="btn primary" data-act="save">${isNew ? "Create" : "Save"}</button>
+    </footer>`, () => {
+    let color = isNew ? colors[0] : cal.color;
+    if (!isNew){
+      const def = (cal.default_reminders && cal.default_reminders[0]) ? cal.default_reminders[0].minutes_before : -1;
+      $("#c-rem").value = String(def);
+    }
+    if (!isNew){
+      $("#c-scope").value = cal.scope || "private";
+      if (cal.audience && cal.audience.name) $("#c-team").value = cal.audience.name;
+    }
+    const syncAudience = () => { $("#c-audience-wrap").hidden = $("#c-scope").value !== "team"; };
+    $("#c-scope").onchange = syncAudience;
+    syncAudience();
+    $("#c-swatches").querySelectorAll("button").forEach(b => b.onclick = () => {
+      color = b.dataset.color;
+      $("#c-swatches").querySelectorAll("button").forEach(x => x.classList.remove("on"));
+      b.classList.add("on");
+    });
+    document.querySelectorAll("#modal [data-act='close']").forEach(b => b.onclick = closeModal);
+    const del = $("#modal [data-act='del']");
+    if (del) del.onclick = () => {
+      const used = state.events.some(e => e.calendar_ids.includes(cal.id));
+      if (used){ $("#c-err").textContent = "This calendar still has events. Move or delete them first (409 calendar_in_use)."; return; }
+      state.calendars = state.calendars.filter(c => c.id !== cal.id);
+      closeModal(); save(); renderAll();
+    };
+    $("#modal [data-act='save']").onclick = () => {
+      const name = $("#c-name").value.trim();
+      if (!name){ $("#c-err").textContent = "A name is required."; return; }
+      const rem = parseInt($("#c-rem").value,10);
+      const visible = $("#c-visible").checked;
+      const defaults = rem >= 0 ? [{ channel:"popup", minutes_before:rem }] : [];
+      const scope = $("#c-scope").value;
+      const teamName = $("#c-team").value;
+      const patch = { name, color, visible, scope, default_reminders:defaults,
+        audience: scope === "team"
+          ? { kind:"team", name:teamName,
+              project: teamName === "Delivery" ? "acme-web" : "codx-junior-platform",
+              members:["alice","marta","jordi"] }
+          : null };
+      if (isNew){
+        state.calendars.push(Object.assign({ id:"cal_" + Math.random().toString(36).slice(2,8),
+          owner:"alice", read_only:false }, patch));
+        pushNotification({ kind:"system", title:"Calendar created",
+          body:`${name} · ${scope === "team" ? `team ${teamName}` : scope}` });
+      } else {
+        Object.assign(cal, patch);
+      }
+      closeModal(); save(); renderAll();
+    };
+  });
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   9. clock, now-line, navigation
+   ════════════════════════════════════════════════════════════════════════ */
+function updateClock(){
+  const d = new Date(state.now);
+  $("#sim-clock").textContent = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const play = $("#sim-play");
+  play.textContent = state.speed === 0 ? "▶" : "❚❚";
+}
+function updateNowLine(){
+  const now = new Date(state.now);
+  document.querySelectorAll(".nowline").forEach(n => {
+    const isToday = n.dataset.now === dateKey(now);
+    n.hidden = !isToday;
+    if (!isToday) return;
+    const minutes = now.getHours()*60 + now.getMinutes();
+    n.style.top = (minutes/60*44) + "px";
+  });
+}
+function tick(){
+  if (state.speed > 0){
+    state.now += 1000 * state.speed;
+    checkReminders(60*1000);
+  }
+  updateClock(); updateNowLine();
+}
+function nextReminder(){
+  const now = state.now;
+  const occs = occurrencesBetween(new Date(now - HOUR), new Date(now + 14*DAY), { includeHidden:true });
+  let best = null;
+  for (const occ of occs){
+    for (const r of remindersOf(occ.event, occ)){
+      const key = `${occ.event.id}|${isoLocal(occ.start)}|${r.minutes_before}`;
+      if (state.delivered[key]) continue;
+      const trig = occ.start.getTime() - (r.minutes_before||0)*MIN;
+      if (trig > now && (!best || trig < best)) best = trig;
+    }
+  }
+  if (best == null){
+    pushNotification({ kind:"system", title:"No upcoming reminders",
+      body:"Add a reminder to an event in the next 14 days." });
+    return;
+  }
+  state.now = best;
+  checkReminders(0);
+  updateClock(); updateNowLine();
+}
+
+function navigate(dir){
+  if (state.view === "month") state.cursor = addMonths(state.cursor, dir);
+  else if (state.view === "week") state.cursor = addDays(state.cursor, 7*dir);
+  else state.cursor = addDays(state.cursor, dir === 0 ? 0 : dir);
+  renderAll();
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   10. wiring
+   ════════════════════════════════════════════════════════════════════════ */
+function init(){
+  load();
+  renderAll();
+  updateClock();
+
+  $("#btn-today").onclick = () => { state.cursor = startOfDay(new Date()); renderAll(); };
+  $("#btn-prev").onclick = () => navigate(-1);
+  $("#btn-next").onclick = () => navigate(1);
+  $("#btn-new").onclick = () => openEventEditor(null);
+  $("#btn-create").onclick = () => openEventEditor(null);
+  $("#btn-add-cal").onclick = () => openCalendarEditor(null);
+  $("#btn-bell").onclick = (e) => { e.stopPropagation(); toggleNotif(); };
+  $("#sim-play").onclick = () => { state.speed = state.speed === 0 ? 60 : 0; updateClock(); };
+  $("#sim-next").onclick = nextReminder;
+  $("#sim-reset").onclick = () => { state.now = Date.now(); updateClock(); updateNowLine(); };
+  $("#btn-reset").onclick = () => {
+    localStorage.removeItem(STORE_KEY);
+    const fresh = seed();
+    state.calendars = fresh.calendars; state.events = fresh.events;
+    state.notifications = fresh.notifications; state.delivered = {}; state.snoozes = {};
+    state.cursor = startOfDay(new Date()); state.now = Date.now();
+    state.pfilter = [];
+    $("#toasts").innerHTML = "";   // delivered was cleared: drop the stale popup too
+    save(); renderAll(); updateClock();
+  };
+  document.querySelectorAll("#view-switch button").forEach(b => b.onclick = () => {
+    state.view = b.dataset.view; renderAll();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#notif-panel") && !e.target.closest("#btn-bell")) toggleNotif(false);
+    if (!e.target.closest("#detail")) closeDetail();
+  });
+  $("#backdrop").addEventListener("click", (e) => { if (e.target.id === "backdrop") closeModal(); });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("input,textarea,select")) return;
+    const k = e.key.toLowerCase();
+    if (k === "escape"){ closeModal(); closeDetail(); toggleNotif(false); }
+    else if (k === "n"){ e.preventDefault(); openEventEditor(null); }
+    else if (k === "t"){ state.cursor = startOfDay(new Date()); renderAll(); }
+    else if (k === "m"){ state.view = "month"; renderAll(); }
+    else if (k === "w"){ state.view = "week"; renderAll(); }
+    else if (k === "d"){ state.view = "day"; renderAll(); }
+    else if (k === "a"){ state.view = "agenda"; renderAll(); }
+    else if (k === "arrowleft"){ navigate(-1); }
+    else if (k === "arrowright"){ navigate(1); }
+  });
+
+  // Catch up on reminders that fired while the prototype was closed (analysis §7.2):
+  // anything older than MISSED_AFTER_MS lands in the centre, only fresh ones toast.
+  checkReminders(6*HOUR);
+  setInterval(tick, 1000);
+  updateNowLine();
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,6 +1,11 @@
 # Board-native orchestration — DSH-grade execution with codx-junior visibility
 
 > **Status:** implemented (v1) · **Code:** `api/codx/junior/orchestration/`
+> **Naming:** this is the runtime historically called the *harness*; it is NOT
+> the harness **session** (single-chat mode, `api/codx/junior/harness/sessions.py`
+> + `HarnessModeView`). Read
+> [`harness-and-orchestration.md`](harness-and-orchestration.md) before using the
+> word "harness" in code, docs or a UI label.
 > **Tools:** `orchestrator`, `delegate` · **Profile:** `orchestrator.profile`
 > **API:** `/api/orchestration` · **Worker:** `CODX_JUNIOR_API_BACKGROUND`
 > **Companion docs:** [`long-running-tasks.md`](long-running-tasks.md) (original
@@ -735,8 +740,12 @@ why the orchestration state is mirrored to the existing work model.
 1. Deploy the API and the background process with
    `CODX_JUNIOR_API_BACKGROUND=1` (or any non-empty value).
 2. Confirm the worker heartbeat: `GET /api/orchestration` → each run payload has
-   `worker.present: true` after the first tick; or inspect
-   `.codx/orchestration/worker.json`.
+   `worker.present: true` after the first tick, or `GET /api/harness/status` →
+   `worker`, `runtime_path` and `heartbeat_path`. The heartbeat lives in the
+   **runtime** folder, not in the project: `<runtime>/orchestration/worker.json`
+   (`<runtime>` = `codx.junior.runtime.runtime_dir`). A leftover
+   `.codx/orchestration/worker.json` is stale and must not be used to decide
+   whether the worker is alive.
 3. The `orchestrator` profile is a base profile (source tree), so it is
    available in every project. A project can override it by keeping a copy in
    `.codx/profiles/orchestrator/` (`orchestrator.profile` + `orchestrator.md`);

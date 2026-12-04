@@ -37,9 +37,7 @@ import ChatAttachment from '@/api/model/ChatAttachment.js'
         <!-- Thumbnail Container -->
         <div
           class="rounded-lg overflow-hidden border border-base-100 bg-base-100 flex items-center justify-center hover:border-primary transition-colors"
-          :class="isLarge
-            ? 'w-40 h-40 @lg/panel:w-56 @lg/panel:h-56'
-            : 'w-12 h-12'"
+          :class="thumbnailClass(attachment)"
         >
           <!-- Image Thumbnail -->
           <img
@@ -48,6 +46,18 @@ import ChatAttachment from '@/api/model/ChatAttachment.js'
             :alt="attachment.file_name"
             class="w-full h-full object-cover"
           />
+
+          <!-- Voice note script: the words themselves, not a TXT icon -->
+          <div
+            v-else-if="attachment.isVoiceTranscript()"
+            class="flex h-full w-full min-w-0 items-center gap-2 px-2 text-left"
+            data-ui="voice-transcript-chip"
+          >
+            <i class="fa-solid fa-align-left shrink-0 text-primary/70"></i>
+            <span class="min-w-0 flex-1 truncate text-[11px] leading-snug text-base-content/70">
+              {{ transcriptSnippet(attachment) }}
+            </span>
+          </div>
 
           <!-- File Icon Thumbnail (documents, audio notes, …) -->
           <div v-else class="w-full h-full bg-gradient-to-br from-base-200 to-base-300 flex flex-col items-center justify-center gap-1">
@@ -252,6 +262,17 @@ import ChatAttachment from '@/api/model/ChatAttachment.js'
       </template>
 
       <!-- Audio preview (voice notes / uploaded audio) -->
+      <!-- Voice note script: readable in place, no download needed. -->
+      <template v-else-if="currentAttachment.isVoiceTranscript()">
+        <div class="flex items-center gap-2">
+          <i class="fa-solid fa-align-left text-2xl text-primary"></i>
+          <span class="text-xs font-semibold uppercase tracking-wide text-base-content/50">Voice note script</span>
+        </div>
+        <p class="mt-2 max-h-56 w-full overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-base-200/60 p-3 text-left text-sm text-base-content/80">
+          {{ transcriptText(currentAttachment) }}
+        </p>
+      </template>
+
       <template v-else-if="currentAttachment.isAudio()">
         <div class="w-full bg-base-200/60 rounded-lg p-4 flex flex-col items-center gap-3">
           <i class="fa-solid fa-microphone-lines text-4xl text-primary"></i>
@@ -434,6 +455,24 @@ export default {
     this.endCrop()
   },
   methods: {
+    // Thumbnail box of one attachment. A voice note script is a text chip, so it
+    // needs room for its words instead of a square icon.
+    thumbnailClass(attachment) {
+      if (attachment?.isVoiceTranscript?.()) {
+        return this.isLarge ? 'w-56 h-28' : 'w-56 h-12'
+      }
+      return this.isLarge ? 'w-40 h-40 @lg/panel:w-56 @lg/panel:h-56' : 'w-12 h-12'
+    },
+    // Decoded script of a voice note (empty when it cannot be read).
+    transcriptText(attachment) {
+      return String(attachment?.getTextContent?.() || '').trim()
+    },
+    // First words of the script, on a single line, for the chip.
+    transcriptSnippet(attachment) {
+      const text = this.transcriptText(attachment).replace(/\s+/g, ' ').trim()
+      if (!text) return 'Empty script'
+      return text.length > 120 ? `${text.slice(0, 120)}…` : text
+    },
     openPreview(idx) {
       this.onThumbLeave()
       this.selectedIndex = idx

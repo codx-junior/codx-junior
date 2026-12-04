@@ -26,6 +26,7 @@ handlers resolve it with ``manager.get_runtime(session)``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import time

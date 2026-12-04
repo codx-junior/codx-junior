@@ -458,3 +458,39 @@ def test_interrupt_hides_an_empty_partial(tmp_path, chat):
     stored = session.manager.chats["chat-1"].messages[-1]
     assert stored.hide is True
     assert stored.meta_data[VOICE_INTERRUPTION_KEY]["reason"] == "user_spoke"
+
+
+# ---------------------------------------------------------------------------
+# Profile resolution of a turn
+# ---------------------------------------------------------------------------
+
+
+def test_the_requested_profile_takes_precedence_when_it_exists(tmp_path, chat):
+    service, _voice_session, _session, _ai = make_service(
+        tmp_path, chat, profiles=[FakeProfile("analyst"), FakeProfile("Canvas")]
+    )
+
+    names = [profile.name for profile in service._profiles(chat, "Canvas")]
+
+    assert names == ["Canvas", "analyst"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_requested_profile_keeps_the_chat_profile(tmp_path, chat):
+    """A pinned profile this project cannot resolve must not kill the turn.
+
+    Regression: a call started in a chat pinned to ``Canvas`` — a profile that
+    only exists in another project, or one renamed/deleted since — failed every
+    turn with ``profile 'Canvas' not found``, which the voice overlay spoke to
+    the user as "Something went wrong".
+    """
+    service, voice_session, _session, ai = make_service(tmp_path, chat)
+
+    response = await service.reply(
+        voice_session.session_id,
+        VoiceConversationRequest(text="show me the tasks board", profile="Canvas"),
+    )
+
+    assert ai.calls, "the turn must still reach the model"
+    assert response["profile"] == "analyst"
+    assert response["message"]["profiles"] == ["analyst"]

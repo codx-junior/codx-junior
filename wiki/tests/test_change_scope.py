@@ -27,7 +27,7 @@ ENVELOPE = """
 Applied the fix:
 
 <file_change path="./.vitepress/config.mts" language="mts" change_type="update" encoding="text">
-import { curateSidebar } from '../scripts/sidebar-curation.mjs';
+import { curateSidebar } from '../scripts/sidebar_curation.mjs';
 <file_change/>
 
 <file_change path="tests/test_change_scope.py" language="python" change_type="new" encoding="text">

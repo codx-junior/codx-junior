@@ -645,6 +645,44 @@ class ChatPromptBuilder:
         )
 
     @staticmethod
+    def _not_inline_note(media_type: str, file_name: str) -> str:
+        """
+        Describe an attachment that is NOT sent as an ``image_url`` part.
+
+        A voice note is the reason this exists. Providers cannot decode audio,
+        so the note used to read "``audio/webm`` is not an image": the
+        assistant knew a note existed but never what was said. The composer
+        stores the transcription next to the recording (see
+        :mod:`codx.junior.chat.voice_notes`), so the note names the script and
+        the tool that reads it and the MODEL decides whether to call it.
+
+        :param media_type: Normalised MIME type of the attachment.
+        :param file_name: Stored file name of the attachment.
+        :return: Text appended to the attachment line of the text block.
+        """
+        from codx.junior.chat.voice_notes import (
+            CHAT_ATTACHMENT_TOOL,
+            TRANSCRIPT_MEDIA_TYPES,
+            transcript_name_for,
+        )
+
+        if (media_type or "").startswith("audio/"):
+            transcript = transcript_name_for(file_name)
+            return (
+                "voice note audio, not sent inline (no provider decodes audio); "
+                f"its transcript is attached as {transcript} — read it with the "
+                f"`{CHAT_ATTACHMENT_TOOL}` tool when the answer depends on what "
+                "was said"
+            )
+        if media_type in TRANSCRIPT_MEDIA_TYPES:
+            return (
+                "text attachment, not sent inline — read it with the "
+                f"`{CHAT_ATTACHMENT_TOOL}` tool "
+                f'(action="read", file_name="{file_name}")'
+            )
+        return f"not sent to the model ({media_type} is not an image)"
+
+    @staticmethod
     def _cache_store(cache: Dict[str, Any], key: str, value: Any) -> None:
         """Store *value* in *cache*, evicting the oldest entry when full."""
         if key not in cache and len(cache) >= _IMAGE_CACHE_MAX_ENTRIES:
@@ -900,7 +938,7 @@ class ChatPromptBuilder:
         # The BYTES decide, not the metadata: see :func:`sniff_image_format`.
         detected_format = sniff_image_format(payload)
         if not media_type.startswith("image/") and not detected_format:
-            prepared["note"] = f"not sent to the model ({media_type} is not an image)"
+            prepared["note"] = cls._not_inline_note(media_type, file_name)
             return prepared
 
         notes = []
@@ -1098,6 +1136,29 @@ class ChatPromptBuilder:
                 f"- [{prepared['item']['label']}] {prepared['file_name']} "
                 f"({prepared['media_type']}, {prepared['size_kb']} KB) — "
                 f"{prepared['note']}"
+            )
+
+        # Voice notes: name the pair explicitly so the model knows the audio has
+        # a script it can read on demand (the payload is never inlined).
+        from codx.junior.chat.voice_notes import (
+            CHAT_ATTACHMENT_TOOL,
+            pair_transcripts,
+        )
+
+        pairs = pair_transcripts([
+            prepared["item"].get("attachment")
+            for prepared in prepared_items
+            if isinstance(prepared.get("item"), dict)
+        ])
+        if pairs:
+            lines.append("")
+            lines.append("Voice notes (audio + its script):")
+            for audio, transcript in pairs.items():
+                lines.append(f"- {audio} → transcript {transcript}")
+            lines.append(
+                f"Read a script with the `{CHAT_ATTACHMENT_TOOL}` tool "
+                '(action="read", file_name="<transcript file name>") when the '
+                "answer depends on what was said; ignore it otherwise."
             )
         return "\n".join(lines)
 

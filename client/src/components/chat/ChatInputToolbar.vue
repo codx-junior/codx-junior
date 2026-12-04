@@ -63,8 +63,9 @@ import ProjectDetailt from '../ProjectDetailt.vue'
       <div class="flex gap-2 items-center justify-end" v-if="layout.showActions">
         <!-- Voice note recorder.
              Kept outside the edit/normal branches so an ongoing recording is
-             always visible and cancellable. The recording itself is owned by
-             ChatInputBox, which emits the resulting audio file as an attachment. -->
+             always visible and cancellable. The recording itself is owned by the
+             VOICE ASSISTANT (store/voice.js), which records the audio, writes the
+             script and hands the composer the two files to upload. -->
         <template v-if="isRecording">
           <span
             class="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-error/10 text-error text-xs font-medium tabular-nums"
@@ -94,11 +95,13 @@ import ProjectDetailt from '../ProjectDetailt.vue'
 
         <!-- Start recording.
              Lives outside the edit/normal branches: an audio note can be recorded
-             both when composing a new message and when editing an existing one. -->
+             both when composing a new message and when editing an existing one.
+             The click asks the assistant to take the note; it never records on its
+             own, so the script and the audio always come from the same flow. -->
         <button
           class="btn btn-sm btn-circle tooltip"
-          data-tip="Record a voice note"
-          aria-label="Record a voice note"
+          data-tip="Take a voice note with the assistant"
+          aria-label="Take a voice note with the assistant"
           :disabled="waiting || readOnly"
           v-if="!isRecording"
           @click="$emit('start-voice-note')"
@@ -296,7 +299,7 @@ export default {
     // detect when the message overrides the chat's project.
     project: { type: Object, default: null },
     chatProject: { type: Object, default: null },
-    // ── Voice note recorder (state owned by ChatInputBox) ──
+    // ── Voice note recorder (state owned by the voice assistant) ──
     isRecording: { type: Boolean, default: false },
     recordingLabel: { type: String, default: '' }
   },

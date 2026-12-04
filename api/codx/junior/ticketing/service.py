@@ -86,12 +86,18 @@ from codx.junior.ticketing.model import (
     TICKET_SIDE_TARGET,
     TICKET_SOURCE_STATUSES,
     TICKET_STATUSES,
+    TICKET_NOTIFY_COMMENT,
+    TICKET_NOTIFY_NONE,
+    TICKET_NOTIFY_RESUME,
     TICKET_STATUS_ABANDONED,
     TICKET_STATUS_ACCEPTED,
+    TICKET_STATUS_DECLINED,
+    TICKET_STATUS_DONE,
     TICKET_STATUS_OPEN,
     TICKET_TARGET_STATUSES,
     TICKET_TERMINAL_STATUSES,
     TicketAutonomy,
+    TicketNotify,
     TicketRecord,
     can_transition,
     column_for_status,
@@ -843,6 +849,11 @@ class TicketService:
         content: Optional[str] = None,
         autonomous: bool = False,
         autonomy_profile: Optional[str] = None,
+        notify_mode: Optional[str] = None,
+        notify_statuses: Optional[List[str]] = None,
+        notify_chat: Optional[str] = None,
+        notify_note: Optional[str] = None,
+        notify_wake_at: Optional[str] = None,
         auto_accept: bool = False,
         source_project_id: Optional[str] = None,
         source_project_name: Optional[str] = None,
@@ -871,6 +882,15 @@ class TicketService:
                 target still owns the validation gate; this only enables the
                 queue so the worker picks it up.
             autonomy_profile: Optional profile (agent) hint for the run.
+            notify_mode: How the requester wants to be told the ticket moved:
+                ``none`` (default), ``comment`` or ``resume``.
+            notify_statuses: Statuses that fire the notification (default
+                ``done`` + ``declined``).
+            notify_chat: Task/chat of THIS project the outcome is delivered to
+                (required by ``comment``/``resume``).
+            notify_note: Extra context sent with the outcome.
+            notify_wake_at: Alarm clock set on the task for ``resume`` (ISO or a
+                relative expression such as ``+0``); empty means "now".
             auto_accept: Let the autonomous runtime accept the ticket on its
                 first run. Defaults to False: the target project accepts the
                 request (card move or `ticket_autonomy` enable/queue) before any
@@ -921,6 +941,30 @@ class TicketService:
         )
         target_name = _clean(getattr(target_settings, "project_name", "")) or target_project_id
 
+        # ── Isolation: the requester may only ASK ──────────────────────────
+        # A ticket is a REQUEST, so it cannot configure the target project: the
+        # profiles it names are recorded as a suggestion (never applied to
+        # ``Chat.profiles``, which the target owns) and the files it names must
+        # live inside the target project.
+        requested_profiles = [
+            _clean(profile) for profile in (profiles or []) if _clean(profile)
+        ]
+        safe_files = self._target_files(target_settings, files)
+
+        # The notification contract is declared HERE, by the requester; the
+        # target records the delivery and the requester consumes it inside its
+        # own project. Neither side writes the other's control plane.
+        notify = TicketNotify(
+            mode=notify_mode or TICKET_NOTIFY_NONE,
+            statuses=list(notify_statuses or []),
+            chat_id=notify_chat,
+            note=notify_note,
+            wake_at=notify_wake_at,
+            requested_by=self.user,
+        ).normalized()
+        if not notify.active:
+            notify = None
+
         chat_id = None
         ticket = ChatTicket(
             source_project_id=source_project_id,
@@ -931,6 +975,8 @@ class TicketService:
             kind=resolved_kind,
             reference=_clean(reference) or None,
             requested_by=self.user,
+            requested_profiles=requested_profiles,
+            notify=notify,
         )
         # The ticket id is the chat id: one identity, usable as a chat id.
         chat_id = str(uuid.uuid4())
@@ -986,9 +1032,9 @@ class TicketService:
             project_id=target_project_id,
             owner_project_id=target_project_id,
             priority=_clean(priority) or None,
-            profiles=[_clean(profile) for profile in (profiles or []) if _clean(profile)],
+            profiles=[],
             tags=[_clean(tag) for tag in (tags or []) if _clean(tag)],
-            file_list=[_clean(path) for path in (files or []) if _clean(path)],
+            file_list=safe_files,
             assignees=[_clean(user) for user in (assignees or []) if _clean(user)],
             ticket=ticket,
             messages=[message],
@@ -1106,6 +1152,9 @@ class TicketService:
                 from_status=previous,
                 status=wanted_status,
             )
+            # The requester asked to be told: record the delivery on the ticket
+            # so it can be consumed in the requester's own project.
+            self._deliver_notification(ticket, wanted_status)
             changed = True
 
         wanted_kind = normalize_kind(kind)
@@ -1287,6 +1336,7 @@ class TicketService:
                 status=TICKET_STATUS_ACCEPTED,
             )
         ticket.autonomy = autonomy
+        self._deliver_notification(ticket, ticket.status)
 
         chat.messages.append(
             Message(
@@ -1420,6 +1470,391 @@ class TicketService:
         ):
             return
         self.upsert_ledger(TicketRecord.from_chat(chat, direction=TICKET_SIDE_SOURCE))
+
+    # ------------------------------------------------------------------
+    # Requester notifications (the ticket is done / declined / abandoned)
+    # ------------------------------------------------------------------
+
+    def _target_files(
+        self, target_settings: "CODXJuniorSettings", files: Optional[List[str]]
+    ) -> List[str]:
+        """
+        Keep only the files a ticket is allowed to point at.
+
+        Isolation: a ticket is a REQUEST, so it may name files of the TARGET
+        project, never a path outside it (an absolute path, a ``..`` escape or
+        a folder of another project). A requester that tries is refused instead
+        of silently aiming the target's agent at a file the target does not
+        own.
+
+        Args:
+            target_settings: Settings of the project that receives the ticket.
+            files: Paths the requester sent.
+
+        Returns:
+            The cleaned, project-relative paths.
+
+        Raises:
+            TicketError: When a path is absolute or escapes the target project.
+        """
+        root = os.path.abspath(getattr(target_settings, "abs_project_path", "") or "")
+        name = (
+            _clean(getattr(target_settings, "project_name", ""))
+            or _clean(getattr(target_settings, "project_id", ""))
+            or "the target project"
+        )
+        safe: List[str] = []
+        for raw in files or []:
+            path = _clean(raw)
+            if not path:
+                continue
+            if os.path.isabs(path) or path.startswith("~"):
+                raise TicketError(
+                    f"'{path}' is an absolute path: a ticket may only refer to "
+                    f"files inside '{name}' (project-relative paths)"
+                )
+            resolved = os.path.normpath(os.path.join(root, path))
+            if root and not (resolved == root or resolved.startswith(root + os.sep)):
+                raise TicketError(
+                    f"'{path}' escapes '{name}': a ticket may only refer to files "
+                    "inside the target project"
+                )
+            safe.append(path.replace(os.sep, "/"))
+        return safe
+
+    def _deliver_notification(
+        self, ticket: ChatTicket, status: Optional[str]
+    ) -> bool:
+        """
+        Record on the ticket that *status* fired the requester's notification.
+
+        The delivery is recorded ON THE TICKET (the chat the target owns), which
+        is the only document both projects share: the requester then reads it
+        and applies the outcome inside its own project. Idempotent.
+
+        Args:
+            ticket: The ticket that just changed status.
+            status: The new status.
+
+        Returns:
+            ``True`` when a notification was delivered by this call.
+        """
+        notify = getattr(ticket, "notify", None)
+        if notify is None or not notify.active or not notify.watches(status):
+            return False
+        if notify.delivered_at:
+            return False
+        notify.mark_delivered(status)
+        ticket.append_event(
+            action=TICKET_ACTION_UPDATED,
+            project_id=_clean(getattr(self.settings, "project_id", "")) or None,
+            project_name=_clean(getattr(self.settings, "project_name", "")) or None,
+            user=self.user,
+            note=(
+                f"requester notification delivered ({notify.mode} on "
+                f"{notify.delivered_status})"
+            ),
+            status=notify.delivered_status,
+        )
+        return True
+
+    def _notification_payload(
+        self, chat: Chat, ticket: ChatTicket, notify: TicketNotify
+    ) -> Dict[str, Any]:
+        """
+        Build the dict a requester reads about one ticket notification.
+
+        Args:
+            chat: The ticket chat.
+            ticket: Its ticketing block.
+            notify: Its notification contract.
+
+        Returns:
+            The payload returned by :meth:`notifications` / :meth:`acknowledge`.
+        """
+        return {
+            "ticket_id": ticket.id,
+            "chat_id": chat.id,
+            "name": chat.name,
+            "kind": ticket.kind,
+            "status": ticket.status,
+            "priority": chat.priority,
+            "reference": ticket.reference,
+            "target_project_id": ticket.target_project_id,
+            "target_project_name": ticket.target_project_name,
+            "notify_mode": notify.mode,
+            "notify_statuses": list(notify.statuses),
+            "notify_chat_id": notify.chat_id,
+            "notify_note": notify.note,
+            "delivered_status": notify.delivered_status or ticket.status,
+            "delivered_at": notify.delivered_at or ticket.updated_at,
+            "acknowledged_at": notify.acknowledged_at,
+            "acknowledged_by": notify.acknowledged_by,
+            "pending": not notify.acknowledged_at,
+        }
+
+    def notifications(
+        self,
+        ticket_id: Optional[str] = None,
+        include_acknowledged: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """
+        Return the notifications waiting for THIS project (the requester).
+
+        A notification exists when the ticket carries a contract declared by the
+        requester and its current status is one of the watched ones. It is read
+        from the ticket chat, so it is correct whether the target used a tool or
+        dragged the card on its board.
+
+        Args:
+            ticket_id: Only this ticket (default: every ticket in the ledger).
+            include_acknowledged: Also return the ones already consumed.
+
+        Returns:
+            One payload per notification (see :meth:`_notification_payload`).
+        """
+        wanted_ids: List[str] = []
+        first = _clean(ticket_id)
+        if first:
+            wanted_ids = [first]
+        else:
+            for entry in self.load_ledger() or []:
+                candidate = _clean(entry.get("ticket_id")) if isinstance(entry, dict) else ""
+                if candidate and candidate not in wanted_ids:
+                    wanted_ids.append(candidate)
+
+        found: List[Dict[str, Any]] = []
+        for wanted in wanted_ids:
+            chat, manager, _target = self._resolve_ticket_chat(wanted)
+            if chat is None or manager is None:
+                continue
+            try:
+                side = self._assert_may_access(chat, manager)
+            except TicketError:
+                continue
+            if side != TICKET_SIDE_SOURCE:
+                continue
+            ticket = getattr(chat, "ticket", None)
+            notify = getattr(ticket, "notify", None) if ticket is not None else None
+            if notify is None or not notify.active:
+                continue
+            self._sync_status_from_column(chat=chat, manager=manager)
+            if not (notify.watches(ticket.status) or notify.delivered_at):
+                continue
+            if notify.acknowledged_at and not include_acknowledged:
+                continue
+            found.append(self._notification_payload(chat=chat, ticket=ticket, notify=notify))
+        return found
+
+    def acknowledge(
+        self,
+        ticket_id: str,
+        by: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Consume a ticket notification and continue the requester's own work.
+
+        Only the REQUESTER acknowledges: the outcome is applied inside its own
+        project (a message on the linked task, the task put back to ``todo`` and
+        its ``wake_at`` armed), so the target never touches another project's
+        control plane. The acknowledgement itself is recorded on the ticket, so
+        both sides see it.
+
+        Args:
+            ticket_id: Ticket id (== chat id).
+            by: Who consumed it (defaults to the service user).
+            note: Extra context posted with the outcome.
+
+        Returns:
+            The notification payload plus ``applied`` and
+            ``already_acknowledged``.
+
+        Raises:
+            TicketError: When the ticket is missing, the caller is not the
+                requester, there is no contract or nothing fired yet.
+        """
+        chat, manager, _target = self._resolve_ticket_chat(ticket_id)
+        if chat is None or manager is None:
+            raise TicketError(f"ticket '{_clean(ticket_id)}' not found")
+        side = self._assert_may_access(chat, manager)
+        if side != TICKET_SIDE_SOURCE:
+            raise TicketError(
+                "only the requesting project can acknowledge a ticket "
+                "notification; the target project owns the queue"
+            )
+        ticket = getattr(chat, "ticket", None)
+        notify = getattr(ticket, "notify", None) if ticket is not None else None
+        if notify is None or not notify.active:
+            raise TicketError(f"ticket '{ticket.id}' has no notification contract")
+        self._sync_status_from_column(chat=chat, manager=manager)
+
+        if notify.acknowledged_at:
+            payload = self._notification_payload(chat=chat, ticket=ticket, notify=notify)
+            payload["applied"] = []
+            payload["already_acknowledged"] = True
+            return payload
+        if not notify.watches(ticket.status):
+            raise TicketError(
+                f"ticket '{ticket.id}' is '{ticket.status}': there is nothing to "
+                f"notify yet (watching {', '.join(notify.statuses)})"
+            )
+
+        applied = self._apply_continuation(ticket=ticket, notify=notify, note=note)
+        who = _clean(by) or _clean(self.user) or None
+        notify.mark_acknowledged(by=who)
+        ticket.append_event(
+            action=TICKET_ACTION_COMMENTED,
+            project_id=_clean(getattr(self.settings, "project_id", "")) or None,
+            project_name=_clean(getattr(self.settings, "project_name", "")) or None,
+            user=who,
+            note=f"notification acknowledged ({ticket.status})",
+            status=ticket.status,
+        )
+        manager.save_chat(chat=chat)
+        self.upsert_ledger(TicketRecord.from_chat(chat, direction=TICKET_SIDE_SOURCE))
+
+        payload = self._notification_payload(chat=chat, ticket=ticket, notify=notify)
+        payload["applied"] = applied
+        payload["already_acknowledged"] = False
+        logger.info(
+            "ticketing: notification of '%s' acknowledged by '%s' (%s)",
+            ticket.id,
+            who,
+            ", ".join(applied) or "nothing to apply",
+        )
+        return payload
+
+    def sweep_notifications(
+        self,
+        by: Optional[str] = None,
+        note: Optional[str] = None,
+        modes: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Consume the notifications that can continue on their own.
+
+        A ``resume`` contract exists to put a waiting task back to work, so
+        nobody has to ask: the ticket worker calls this method on every tick of
+        the project. ``comment`` contracts are left alone — they are meant to be
+        read by a human — and a contract already acknowledged is never applied
+        twice (:meth:`acknowledge` is idempotent).
+
+        Args:
+            by: Who consumes them (defaults to ``ticketing-sweep``).
+            note: Extra context posted with every outcome.
+            modes: Contract modes to consume (default: ``resume`` only).
+
+        Returns:
+            One payload per notification consumed by this call.
+        """
+        wanted = [
+            _clean(mode)
+            for mode in (modes if modes is not None else [TICKET_NOTIFY_RESUME])
+            if _clean(mode)
+        ]
+        if not wanted:
+            return []
+        actor = _clean(by) or "ticketing-sweep"
+        applied: List[Dict[str, Any]] = []
+        for notification in self.notifications():
+            ticket_id = _clean(notification.get("ticket_id"))
+            if not ticket_id:
+                continue
+            if _clean(notification.get("notify_mode")) not in wanted:
+                continue
+            try:
+                applied.append(
+                    self.acknowledge(ticket_id=ticket_id, by=actor, note=note)
+                )
+            except TicketError as ex:
+                # A ticket consumed meanwhile, or a contract that no longer
+                # fires, must never break the sweep of the others.
+                logger.warning(
+                    "ticketing: cannot acknowledge notification of '%s': %s",
+                    ticket_id,
+                    ex,
+                )
+        if applied:
+            logger.info(
+                "ticketing: %d ticket notification(s) auto-acknowledged by '%s'",
+                len(applied),
+                actor,
+            )
+        return applied
+
+    def _apply_continuation(
+        self,
+        ticket: ChatTicket,
+        notify: TicketNotify,
+        note: Optional[str] = None,
+    ) -> List[str]:
+        """
+        Apply the outcome of *ticket* inside the REQUESTER's own project.
+
+        Args:
+            ticket: The ticket that fired the notification.
+            notify: Its notification contract.
+            note: Extra context posted with the outcome.
+
+        Returns:
+            One line per action applied (empty when there was nothing to do).
+        """
+        applied: List[str] = []
+        if notify.mode == TICKET_NOTIFY_NONE:
+            return applied
+
+        target_name = (
+            ticket.target_project_name or ticket.target_project_id or "the target"
+        )
+        outcome = {
+            TICKET_STATUS_DONE: "delivered",
+            TICKET_STATUS_DECLINED: "declined by the target",
+            TICKET_STATUS_ACCEPTED: "accepted by the target",
+            TICKET_STATUS_ABANDONED: "withdrawn",
+        }.get(ticket.status, ticket.status)
+        lines = [
+            f"Ticket `{ticket.id}` ({ticket.kind}) on **{target_name}** is **{outcome}**.",
+        ]
+        if _clean(note):
+            lines.append(_clean(note))
+        if _clean(notify.note):
+            lines.append(_clean(notify.note))
+        text = "\n".join(lines)
+
+        chat_id = _clean(notify.chat_id)
+        if not chat_id:
+            return applied
+
+        manager = self.own_manager()
+        linked = manager.find_by_id(chat_id)
+        if linked is None:
+            applied.append(f"linked task '{chat_id}' not found in this project")
+            return applied
+
+        linked.messages.append(
+            Message(
+                doc_id=str(uuid.uuid4()),
+                role="user",
+                content=text,
+                user=_clean(self.user) or None,
+                project_id=linked.project_id,
+                created_at=now_iso(),
+                updated_at=now_iso(),
+                done=True,
+            )
+        )
+        applied.append(f"outcome posted to task '{chat_id}'")
+
+        if notify.mode == TICKET_NOTIFY_RESUME:
+            if _clean(linked.status) in ("onhold", "rejected"):
+                linked.status = "todo"
+                applied.append(f"task '{chat_id}' moved back to todo")
+            linked.wake_at = _clean(notify.wake_at) or now_iso()
+            applied.append(f"task '{chat_id}' scheduled at {linked.wake_at}")
+
+        manager.save_chat(chat=linked)
+        return applied
 
     # ------------------------------------------------------------------
     # Query

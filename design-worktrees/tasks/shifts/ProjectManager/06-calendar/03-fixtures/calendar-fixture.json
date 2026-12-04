@@ -1,0 +1,628 @@
+{
+  "$comment": [
+    "Canonical demo/test dataset for the calendar manager (design/06-calendar/01-analysis.md).",
+    "Times are UTC ISO-8601 (suffix Z). The demo project timezone is Europe/Madrid (UTC+1 in February),",
+    "so a 10:00 local event is stored as 09:00Z. The client only formats; the server expands recurrences.",
+    "Task/run/meet entries are NOT events: they are the source rows the 'codx-junior' system calendar",
+    "projects into occurrences (analysis §6). They are listed here so API tests can build the projection",
+    "without a board fixture.",
+    "Fixed anchor week: Monday 2026-02-09 .. Sunday 2026-02-15."
+  ],
+
+  "$comment_decisions": [
+    "D1 — the calendar store is GLOBAL (installation-wide), not per project: one agenda, many projects.",
+    "     Calendars carry no project; EVENTS and projected items carry project_id and the UI filters on it.",
+    "D2 — calendars are private (one owner) or group/team (audience) or workspace (everybody).",
+    "D3 — the calendar MAY schedule a meet ahead of time: Meet.scheduled_start/scheduled_end are the",
+    "     durable record (MeetManager is in-memory only).",
+    "D4 — no Google Calendar integration. It is a design reference only; §10 is deferred, not planned."
+  ],
+
+  "version": 2,
+  "timezone": "Europe/Madrid",
+  "anchor": "2026-02-09T00:00:00Z",
+
+  "$comment_viewers": [
+    "Users used by the visibility assertions. 'alice' owns the private calendars,",
+    "'marta' is a writer of the platform team, 'jordi' only a reader, 'bob' belongs to nothing."
+  ],
+  "viewers": ["alice", "marta", "jordi", "bob"],
+
+  "calendars": [
+    {
+      "id": "cal_work",
+      "name": "Work",
+      "color": "#CC0099",
+      "description": "Project delivery and internal meetings",
+      "scope": "private",
+      "owner": "alice",
+      "audience": null,
+      "provider": "local",
+      "timezone": "Europe/Madrid",
+      "read_only": false,
+      "visible": true,
+      "order": 0,
+      "default_reminders": [{ "channel": "popup", "minutes_before": 10 }],
+      "members": [{ "user": "alice", "role": "owner" }]
+    },
+    {
+      "id": "cal_personal",
+      "name": "Personal",
+      "color": "#4696DC",
+      "description": "",
+      "scope": "private",
+      "owner": "alice",
+      "audience": null,
+      "provider": "local",
+      "timezone": "Europe/Madrid",
+      "read_only": false,
+      "visible": true,
+      "order": 1,
+      "default_reminders": [{ "channel": "popup", "minutes_before": 30 }],
+      "members": [{ "user": "alice", "role": "owner" }]
+    },
+    {
+      "id": "cal_team",
+      "name": "Team — Platform",
+      "color": "#3CB450",
+      "description": "Shared with the platform team",
+      "scope": "team",
+      "owner": "alice",
+      "audience": {
+        "kind": "team",
+        "project": "codx-junior-platform",
+        "name": "Platform",
+        "members": ["alice", "marta", "jordi"]
+      },
+      "provider": "local",
+      "timezone": "Europe/Madrid",
+      "read_only": false,
+      "visible": true,
+      "order": 2,
+      "default_reminders": [{ "channel": "popup", "minutes_before": 10 }],
+      "members": [
+        { "user": "alice", "role": "owner" },
+        { "user": "marta", "role": "writer" },
+        { "user": "jordi", "role": "reader" }
+      ]
+    },
+    {
+      "id": "cal_allhands",
+      "name": "All hands",
+      "color": "#14B8A6",
+      "description": "Installation-wide announcements (scope workspace)",
+      "scope": "workspace",
+      "owner": "admin",
+      "audience": { "kind": "workspace", "name": "codx-junior" },
+      "provider": "local",
+      "timezone": "Europe/Madrid",
+      "read_only": false,
+      "visible": true,
+      "order": 3,
+      "default_reminders": [{ "channel": "popup", "minutes_before": 15 }],
+      "members": [{ "user": "admin", "role": "owner" }]
+    },
+    {
+      "id": "cal_codx",
+      "name": "codx-junior",
+      "color": "#FFB428",
+      "description": "Virtual calendar: tasks, orchestration runs and meets from EVERY project. Read-only.",
+      "scope": "system",
+      "owner": null,
+      "audience": { "kind": "workspace", "name": "codx-junior" },
+      "provider": "local",
+      "timezone": "Europe/Madrid",
+      "read_only": true,
+      "visible": true,
+      "order": 90,
+      "default_reminders": [],
+      "members": []
+    },
+    {
+      "id": "cal_ics_holidays",
+      "name": "Holidays (ICS)",
+      "color": "#7C5CFF",
+      "description": "Subscribed feed",
+      "scope": "external",
+      "owner": null,
+      "audience": { "kind": "workspace", "name": "codx-junior" },
+      "provider": "ics",
+      "timezone": "Europe/Madrid",
+      "read_only": true,
+      "visible": false,
+      "order": 100,
+      "default_reminders": [],
+      "members": [],
+      "sync": {
+        "feed_url": "https://example.com/holidays-es.ics",
+        "last_sync_at": "2026-02-01T06:00:00Z",
+        "etag": "W/\"9f2a\""
+      }
+    }
+  ],
+
+  "events": [
+    {
+      "id": "evt_standup",
+      "calendar_ids": ["cal_team", "cal_work"],
+      "project_id": "codx-junior-platform",
+      "title": "Daily standup",
+      "description": "",
+      "location": "Meet · platform",
+      "start": "2026-02-02T08:15:00Z",
+      "end": "2026-02-02T08:30:00Z",
+      "all_day": false,
+      "timezone": "Europe/Madrid",
+      "recurrence": {
+        "rrule": "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR;UNTIL=20260331T235959Z",
+        "exdates": [],
+        "overrides": {
+          "2026-02-11T08:15:00Z": {
+            "start": "2026-02-11T10:00:00Z",
+            "end": "2026-02-11T10:15:00Z",
+            "title": "Daily standup (moved)"
+          }
+        }
+      },
+      "reminders": [{ "channel": "popup", "minutes_before": 5 }],
+      "status": "confirmed",
+      "visibility": "default",
+      "source": "meet",
+      "refs": { "meet_id": "9f2a41c7" },
+      "guests": ["marta", "jordi"],
+      "created_by": "alice",
+      "created_at": "2026-01-28T09:00:00Z",
+      "updated_at": "2026-02-02T08:00:00Z",
+      "revision": 3
+    },
+    {
+      "id": "evt_spec_review",
+      "calendar_ids": ["cal_work"],
+      "project_id": "codx-junior-platform",
+      "title": "Spec review — calendar manager",
+      "description": "Walk through storage (§4) and reminders (§7) before M0.",
+      "location": "Meet /meet/9f2a41c7",
+      "start": "2026-02-09T09:00:00Z",
+      "end": "2026-02-09T10:00:00Z",
+      "all_day": false,
+      "timezone": "Europe/Madrid",
+      "recurrence": null,
+      "reminders": [
+        { "channel": "popup", "minutes_before": 15 },
+        { "channel": "popup", "minutes_before": 0 }
+      ],
+      "status": "confirmed",
+      "visibility": "default",
+      "source": "native",
+      "refs": {},
+      "guests": ["marta"],
+      "created_by": "alice",
+      "created_at": "2026-02-03T10:12:00Z",
+      "updated_at": "2026-02-03T10:12:00Z",
+      "revision": 1
+    },
+    {
+      "id": "evt_one_on_one",
+      "calendar_ids": ["cal_work", "cal_personal"],
+      "project_id": null,
+      "title": "1:1 with Marta",
+      "description": "Growth plan and Q2 goals.",
+      "location": "",
+      "start": "2026-02-11T11:00:00Z",
+      "end": "2026-02-11T11:30:00Z",
+      "all_day": false,
+      "timezone": "Europe/Madrid",
+      "recurrence": null,
+      "reminders": [{ "channel": "popup", "minutes_before": 10 }],
+      "status": "confirmed",
+      "visibility": "private",
+      "source": "native",
+      "refs": {},
+      "guests": ["marta"],
+      "created_by": "alice",
+      "created_at": "2026-02-04T15:00:00Z",
+      "updated_at": "2026-02-04T15:00:00Z",
+      "revision": 1
+    },
+    {
+      "id": "evt_retro",
+      "calendar_ids": ["cal_team"],
+      "project_id": "codx-junior-platform",
+      "title": "Team retro",
+      "description": "",
+      "location": "",
+      "start": "2026-02-13T14:00:00Z",
+      "end": "2026-02-13T15:00:00Z",
+      "all_day": false,
+      "timezone": "Europe/Madrid",
+      "recurrence": {
+        "rrule": "FREQ=MONTHLY;INTERVAL=1;UNTIL=20260801T000000Z",
+        "exdates": [],
+        "overrides": {}
+      },
+      "reminders": [{ "channel": "popup", "minutes_before": 10 }],
+      "status": "confirmed",
+      "visibility": "default",
+      "source": "native",
+      "refs": {},
+      "guests": ["marta", "jordi", "ana"],
+      "created_by": "marta",
+      "created_at": "2026-01-30T11:00:00Z",
+      "updated_at": "2026-01-30T11:00:00Z",
+      "revision": 1
+    },
+    {
+      "id": "evt_flight",
+      "calendar_ids": ["cal_personal"],
+      "project_id": null,
+      "title": "Flight to Lisbon",
+      "description": "",
+      "location": "BCN → LIS",
+      "start": "2026-02-17T06:30:00Z",
+      "end": "2026-02-17T09:05:00Z",
+      "all_day": false,
+      "timezone": "Europe/Madrid",
+      "recurrence": null,
+      "reminders": [
+        { "channel": "popup", "minutes_before": 180 },
+        { "channel": "popup", "minutes_before": 60 }
+      ],
+      "status": "confirmed",
+      "visibility": "private",
+      "source": "native",
+      "refs": {},
+      "guests": [],
+      "created_by": "alice",
+      "created_at": "2026-01-20T18:00:00Z",
+      "updated_at": "2026-01-20T18:00:00Z",
+      "revision": 1
+    },
+    {
+      "id": "evt_offsite",
+      "calendar_ids": ["cal_work"],
+      "project_id": "codx-junior-platform",
+      "title": "Team offsite",
+      "description": "Two days out of the office.",
+      "location": "Girona",
+      "start": "2026-02-18T23:00:00Z",
+      "end": "2026-02-20T23:00:00Z",
+      "all_day": true,
+      "timezone": "Europe/Madrid",
+      "recurrence": null,
+      "reminders": [],
+      "status": "confirmed",
+      "visibility": "default",
+      "source": "native",
+      "refs": {},
+      "guests": ["marta", "jordi"],
+      "created_by": "alice",
+      "created_at": "2026-01-15T09:00:00Z",
+      "updated_at": "2026-01-15T09:00:00Z",
+      "revision": 1
+    },
+    {
+      "id": "evt_acme_kickoff",
+      "calendar_ids": ["cal_allhands", "cal_work"],
+      "project_id": "acme-web",
+      "title": "Acme web — kickoff",
+      "description": "Second project in the same global agenda.",
+      "location": "Meet /meet/4c8b1d",
+      "start": "2026-02-12T09:00:00Z",
+      "end": "2026-02-12T10:00:00Z",
+      "all_day": false,
+      "timezone": "Europe/Madrid",
+      "recurrence": null,
+      "reminders": [{ "channel": "popup", "minutes_before": 10 }],
+      "status": "confirmed",
+      "visibility": "default",
+      "source": "native",
+      "refs": {},
+      "guests": ["marta", "ana", "jordi"],
+      "created_by": "alice",
+      "created_at": "2026-02-05T09:00:00Z",
+      "updated_at": "2026-02-05T09:00:00Z",
+      "revision": 1
+    },
+    {
+      "id": "evt_holiday",
+      "calendar_ids": ["cal_ics_holidays"],
+      "project_id": null,
+      "title": "Bank holiday",
+      "description": "",
+      "location": "",
+      "start": "2026-02-22T23:00:00Z",
+      "end": "2026-02-23T23:00:00Z",
+      "all_day": true,
+      "timezone": "Europe/Madrid",
+      "recurrence": null,
+      "reminders": [],
+      "status": "confirmed",
+      "visibility": "public",
+      "source": "external",
+      "refs": { "external_uid": "holiday-es-2026-02-23@example.com" },
+      "guests": [],
+      "created_by": "sync",
+      "created_at": "2026-02-01T06:00:00Z",
+      "updated_at": "2026-02-01T06:00:00Z",
+      "revision": 1
+    }
+  ],
+
+  "$comment_tasks": [
+    "Source rows for the 'codx-junior' projection. Shape = the subset of Chat the calendar reads.",
+    "A task is ALWAYS in cal_codx and additionally in the calendars listed in calendar_ids (R6).",
+    "project_id is what the project FILTER matches: the store is global, the tasks are not.",
+    "The three tasks deliberately live in three different projects."
+  ],
+  "tasks": [
+    {
+      "id": "chat_7fd2",
+      "name": "Sprint 42 review",
+      "project_id": "codx-junior-platform",
+      "status": "doing",
+      "priority": "high",
+      "board": "Delivery",
+      "column": "In progress",
+      "sprint": "Sprint 42",
+      "assignees": ["alice"],
+      "due_date": "2026-02-10",
+      "scheduled_start": "2026-02-10T15:00:00Z",
+      "scheduled_end": "2026-02-10T16:00:00Z",
+      "all_day": false,
+      "calendar_ids": ["cal_work"],
+      "progress": 40
+    },
+    {
+      "id": "chat_3c11",
+      "name": "Release v2.4 window",
+      "project_id": "acme-web",
+      "status": "todo",
+      "priority": "medium",
+      "board": "Delivery",
+      "column": "To do",
+      "sprint": "Sprint 42",
+      "assignees": ["alice", "jordi"],
+      "due_date": "2026-02-14",
+      "scheduled_start": "2026-02-14T08:00:00Z",
+      "scheduled_end": "2026-02-14T11:00:00Z",
+      "all_day": false,
+      "calendar_ids": ["cal_work"],
+      "progress": 0
+    },
+    {
+      "id": "chat_91ab",
+      "name": "Fix onboarding copy",
+      "project_id": "internal-wiki",
+      "status": "todo",
+      "priority": "high",
+      "board": "Bugs",
+      "column": "In Development",
+      "sprint": "Sprint 42",
+      "assignees": [],
+      "due_date": "2026-02-08",
+      "scheduled_start": null,
+      "scheduled_end": null,
+      "all_day": true,
+      "calendar_ids": [],
+      "progress": 0
+    }
+  ],
+
+  "runs": [
+    {
+      "run_id": "run_a91f",
+      "name": "autonomous-profiles",
+      "project_id": "codx-junior-platform",
+      "status": "running",
+      "main_chat_id": "chat_7fd2",
+      "started_at": "2026-02-09T10:30:00Z",
+      "ends_at": "2026-02-09T12:00:00Z",
+      "steps_total": 7,
+      "steps_done": 2
+    }
+  ],
+
+  "meets": [
+    {
+      "meet_id": "9f2a41c7",
+      "name": "Platform sync",
+      "project_id": "codx-junior-platform",
+      "scheduled_start": "2026-02-09T08:15:00Z",
+      "scheduled_end": "2026-02-09T08:30:00Z",
+      "calendar_ids": [],
+      "created_by": "alice"
+    }
+  ],
+
+  "$comment_projection": [
+    "chat_91ab has ONLY a due_date (in the past) and no scheduled_start: the projection draws it on its due day",
+    "with overdue styling, so it belongs to a window CONTAINING 2026-02-08, never to the query window below.",
+    "The meet 9f2a41c7 is the SAME item as evt_standup (refs.meet_id): it must be counted ONCE, not twice.",
+    "D3: a meet scheduled through the calendar writes Meet.scheduled_start — that is why the meet is listed here",
+    "as a source row and why the projection has a 'meet' source at all."
+  ],
+
+  "$comment_expected": [
+    "Assertions for POST /api/calendar/events/query over 2026-02-09T00:00:00Z .. 2026-02-16T00:00:00Z",
+    "with every calendar visible and NO project filter. Recurrences are expanded INSIDE the window only.",
+    "Total = 5 standup instances + 4 native (spec, 1:1, retro, acme kickoff) + 2 task blocks + 1 run = 12."
+  ],
+  "expected_query": {
+    "range": { "from": "2026-02-09T00:00:00Z", "to": "2026-02-16T00:00:00Z" },
+    "total_occurrences": 12,
+    "by_source": { "native": 4, "meet": 5, "task": 2, "orchestration": 1 },
+    "assertions": [
+      {
+        "event_id": "evt_standup",
+        "source": "meet",
+        "count": 5,
+        "starts": [
+          "2026-02-09T08:15:00Z",
+          "2026-02-10T08:15:00Z",
+          "2026-02-11T10:00:00Z",
+          "2026-02-12T08:15:00Z",
+          "2026-02-13T08:15:00Z"
+        ],
+        "note": "The 2026-02-11 instance is the OVERRIDE: moved to 10:00Z and retitled 'Daily standup (moved)'."
+      },
+      {
+        "event_id": "evt_spec_review",
+        "source": "native",
+        "starts": ["2026-02-09T09:00:00Z"]
+      },
+      {
+        "event_id": "evt_one_on_one",
+        "source": "native",
+        "starts": ["2026-02-11T11:00:00Z"],
+        "calendar_ids": ["cal_work", "cal_personal"]
+      },
+      {
+        "event_id": "evt_retro",
+        "source": "native",
+        "starts": ["2026-02-13T14:00:00Z"]
+      },
+      {
+        "event_id": "evt_acme_kickoff",
+        "source": "native",
+        "starts": ["2026-02-12T09:00:00Z"],
+        "project_id": "acme-web"
+      },
+      {
+        "event_id": "chat_7fd2",
+        "source": "task",
+        "starts": ["2026-02-10T15:00:00Z"],
+        "calendar_ids": ["cal_codx", "cal_work"],
+        "note": "ONE occurrence, TWO memberships: that is requirement R6."
+      },
+      {
+        "event_id": "chat_3c11",
+        "source": "task",
+        "starts": ["2026-02-14T08:00:00Z"],
+        "calendar_ids": ["cal_codx", "cal_work"],
+        "project_id": "acme-web"
+      },
+      {
+        "event_id": "run_a91f",
+        "source": "orchestration",
+        "starts": ["2026-02-09T10:30:00Z"]
+      }
+    ],
+    "must_not_contain": ["evt_flight", "evt_offsite", "evt_holiday", "chat_91ab"]
+  },
+
+  "$comment_filters": [
+    "D1 consequence: the store is global, so the PROJECT FILTER is the only narrowing dimension.",
+    "Rule: an item belongs to projects=[project_id] , or to projects=['personal'] when project_id is null.",
+    "An empty filter means every project. The filter composes with the calendar visibility filter (AND).",
+    "Same window as expected_query (2026-02-09 .. 2026-02-16) unless stated otherwise."
+  ],
+  "expected_filters": [
+    {
+      "projects": ["codx-junior-platform"],
+      "total_occurrences": 9,
+      "by_source": { "native": 2, "meet": 5, "task": 1, "orchestration": 1 },
+      "note": "spec_review + retro + 5 standups + chat_7fd2 + run_a91f"
+    },
+    {
+      "projects": ["acme-web"],
+      "total_occurrences": 2,
+      "event_ids": ["evt_acme_kickoff", "chat_3c11"]
+    },
+    {
+      "projects": ["personal"],
+      "total_occurrences": 1,
+      "event_ids": ["evt_one_on_one"],
+      "note": "project_id === null. evt_flight is also null but starts 2026-02-17, outside the window."
+    },
+    {
+      "projects": ["acme-web", "personal"],
+      "total_occurrences": 3,
+      "note": "Multi-select: projects are OR-ed, never AND-ed."
+    },
+    {
+      "projects": ["internal-wiki"],
+      "range": { "from": "2026-02-08T00:00:00Z", "to": "2026-02-16T00:00:00Z" },
+      "total_occurrences": 1,
+      "event_ids": ["chat_91ab"],
+      "note": "Due-date-only marker on 2026-02-08, overdue styling, no scheduled block."
+    },
+    {
+      "projects": [],
+      "total_occurrences": 12,
+      "note": "Empty filter = no project filtering at all (the default view)."
+    }
+  ],
+
+  "$comment_visibility": [
+    "Scope resolution, asserted per viewer. This is what the API must return in",
+    "GET /api/calendar/calendars for each authenticated user (analysis §3.1 / §11).",
+    "The store is global; the ACL is evaluated per request, never baked into the files."
+  ],
+  "expected_visibility": [
+    {
+      "viewer": "alice",
+      "sees": ["cal_work", "cal_personal", "cal_team", "cal_allhands", "cal_codx", "cal_ics_holidays"],
+      "writable": ["cal_work", "cal_personal", "cal_team", "cal_allhands"],
+      "note": "Owner of Work/Personal/Team; workspace calendars are writable only by their owner or an admin."
+    },
+    {
+      "viewer": "marta",
+      "sees": ["cal_team", "cal_allhands", "cal_codx", "cal_ics_holidays"],
+      "writable": ["cal_team"],
+      "must_not_see": ["cal_work", "cal_personal"],
+      "note": "Writer of the platform team. Another user's PRIVATE calendars must not leak."
+    },
+    {
+      "viewer": "jordi",
+      "sees": ["cal_team", "cal_allhands", "cal_codx", "cal_ics_holidays"],
+      "writable": [],
+      "must_not_see": ["cal_work", "cal_personal"],
+      "note": "Reader of the team calendar: sees events, 403 on write."
+    },
+    {
+      "viewer": "bob",
+      "sees": ["cal_allhands", "cal_codx", "cal_ics_holidays"],
+      "writable": [],
+      "must_not_see": ["cal_work", "cal_personal", "cal_team"],
+      "note": "No membership at all: only workspace-scoped and system calendars."
+    }
+  ],
+
+  "$comment_private_events": [
+    "evt_one_on_one has visibility='private' inside two shared-with-me contexts.",
+    "For a viewer who is not alice and not the creator, the occurrence must still be returned",
+    "but with title='Private', no description, no guests, no location (analysis §11)."
+  ],
+  "expected_private_masking": {
+    "viewer": "marta",
+    "event_id": "evt_one_on_one",
+    "title": "Private",
+    "description": "",
+    "location": "",
+    "guests": [],
+    "start_preserved": "2026-02-11T11:00:00Z"
+  },
+
+  "expected_reminders": {
+    "window": { "from": "2026-02-09T00:00:00Z", "to": "2026-02-11T00:00:00Z" },
+    "triggers": [
+      { "event_id": "evt_standup", "occurrence_start": "2026-02-09T08:15:00Z", "minutes_before": 5, "trigger_at": "2026-02-09T08:10:00Z" },
+      { "event_id": "evt_spec_review", "occurrence_start": "2026-02-09T09:00:00Z", "minutes_before": 15, "trigger_at": "2026-02-09T08:45:00Z" },
+      { "event_id": "evt_spec_review", "occurrence_start": "2026-02-09T09:00:00Z", "minutes_before": 0, "trigger_at": "2026-02-09T09:00:00Z" },
+      { "event_id": "evt_standup", "occurrence_start": "2026-02-10T08:15:00Z", "minutes_before": 5, "trigger_at": "2026-02-10T08:10:00Z" },
+      {
+        "event_id": "chat_7fd2",
+        "occurrence_start": "2026-02-10T15:00:00Z",
+        "minutes_before": 10,
+        "trigger_at": "2026-02-10T14:50:00Z",
+        "note": "Task blocks inherit the default reminder of their primary calendar (cal_work = 10 min) when the task declares none."
+      }
+    ],
+    "not_in_window": [
+      { "event_id": "evt_one_on_one", "trigger_at": "2026-02-11T10:50:00Z", "why": "the window ends at 2026-02-11T00:00:00Z" }
+    ],
+    "dedupe_key": "event_id|occurrence_start|minutes_before",
+    "dedupe_note": "Ticking twice, or restarting the process, must never deliver the same key twice (harness notification-test precedent).",
+    "scope_note": "Reminders are delivered PER OWNER: a shared calendar reminder goes to every member with write access, and to reading members only if they opted in."
+  }
+}

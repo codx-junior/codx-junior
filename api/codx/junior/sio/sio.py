@@ -322,6 +322,38 @@ async def io_chat(sid, data: dict, codxjunior_session: CODXJuniorSession):
                 return
         except Exception as ex:  # noqa: BLE001 - fall back to the normal turn
             logger.warning("Meeting chat message could not be routed: %s", ex)
+    # A channel is a GROUP conversation: a long request would block every member
+    # of the channel behind this turn. When the request is long it is delegated
+    # to a background task and the channel only receives an indicator message
+    # (job id + status, updated in place). Short requests keep being answered
+    # in line. See ``codx.junior.channels.jobs``.
+    if str(getattr(existing, "mode", "") or "").lower() == "channel":
+        try:
+            from codx.junior.channels.jobs import ChannelJobManager
+
+            prompt = ""
+            if existing is not None and existing.messages:
+                last = existing.messages[-1]
+                if str(getattr(last, "role", "") or "") == "user":
+                    prompt = str(getattr(last, "content", "") or "")
+            if prompt.strip():
+                job_manager = ChannelJobManager(
+                    codxjunior_session.get_chat_manager(),
+                    settings=codxjunior_session.settings,
+                )
+                mode, job = job_manager.submit(
+                    existing,
+                    prompt,
+                    user=getattr(codxjunior_session.user, "username", None),
+                )
+                if mode == "background" and job is not None:
+                    logger.info(
+                        "channel '%s': request delegated to background job %s",
+                        data.chat.id, job.id,
+                    )
+                    return
+        except Exception as ex:  # noqa: BLE001 - never break the channel turn
+            logger.warning("channel background delegation skipped: %s", ex)
     codxjunior_session.event_manager.chat_event(chat=data.chat, message="Chatting with project...")
     await codxjunior_session.chat_with_project(chat_id=data.chat.id, owner_project_id=data.chat.owner_project_id)
 

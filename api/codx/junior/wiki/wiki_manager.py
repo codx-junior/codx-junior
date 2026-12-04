@@ -77,6 +77,12 @@ MANAGED_WIKI_TEMPLATE_FILES = {
     ".vitepress/theme/index.ts",
     ".vitepress/theme/Assistant.vue",
     ".vitepress/theme/custom.css",
+    # Public-navigation curation: the rule module, the guard that imports it and
+    # the config that applies it. Shipped together and kept in sync, otherwise a
+    # generated wiki publishes its internal pages (pytest.ini, scan logs, defect
+    # write-ups) next to the product documentation.
+    "scripts/sidebar_curation.mjs",
+    "scripts/check_site.mjs",
     "server.py",
     "requirements.txt",
     "Dockerfile",

@@ -75,6 +75,21 @@ and global prompt are deliberately left out.
   the current chat/project. The assistant can still read and change the other
   project; ask it to open the project after the call ends.
 
+## Tasks the assistant creates are harness sessions
+
+A spoken *“create a task …”* does not leave a loose board card: it creates a
+**harness session** (`HarnessSessionService`), so the task lands on the
+project's `Harness` board (`Working`) with the `codx-junior` profile and the
+harness brief, and it appears in **Harness mode** next to the sessions started
+from the composer — the transcript, the phases and the delivery report are
+followed there like any other session.
+
+The session runs in the project checkout (no worktree is cut behind your back).
+If you name a destination (*“create it in Bugs, Backlog, high priority”*) the
+session is moved there afterwards with the board validation the UI uses; it
+stays in the harness list, because harness membership is the harness tag, never
+the board.
+
 ## What stays in the chat
 
 The assistant chat uses the normal message model:

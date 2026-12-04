@@ -990,10 +990,40 @@ def api_project_create(request: Request, user: CodxUser = Depends(get_authentica
         return create_project(project_path=project_path, user=user)
 
 @app.delete("/api/projects")
-def api_project_delete(request: Request):
-    codx_junior_session = request.state.codx_junior_session
-    codx_junior_session.delete_project()
-    return { "ok": 1 }
+async def api_project_delete(request: Request):
+    """
+    Remove a project from the platform.
+
+    The control plane of the project (chats, boards, profiles, knowledge and
+    its ``project.json``) is deleted, the project leaves the discovery cache so
+    ``GET /api/projects`` stops listing it, and every client is notified. The
+    code of the project is left untouched on disk.
+
+    Returns:
+        `{ok, project_id, project_name, codx_path}` of the removed project.
+
+    Raises:
+        HTTPException: 422 when the request does not resolve a project or the
+            project has no safe control plane folder to delete.
+    """
+    session = getattr(request.state, "codx_junior_session", None)
+    if session is None:
+        detail = getattr(request.state, "codx_path_error", None) or (
+            "No project selected. Choose the project to delete first."
+        )
+        raise HTTPException(status_code=422, detail=detail)
+    try:
+        # Removing a knowledge index is disk work: never do it on the loop.
+        result = await asyncio.to_thread(session.delete_project)
+    except ValueError as ex:
+        logger.warning("Project delete refused: %s", ex)
+        raise HTTPException(status_code=422, detail=str(ex)) from ex
+    # The request-settings cache would keep serving the deleted project.
+    codx_path = (result or {}).get("codx_path")
+    if codx_path:
+        with _SESSION_SETTINGS_LOCK:
+            _SESSION_SETTINGS_CACHE.pop(codx_path, None)
+    return result
 
 @app.get("/api/project/unwatch")
 def api_project_unwatch(request: Request):

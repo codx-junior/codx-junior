@@ -93,9 +93,15 @@ dev_image_stale() {
         return 0
     fi
     if docker cp "${cid}:/usr/local/bin/codx-junior-entrypoint.sh" "${tmp}/baked" >/dev/null 2>&1 \
-        && [[ -s "${tmp}/baked" ]] \
-        && cmp -s "${tmp}/baked" "${src}/codx-junior-installer/demo/entrypoint.sh"; then
-        rc=1   # identical: the image was built from this checkout
+        && [[ -s "${tmp}/baked" ]]; then
+        # Identical means the image was built from this checkout. `cmp` is the
+        # exact test; the variable compare keeps a minimal dind image without
+        # diffutils from forcing a rebuild on every start.
+        if command -v cmp >/dev/null 2>&1; then
+            cmp -s "${tmp}/baked" "${src}/codx-junior-installer/demo/entrypoint.sh" && rc=1
+        else
+            [[ "$(cat "${tmp}/baked")" == "$(cat "${src}/codx-junior-installer/demo/entrypoint.sh")" ]] && rc=1
+        fi
     fi
     docker rm -f "${cid}" >/dev/null 2>&1 || true
     rm -rf "${tmp}"

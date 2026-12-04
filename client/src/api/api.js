@@ -15,6 +15,7 @@ import { companiesModule } from './modules/companies'
 import { workspaceModule } from './modules/workspace'
 import { featuresModule } from './modules/features'
 import { tasksModule } from './modules/tasks'
+import { ticketsModule } from './modules/tickets'
 import { mcpModule } from './modules/mcp'
 import { workspacesModule } from './modules/workspaces'
 import { browsersModule } from './modules/browsers'
@@ -32,6 +33,7 @@ import { updateModule } from './modules/update'
 import { devModule } from './modules/dev'
 import { RequestCache, hashBody } from './requestCache'
 import { requestQueues } from './requestQueue'
+import { withProjectIcon } from '../utils/projectIcon'
 
 /**
  * In-flight request deduplication map.
@@ -561,7 +563,10 @@ const initializeAPI = ({ project, user } = {}) => {
     projects: {
       async list(withMetrics) {
         const { projects, workspaces } = await API.get(`/api/projects?with_metrics=${withMetrics ? 1 : 0}`)
-        API.allProjects = projects
+        // `project_icon` is a URL or the path of a file inside the project.
+        // `withProjectIcon` keeps the stored value in `project_icon_path` and
+        // leaves a renderable URL in `project_icon` (see utils/projectIcon.js).
+        API.allProjects = (projects || []).map(withProjectIcon)
         API.allWorkspaces = workspaces
         API.allProjects.forEach(p => {
           const projectPath = p.abs_project_path
@@ -591,10 +596,31 @@ const initializeAPI = ({ project, user } = {}) => {
       create(projectPath) {
         return API.post('/api/projects?project_path=' + encodeURIComponent(projectPath), {})
       },
-      delete() {
-        localStorage.setItem("API_SETTINGS", "")
-        API.del('/api/projects')
-        API.activeProject = null
+      /**
+       * Delete (unregister) a project.
+       *
+       * The backend removes the project control plane (`.codx`: chats, boards,
+       * profiles, knowledge) and drops it from the catalogue; the code of the
+       * project stays on disk. `codx_path` is sent explicitly so the call never
+       * depends on the active project of the API instance, and the promise is
+       * returned so the caller can wait for the removal before reloading its
+       * project list.
+       *
+       * @param {String} [codxPath] Control plane of the project to delete.
+       * @returns {Promise<Object>} `{ ok, project_id, project_name }`.
+       */
+      delete(codxPath) {
+        const path = codxPath || API.activeProject?.codx_path
+        const query = path ? `?codx_path=${encodeURIComponent(path)}` : ''
+        const removesActive = Boolean(path) &&
+          String(API.activeProject?.codx_path || '') === String(path)
+        return API.delete(`/api/projects${query}`).then((result) => {
+          if (removesActive) {
+            localStorage.setItem("API_SETTINGS", "")
+            API.activeProject = null
+          }
+          return result
+        })
       },
       async readme() {
         const data = await API.get('/api/projects/readme')
@@ -685,6 +711,9 @@ const initializeAPI = ({ project, user } = {}) => {
     settings: {
       async read() {
         const data = await API.get('/api/settings')
+        // The icon may be the path of a file inside the project: keep the
+        // stored value (`project_icon_path`) and render the resolved URL.
+        withProjectIcon(data)
         API.activeProject = { ...API.activeProject || {}, ...data }
         if (API.activeProject) {
           localStorage.setItem("API_SETTINGS", JSON.stringify(data))
@@ -877,6 +906,18 @@ const initializeAPI = ({ project, user } = {}) => {
         API._effortsModule = effortsModule(API)
       }
       return API._effortsModule
+    },
+
+    /**
+     * Tickets placed on (and received from) other projects, plus the
+     * notifications that continue this project's own waiting tasks. See
+     * api/modules/tickets.js and codx/junior/api/tickets.py.
+     */
+    get tickets() {
+      if (!API._ticketsModule) {
+        API._ticketsModule = ticketsModule(API)
+      }
+      return API._ticketsModule
     },
 
     /**

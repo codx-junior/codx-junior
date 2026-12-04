@@ -165,7 +165,11 @@ def _scan_dirs(project_path: str, max_depth: int = 1) -> List[str]:
 
 
 def _pytest_suite(project_path: str, directory: str) -> Optional[QaSuite]:
-    """Build the pytest suite of *directory* (``None`` when it is not one)."""
+    """Build the pytest suite of *directory* (``None`` when it is not one).
+
+    The command names the ``tests`` folder explicitly when the directory has
+    one, so collection never depends on the ini file or the working directory.
+    """
     has_marker = any(
         os.path.isfile(os.path.join(directory, marker)) for marker in PYTEST_MARKERS
     )
@@ -177,10 +181,18 @@ def _pytest_suite(project_path: str, directory: str) -> Optional[QaSuite]:
     name = "pytest" if relative == "." else f"pytest:{relative}"
     interpreter, reason = _python_interpreter(project_path, directory)
     available = reason is None
+    command = [interpreter, "-m", "pytest"]
+    if has_tests:
+        # Name the test folder explicitly instead of letting pytest decide what
+        # to collect from the working directory: with `cwd="api"` a bare
+        # `python -m pytest` collected 35 tests of a ~1900 test tree, so a change
+        # anywhere outside that subset was reported green without executing
+        # anything. The suite name stays the same (cards and policy reference it).
+        command.append("tests")
     return QaSuite(
         name=name,
         kind="pytest",
-        command=[interpreter, "-m", "pytest"],
+        command=command,
         cwd="" if relative == "." else relative,
         description=f"pytest suite of `{relative}`",
         available=available,

@@ -4,6 +4,10 @@ import { API } from '../api/api'
 import moment from 'moment'
 import { APPS, isMultiInstance } from '../config/apps'
 import { DEFAULT_THEME, normalizeTheme } from '../utils/theme'
+import {
+  DEFAULT_VOICE_PLACEMENT,
+  normalizeVoicePlacement
+} from '../utils/voice/placement'
 
 export const namespaced = true
 
@@ -82,6 +86,13 @@ export const state = () => ({
   // Mobile launcher (the "More" sheet). Unlike `sidebarCollapsed`, this is a
   // transient UI state: it is always reset to false when persisted/restored.
   mobileMenuOpen: false,
+  // Where the voice assistant lives on DESKTOP (see utils/voice/placement.js):
+  // `docked` (embedded in the left bar, the default), `floating` (undocked,
+  // draggable, over a still fully usable workspace) or `tab` (a dockview
+  // panel). Persisted with the rest of the uiState snapshot so the user's
+  // choice survives a reload; phones ignore it and keep the full-screen
+  // overlay they always had.
+  voicePlacement: DEFAULT_VOICE_PLACEMENT,
   // Projects pinned (starred) by the user for quick switching. Persisted in
   // localStorage through the uiState snapshot (saveState/loadState), so it
   // survives reloads. The project pickers star the SAME list: a favorite and a
@@ -138,6 +149,13 @@ export const getters = getterTree(state, {
   // `sidebarCollapsed` is the single, persisted source of truth shared by
   // App.vue (mobile overlay) and DesktopSidebar.vue (desktop rail).
   isSidebarExpanded: state => !state.sidebarCollapsed,
+  // Effective voice assistant placement (never an unknown value, even after a
+  // reload of a state saved by another release).
+  voiceAssistantPlacement: state => normalizeVoicePlacement(state.voicePlacement),
+  // The assistant is embedded in the left bar: opening it must expand a
+  // collapsed rail, and collapsing the rail undocks it.
+  isVoiceAssistantDocked: state =>
+    normalizeVoicePlacement(state.voicePlacement) === 'docked',
   // ── ATTENTION (a machine is waiting for the user) ──────────────────────
   // Ids of the chats/tasks whose machine session needs the user: the API flags
   // `needs_user` on the session payload when a handoff happens (login, MFA,
@@ -512,6 +530,11 @@ export const mutations = mutationTree(state, {
     state.sidebarCollapsed = collapsed
     $storex.ui.saveState()
   },
+  // Persisted choice of voice assistant surface (docked / floating / tab).
+  setVoicePlacement(state, placement) {
+    state.voicePlacement = normalizeVoicePlacement(placement)
+    $storex.ui.saveState()
+  },
   // Collapse/expand the project settings bar (icon rail / full bar).
   // Persisted through the `uiState` snapshot like the shell sidebar.
   setProjectSettingsCollapsed(state, collapsed) {
@@ -531,8 +554,30 @@ export const mutations = mutationTree(state, {
     if ($storex.ui.isMobile) $storex.ui.openMobileMenu()
   },
   collapseSidebar() {
+    // A collapsed rail is 64px wide: the docked assistant cannot live there, so
+    // it undocks (and keeps running) instead of being squeezed out of sight.
+    if ($storex.ui.isVoiceAssistantDocked && $storex.voice?.open) {
+      $storex.ui.setVoicePlacement('floating')
+    }
     $storex.ui.setSidebarCollapsed(true)
     $storex.ui.closeMobileMenu()
+  },
+  // ── Voice assistant placement ────────────────────────────────────────────
+  // One entry point per surface, so every control (the left bar launcher, the
+  // panel chrome, the tab view) switches the assistant the same way.
+  dockVoiceAssistant() {
+    $storex.ui.setVoicePlacement('docked')
+    // Dock = embedded in the left bar: a collapsed rail must open first, or the
+    // panel would have no room (mobile keeps its launcher: see expandSidebar).
+    if (!$storex.ui.isMobile) $storex.ui.expandSidebar()
+  },
+  undockVoiceAssistant() {
+    $storex.ui.setVoicePlacement('floating')
+  },
+  openVoiceAssistantTab() {
+    $storex.ui.setVoicePlacement('tab')
+    // A dockview panel in desktop mode, the app route otherwise (openApp picks).
+    $storex.ui.openApp('assistant')
   },
   toggleSidebar(state) {
     $storex.ui.setSidebarCollapsed(!state.sidebarCollapsed)
@@ -745,6 +790,9 @@ export const actions = actionTree(
         console.error('Failed to parse saved UI state:', error)
       }
       state.theme = normalizeTheme(state.theme)
+      // A placement saved by another release (or a hand-edited state) must never
+      // render an assistant that is nowhere on screen.
+      state.voicePlacement = normalizeVoicePlacement(state.voicePlacement)
       state.mobileMenuOpen = false
       state.newAssistantChat = false
       state.meetingSetup = null

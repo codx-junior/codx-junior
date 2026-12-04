@@ -16,6 +16,7 @@ import ChatResponseOptions from './chat/ChatResponseOptions.vue'
 import { formatElapsed } from '../utils/duration.js'
 import { stripHarnessBrief } from '../utils/harnessSteps.js'
 import { parseResponseOptions, withResponseOptions } from '../utils/responseOptions.js'
+import MessengerJobCard from './messenger/MessengerJobCard.vue'
 </script>
 
 <template>
@@ -522,6 +523,14 @@ import { parseResponseOptions, withResponseOptions } from '../utils/responseOpti
           <!-- Error / interruption.
                A turn interrupted by an application restart is RESUMED by the
                API: it is a WARNING with info colours, never an error. -->
+          <!-- Indicator of a background task delegated from a Messenger
+               channel: shows the job id, its live status and, once finished,
+               the result; clicking it opens the delegated task chat. -->
+          <MessengerJobCard
+            v-if="displayMessage.meta_data?.channel_job"
+            :job="displayMessage.meta_data.channel_job"
+          />
+
           <div
             class="alert text-xs mt-2"
             :class="displayMessage.meta_data?.interrupted ? 'alert-warning' : 'alert-error'"

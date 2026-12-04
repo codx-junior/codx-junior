@@ -111,6 +111,92 @@ _SUITE_SUFFIXES: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def _inside(path: str, directory: str) -> bool:
+    """Return ``True`` when *path* is *directory* or lives inside it."""
+    root = os.path.realpath(directory)
+    candidate = os.path.realpath(path)
+    return candidate == root or candidate.startswith(root + os.sep)
+
+
+def _project_relative(project_path: str, absolute: str) -> str:
+    """Return *absolute* relative to the project root (posix style)."""
+    try:
+        relative = os.path.relpath(absolute, project_path)
+    except ValueError:  # pragma: no cover - different drive on Windows
+        return absolute
+    return relative.replace(os.sep, "/")
+
+
+def _resolve_selection(
+    project_path: str, suite: QaSuite, paths: Optional[List[str]]
+) -> Tuple[List[str], List[str]]:
+    """Resolve the caller selection against the suite working directory.
+
+    A caller names tests **project-root-relative** (``api/tests/x.py``) while the
+    process starts in the suite ``cwd`` (``api``): pytest then answers "file or
+    directory not found" and exits with code 4, executing nothing — the run was
+    reported as a mild ``tests.run-error`` and the change could still be scored
+    as green. Every path is therefore resolved once, here, and the form the
+    command needs is produced by :func:`selection_paths`.
+
+    Args:
+        project_path: Absolute project path.
+        suite: Suite to execute.
+        paths: Test files / folders the caller selected.
+
+    Returns:
+        tuple: ``(accepted, dropped)``; ``accepted`` are absolute paths inside
+        the suite directory, ``dropped`` are ``"<path> (<reason>)"`` strings.
+    """
+    allowed = _SUITE_SUFFIXES.get(str(suite.kind or "").lower())
+    cwd = _cwd_of(project_path, suite)
+    accepted: List[str] = []
+    dropped: List[str] = []
+    for raw in paths or []:
+        path = str(raw or "").strip()
+        if not path:
+            continue
+        absolute = path if os.path.isabs(path) else os.path.join(project_path, path)
+        if not os.path.exists(absolute) and not os.path.isabs(path):
+            # Callers also name paths relative to the suite cwd (the form the
+            # file tools show), so try that form before dropping the path.
+            alternative = os.path.join(cwd, path)
+            if os.path.exists(alternative):
+                absolute = alternative
+        if not os.path.exists(absolute):
+            dropped.append(f"{path} (not found)")
+            continue
+        if not _inside(absolute, cwd):
+            dropped.append(
+                f"{path} (outside the suite directory `{suite.cwd or '.'}`)"
+            )
+            continue
+        if not os.path.isdir(absolute) and allowed:
+            if os.path.splitext(absolute)[1].lower() not in allowed:
+                dropped.append(f"{path} (not a `{suite.kind}` test file)")
+                continue
+        accepted.append(absolute)
+    if dropped:
+        logger.info(
+            "qa run: %s cannot collect %s, running the rest",
+            suite.label,
+            "; ".join(dropped[:5]),
+        )
+    return accepted, dropped
+
+
+def selection_paths(
+    project_path: str, suite: QaSuite, paths: Optional[List[str]]
+) -> Tuple[List[str], List[str]]:
+    """Return ``(argv_paths, dropped)`` for a run restricted to *paths*.
+
+    ``argv_paths`` are relative to the directory the process really runs in (the
+    suite ``cwd``), which is the only form pytest can resolve from there.
+    """
+    accepted, dropped = _resolve_selection(project_path, suite, paths)
+    return [_relative(project_path, suite, absolute) for absolute in accepted], dropped
+
+
 def _collectable_paths(
     project_path: str, suite: QaSuite, paths: Optional[List[str]]
 ) -> List[str]:
@@ -133,31 +219,8 @@ def _collectable_paths(
             Folders are always kept (the suite discovers inside them) and an
             unknown kind keeps everything that exists.
     """
-    allowed = _SUITE_SUFFIXES.get(str(suite.kind or "").lower())
-    selected: List[str] = []
-    dropped: List[str] = []
-    for raw in paths or []:
-        path = str(raw or "").strip()
-        if not path:
-            continue
-        absolute = path if os.path.isabs(path) else os.path.join(project_path, path)
-        if not os.path.exists(absolute):
-            dropped.append(path)
-            continue
-        if os.path.isdir(absolute):
-            selected.append(path)
-            continue
-        if allowed and os.path.splitext(path)[1].lower() not in allowed:
-            dropped.append(path)
-            continue
-        selected.append(path)
-    if dropped:
-        logger.info(
-            "qa run: %s cannot collect %s, running the rest",
-            suite.label,
-            ", ".join(dropped[:5]),
-        )
-    return selected
+    accepted, _ = _resolve_selection(project_path, suite, paths)
+    return [_project_relative(project_path, absolute) for absolute in accepted]
 
 
 #: Public alias: a gate must know whether a selection is collectable *before*
@@ -187,8 +250,8 @@ def build_command(
         return [], error
 
     argv = list(suite.command) + args
-    for path in _collectable_paths(project_path, suite, paths):
-        argv.append(_relative(project_path, suite, path))
+    selected, _ = selection_paths(project_path, suite, paths)
+    argv.extend(selected)
     return argv, None
 
 
@@ -397,6 +460,21 @@ def run_suite(
     run.failures = parsed["failures"][:25]
     run.total = run.passed + run.failed + run.errors + run.skipped
     run.ok = code == 0 and run.failed == 0 and run.errors == 0
+    _, dropped = selection_paths(project_path, suite, paths)
+    if paths and (code in (4, 5) or (run.total == 0 and not run.failures)):
+        # A selection that executes nothing must never reach the gate as a mild
+        # environment warning: `passed=0, failed=0` left the verdict at `allow`
+        # (or `require_approval`) while not a single test had run. The gate
+        # escalates an error that names a missing path to HIGH severity, so the
+        # wording says what really happened instead of only quoting the code.
+        run.error = (
+            f"`{suite.label}` executed no test from the selection "
+            f"(cwd `{suite.cwd or '.'}`, exit code {code}): the selected tests "
+            "were not found by the runner"
+            + (f"; dropped: {'; '.join(dropped[:5])}" if dropped else "")
+            + ". Nothing was executed, so nothing is proven."
+        )
+        return run
     if not run.ok and not run.failures and not run.total:
         if code == 5 and str(suite.kind or "").lower() == "pytest":
             # pytest exit code 5 = "no tests collected": the selection names

@@ -1123,6 +1123,11 @@ class DockerBrowserManager:
             )
             container_name = f"{CONTAINER_DESKTOP_PREFIX}{session.id[:8]}"
             router_name = f"codx-computer-{session.id[:8]}"
+        # The session folder holds the record and every bind source the daemon
+        # mounts (``/config``, the agent script): create it here, as this
+        # process, so it is never left owned by the daemon (a root-owned folder
+        # cannot be written by the API and the session would lose its record).
+        self._ensure_session_folder(session.id)
         os.makedirs(profile_path, exist_ok=True)
         self._ensure_owned(profile_path)
         if session.kind in ("browser", "linux"):
@@ -2198,10 +2203,11 @@ class DockerBrowserManager:
                 f"CDP proxy script not found (looked for {source}); "
                 "the browser container cannot be started"
             )
+        self._ensure_session_folder(session_id)
+        self._heal_bind_source(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         return str(target)
-
     def _prepare_computer_agent(self, session_id: str) -> str:
         """
         Copy the X11 desktop agent into the session folder and return its path.
@@ -2223,6 +2229,8 @@ class DockerBrowserManager:
                 + ", ".join(str(path) for path in candidates)
                 + ")"
             )
+        self._ensure_session_folder(session_id)
+        self._heal_bind_source(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         return str(target)
@@ -2481,10 +2489,72 @@ class DockerBrowserManager:
     def _get_session_folder(self, session_id: str) -> str:
         """Get the folder path for a session."""
         return os.path.join(self.browser_sessions_path, session_id)
+    def _heal_bind_source(self, target: Path) -> None:
+        """
+        Turn a daemon-created placeholder back into a writable file path.
 
-    def _get_session_file_path(self, session_id: str) -> str:
-        """Get the metadata file path for a session."""
-        return os.path.join(self._get_session_folder(session_id), f"{session_id}.session")
+        When the daemon does not see a bind source it creates it **as a
+        directory, owned by root**: ``docker run -v <file>:/x`` then mounts an
+        empty directory over the file, the agent/proxy is unreachable and the
+        session folder becomes unwritable for this process. The placeholder is
+        removed (it is empty by construction) so the caller can write the file.
+
+        Args:
+            target: Host path of the bind source this process is about to write.
+
+        Raises:
+            RuntimeError: When the placeholder cannot be removed.
+        """
+        if not target.is_dir():
+            return
+        try:
+            target.rmdir()
+            logger.warning("Removed the directory placeholder at %s", target)
+        except OSError as ex:
+            raise RuntimeError(
+                f"{target} is a directory (created by the Docker daemon as a "
+                f"missing bind source) and cannot be removed: {ex}. Delete the "
+                "machine and create it again."
+            )
+
+    def _ensure_session_folder(self, session_id: str) -> str:
+        """
+        Return the folder of *session*, writable by this process.
+
+        A root-owned folder cannot hold the session record, which is what makes
+        a machine visible in CoWorking. When the daemon (or another user) owns
+        it, the folder is moved to ``.trash`` and recreated here: it only holds
+        bind sources and the profile, and nothing is lost (the old tree stays in
+        the trash for an operator to inspect).
+
+        Args:
+            session_id: Session whose folder is prepared.
+
+        Returns:
+            The session folder, owned and writable by this process.
+        """
+        folder = self._get_session_folder(session_id)
+        os.makedirs(folder, exist_ok=True)
+        if os.access(folder, os.W_OK | os.X_OK):
+            return folder
+        trash = os.path.join(self.browser_sessions_path, ".trash")
+        os.makedirs(trash, exist_ok=True)
+        aside = os.path.join(trash, f"{session_id}-{int(time.time())}")
+        try:
+            shutil.move(folder, aside)
+        except OSError as ex:
+            raise RuntimeError(
+                f"The session folder {folder} is not writable by this process "
+                f"and cannot be recreated: {ex}. Fix its ownership "
+                f"(chown -R $(id -u):$(id -g) {folder}) and retry."
+            )
+        os.makedirs(folder, exist_ok=True)
+        logger.warning(
+            "Session folder %s was not writable: moved to %s and recreated",
+            os.path.basename(folder), aside,
+        )
+        return folder
+
 
     def _build_traefik_labels(
         self,

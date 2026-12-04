@@ -50,6 +50,17 @@ export const APPS = {
     route: () => ({ name: 'home' })
   },
 
+  // Voice assistant as its own desktop TAB/PANEL. The assistant is a
+  // workspace-level surface, so it can be docked in the left bar (default),
+  // undocked to float over the workspace, or parked in a tab of its own: this
+  // entry is the tab (components/voice/VoiceAssistantTab.vue). Opened by the
+  // panel chrome and by the left bar launcher while the placement is `tab`.
+  assistant: {
+    id: 'assistant', title: 'Assistant', component: 'assistant',
+    icon: 'fa-solid fa-wave-square',
+    route: () => ({ name: 'assistant' })
+  },
+
   // Tasks — the general task table of the installation. It is the screen the
   // "Tasks" item opens: the latest tasks of every board/project, paged, with
   // the board and column as columns. From a row the user opens the board (the

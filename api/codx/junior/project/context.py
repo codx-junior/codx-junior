@@ -169,6 +169,12 @@ def company_project_ids(company: Any) -> Set[str]:
     installation-wide document used, so an old document still answers for the
     projects it names — and only for those.
 
+    Both forms are read, because the same check runs over the document and over
+    its summary: ``Company.summary()`` publishes the links as ``project_ids``
+    (a list of ids), while the document carries them as ``projects``
+    (``CompanyProject`` documents). Reading only ``projects`` made every summary
+    attributable to no project — and therefore out of every project's scope.
+
     Args:
         company: A company document or its summary dict.
     """
@@ -176,8 +182,11 @@ def company_project_ids(company: Any) -> Set[str]:
     owner = _text(_attr(company, "project_id"))
     if owner:
         ids.add(owner)
-    for link in (_attr(company, "projects") or []):
-        linked = _text(_attr(link, "project_id"))
+    links = list(_attr(company, "projects") or []) + list(
+        _attr(company, "project_ids") or []
+    )
+    for link in links:
+        linked = _text(link) if isinstance(link, str) else _text(_attr(link, "project_id"))
         if linked:
             ids.add(linked)
     return ids

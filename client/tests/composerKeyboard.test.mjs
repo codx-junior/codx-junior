@@ -14,6 +14,7 @@ import test from 'node:test'
 import {
   COMPOSER_ENTER,
   COMPOSER_SHORTCUT_HINT,
+  COMPOSER_SHORTCUT_HINT_TOUCH,
   composerKeepsKeyDefault,
   isImeComposing,
   resolveComposerEnterAction
@@ -84,6 +85,58 @@ test('a read-only or busy composer keeps the plain line break', () => {
   assert.equal(resolveComposerEnterAction(key(), { disabled: true }), COMPOSER_ENTER.none)
 })
 
+test('mobile: Enter adds a new line, the send button sends', () => {
+  // The soft keyboard has no usable send shortcut: a bare Enter is a line break
+  // and the paper-plane button is the only send path.
+  assert.equal(resolveComposerEnterAction(key(), { mobile: true }), COMPOSER_ENTER.newline)
+  assert.equal(
+    resolveComposerEnterAction(key({ shiftKey: true }), { mobile: true }),
+    COMPOSER_ENTER.newline
+  )
+  // Alt+Enter is still not a send
+  assert.equal(
+    resolveComposerEnterAction(key({ altKey: true }), { mobile: true }),
+    COMPOSER_ENTER.none
+  )
+  // The line break is the textarea default: the composer never cancels it
+  assert.equal(
+    composerKeepsKeyDefault(resolveComposerEnterAction(key(), { mobile: true })),
+    true
+  )
+})
+
+test('mobile: the command shortcut sends, for a hardware keyboard', () => {
+  assert.equal(
+    resolveComposerEnterAction(key({ ctrlKey: true }), { mobile: true }),
+    COMPOSER_ENTER.send
+  )
+  assert.equal(
+    resolveComposerEnterAction(key({ metaKey: true }), { mobile: true }),
+    COMPOSER_ENTER.send
+  )
+  // Ctrl+Shift+Enter keeps adding the message without the AI
+  assert.equal(
+    resolveComposerEnterAction(key({ ctrlKey: true, shiftKey: true }), { mobile: true }),
+    COMPOSER_ENTER.addMessage
+  )
+  // ...but never sends from a read-only/busy composer or behind a popup
+  assert.equal(
+    resolveComposerEnterAction(key({ ctrlKey: true }), { mobile: true, disabled: true }),
+    COMPOSER_ENTER.newline
+  )
+  assert.equal(
+    resolveComposerEnterAction(key({ ctrlKey: true }), { mobile: true, suggestionsOpen: true }),
+    COMPOSER_ENTER.newline
+  )
+})
+
+test('mobile: a mention/emoji popup still owns the bare Enter', () => {
+  assert.equal(
+    resolveComposerEnterAction(key(), { mobile: true, suggestionsOpen: true }),
+    COMPOSER_ENTER.none
+  )
+})
+
 test('the browser default is only cancelled for the actions the composer owns', () => {
   assert.equal(composerKeepsKeyDefault(COMPOSER_ENTER.none), true)
   // A line break is the textarea default: never cancelled
@@ -95,6 +148,10 @@ test('the browser default is only cancelled for the actions the composer owns', 
 test('the hint documents the shortcuts', () => {
   assert.match(COMPOSER_SHORTCUT_HINT, /Enter sends/)
   assert.match(COMPOSER_SHORTCUT_HINT, /Ctrl\+Enter/)
+  // A touch keyboard has no send shortcut: the hint must not promise one
+  assert.match(COMPOSER_SHORTCUT_HINT_TOUCH, /Enter adds a new line/)
+  assert.match(COMPOSER_SHORTCUT_HINT_TOUCH, /send button|tap send/)
+  assert.doesNotMatch(COMPOSER_SHORTCUT_HINT_TOUCH, /Enter sends/)
 })
 
 test('the composer itself sends on Enter, for every host', () => {
@@ -102,7 +159,7 @@ test('the composer itself sends on Enter, for every host', () => {
 
   assert.match(
     box,
-    /import \{\s*COMPOSER_ENTER,\s*COMPOSER_SHORTCUT_HINT,\s*composerKeepsKeyDefault,\s*resolveComposerEnterAction\s*\} from '@\/utils\/composerKeyboard\.js'/
+    /import \{\s*COMPOSER_ENTER,\s*COMPOSER_SHORTCUT_HINT,\s*COMPOSER_SHORTCUT_HINT_TOUCH,\s*composerKeepsKeyDefault,\s*resolveComposerEnterAction\s*\} from '@\/utils\/composerKeyboard\.js'/
   )
   // The key rule is applied on the textarea of the composer...
   assert.match(box, /@keydown="onKeyDown"/)
@@ -110,6 +167,8 @@ test('the composer itself sends on Enter, for every host', () => {
   // ...and turned into the `send` event the hosts already listen to.
   assert.match(box, /this\.onSend\(\)/)
   assert.match(box, /disabled: this\.readOnly \|\| this\.waiting/)
+  // The device is part of the contract: mobile inverts Enter
+  assert.match(box, /mobile: this\.isMobile/)
 })
 
 test('no host keeps a private Enter shortcut', () => {

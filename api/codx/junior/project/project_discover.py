@@ -307,6 +307,27 @@ def update_project_snapshot(settings: CODXJuniorSettings) -> None:
     _ALL_PROJECTS[settings.project_id] = settings
 
 
+def remove_project_snapshot(project_id: str) -> bool:
+    """
+    Drop one project from the discovery cache.
+
+    The cache is what ``GET /api/projects`` answers, so a deleted project must
+    leave it immediately; otherwise it keeps being listed (and its icon and
+    routes keep being served) until the next full scan or a restart.
+
+    Args:
+        project_id: Id of the project to remove.
+
+    Returns:
+        True when the project was in the cache, False otherwise.
+    """
+    global _ALL_PROJECTS
+    if not project_id or _ALL_PROJECTS is None:
+        return False
+    with _DISCOVERY_LOCK:
+        return _ALL_PROJECTS.pop(project_id, None) is not None
+
+
 def find_project_from_file_path(file_path: str) -> Optional[CODXJuniorSettings]:
     """
     Given an absolute file path, return the most-specific project that contains it.

@@ -1,8 +1,8 @@
 """Public-navigation curation — M1a, proven by the declared pytest suite.
 
-The curation rule lives in ``scripts/sidebar-curation.mjs`` and is applied twice:
+The curation rule lives in ``scripts/sidebar_curation.mjs`` and is applied twice:
 by the build (``.vitepress/config.mts``) and by the guard
-(``scripts/check-site.mjs``). Card M1a was reported "done" three times before
+(``scripts/check_site.mjs``). Card M1a was reported "done" three times before
 because only the *rule* was checked, never the wiring — the site kept publishing
 the raw generated sidebar while the guard printed PASS.
 
@@ -32,8 +32,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONFIG_MTS = os.path.join(ROOT, ".vitepress", "config.mts")
-CHECK_SITE = os.path.join(ROOT, "scripts", "check-site.mjs")
-CURATION_MODULE = os.path.join(ROOT, "scripts", "sidebar-curation.mjs")
+CHECK_SITE = os.path.join(ROOT, "scripts", "check_site.mjs")
+CURATION_MODULE = os.path.join(ROOT, "scripts", "sidebar_curation.mjs")
 
 # "<n> internal item(s) removed from the generated sidebar" — the guard's own
 # curation report, i.e. the count that M1a promises is non-zero.
@@ -58,14 +58,14 @@ class CurationWiringTests(unittest.TestCase):
     def test_build_applies_the_curation_rule(self):
         source = read(CONFIG_MTS)
 
-        self.assertRegex(source, r"import\s*\{\s*curateSidebar\s*\}\s*from\s*'\.\./scripts/sidebar-curation\.mjs'")
+        self.assertRegex(source, r"import\s*\{\s*curateSidebar\s*\}\s*from\s*'\.\./scripts/sidebar_curation\.mjs'")
         # The defect M1a closes: `sidebar,` passed raw into themeConfig.
         self.assertRegex(source, r"sidebar:\s*curateSidebar\s*\(\s*sidebar\s*\)")
 
     def test_guard_imports_the_same_module(self):
         source = read(CHECK_SITE)
 
-        self.assertIn("from './sidebar-curation.mjs'", source)
+        self.assertIn("from './sidebar_curation.mjs'", source)
         self.assertIn("curateSidebar", source)
         self.assertIn("collectInternal", source)
 
@@ -75,7 +75,7 @@ class SiteGuardTests(unittest.TestCase):
 
     @unittest.skipUnless(
         shutil.which("node"),
-        "node is not in PATH (card 34fbfea1): run `node scripts/check-site.mjs` "
+        "node is not in PATH (card 34fbfea1): run `node scripts/check_site.mjs` "
         "where node exists — tracked on card f9498b9a",
     )
     def test_guard_hides_internal_artefacts_and_passes(self):

@@ -1,0 +1,211 @@
+{
+  "title": "Chat modes inventory — AS-IS evidence for the deprecation decision",
+  "report": "docs/transformation/chat-modes-as-is-to-be.md",
+  "verifier": "docs/transformation/verify_chat_modes_inventory.py",
+  "source_roots": ["api", "client"],
+  "census": {
+    "client_declared_modes": 11,
+    "backend_declared_modes": 6,
+    "distinct_mode_strings": 13,
+    "modes_without_backend_behaviour": ["topic", "preview", "slides", "agent"],
+    "mode_literal_comparisons_backend": 43,
+    "mode_references_client": 146,
+    "test_files_covering_a_mode": [
+      "api/tests/test_quick_chat_mode.py",
+      "api/tests/test_chat_engine_quick_mode.py"
+    ]
+  },
+  "jobs": [
+    {
+      "job": "container/surface",
+      "modes": ["chat", "channel", "meet", "topic", "tutorial", "preview", "slides"],
+      "owner_today": "Chat.mode (one string)",
+      "owner_to_be": "Chat.surface"
+    },
+    {
+      "job": "runtime policy / budget",
+      "modes": ["quick"],
+      "owner_today": "Chat.mode -> chat_engine -> smol.effort.quick_policy",
+      "owner_to_be": "Profile.effort_name (effort system already resolves it)"
+    },
+    {
+      "job": "behaviour contract",
+      "modes": ["task", "tutorial", "vibe"],
+      "owner_today": "hardcoded if-chain in ChatEngine._resolve_chat_mode_flags",
+      "owner_to_be": "codx-junior profile -> turn_plan"
+    },
+    {
+      "job": "orchestration role",
+      "modes": ["orchestrate", "delegate"],
+      "owner_today": "Chat.mode",
+      "owner_to_be": "run_id / run_step_id (already present on Chat)"
+    }
+  ],
+  "modes": [
+    {
+      "id": "chat",
+      "label": "Chat",
+      "declared_at": "client/src/store/chats.js:14",
+      "backend_behaviour": "none - fallback branch",
+      "evidence": "api/codx/junior/chat/chat_engine.py:626",
+      "job": "container/surface",
+      "verdict": "keep-as-surface",
+      "to_be": "surface=chat + default turn plan"
+    },
+    {
+      "id": "agent",
+      "label": "Agent",
+      "declared_at": "client/src/store/chats.js:16",
+      "backend_behaviour": "none - documented as identical to chat after the AGENT_DONE_WORD recursion was removed",
+      "evidence": "api/codx/junior/chat/chat_engine.py:617",
+      "job": "container/surface",
+      "verdict": "remove-alias",
+      "to_be": "alias to surface=chat"
+    },
+    {
+      "id": "quick",
+      "label": "Quick",
+      "declared_at": "client/src/store/chats.js:15",
+      "backend_behaviour": "effort tier quick (bounded rounds/calls/clock) + QUICK_SYSTEM_SECTION + RAG skipped + post-turn summary skipped",
+      "evidence": "api/codx/junior/chat/chat_engine.py:141",
+      "job": "runtime policy / budget",
+      "verdict": "migrate-to-effort",
+      "to_be": "effort=quick; prompt section rendered for that effort only"
+    },
+    {
+      "id": "task",
+      "label": "Task",
+      "declared_at": "client/src/store/chats.js:17",
+      "backend_behaviour": "refine contract (last message for description, non-answer messages hidden, suggested replies suppressed); harness sessions pin this mode",
+      "evidence": "api/codx/junior/chat/chat_engine.py:137",
+      "job": "behaviour contract",
+      "verdict": "migrate-to-profile-contract",
+      "to_be": "Profile.chat_mode / harness contract -> turn_plan.contract"
+    },
+    {
+      "id": "tutorial",
+      "label": "Tutorial",
+      "declared_at": "client/src/store/chats.js:21",
+      "backend_behaviour": "same refine branch as task + TutorialManager recognises the tree by the mode",
+      "evidence": "api/codx/junior/chat/chat_engine.py:137",
+      "job": "behaviour contract",
+      "verdict": "migrate-to-profile-contract",
+      "to_be": "surface=tutorial + contract=refine"
+    },
+    {
+      "id": "vibe",
+      "label": "Vibe",
+      "declared_at": "client/src/store/chats.js",
+      "backend_behaviour": "vibe tag, AI pre-search of context, non-answer messages hidden",
+      "evidence": "api/codx/junior/chat/chat_engine.py:947",
+      "job": "behaviour contract",
+      "verdict": "migrate-to-profile-contract",
+      "to_be": "contract=vibe"
+    },
+    {
+      "id": "channel",
+      "label": "Channel",
+      "declared_at": "client/src/store/chats.js:23",
+      "backend_behaviour": "container: Messenger channel (mention/unread/board rules)",
+      "evidence": "api/codx/junior/task_board.py:510",
+      "job": "container/surface",
+      "verdict": "keep-as-surface",
+      "to_be": "surface=channel"
+    },
+    {
+      "id": "meet",
+      "label": "Meeting",
+      "declared_at": "client/src/store/chats.js:24",
+      "backend_behaviour": "container: meeting transcript/chat bridge",
+      "evidence": "api/codx/junior/meets/chat_bridge.py:28",
+      "job": "container/surface",
+      "verdict": "keep-as-surface",
+      "to_be": "surface=meet"
+    },
+    {
+      "id": "topic",
+      "label": "Topic",
+      "declared_at": "client/src/store/chats.js:17",
+      "backend_behaviour": "none - client label: text channel inside a team",
+      "evidence": "client/src/components/ChatEntry.vue:891",
+      "job": "container/surface",
+      "verdict": "client-only",
+      "to_be": "surface=channel + channel_kind=topic"
+    },
+    {
+      "id": "preview",
+      "label": "Preview",
+      "declared_at": "client/src/store/chats.js:18",
+      "backend_behaviour": "none - icon only",
+      "evidence": "client/src/store/chats.js:18",
+      "job": "container/surface",
+      "verdict": "client-only",
+      "to_be": "client view state"
+    },
+    {
+      "id": "slides",
+      "label": "Slides",
+      "declared_at": "client/src/store/chats.js:20",
+      "backend_behaviour": "none - icon only; slide behaviour comes from the Slides profile",
+      "evidence": "client/src/store/chats.js:20",
+      "job": "container/surface",
+      "verdict": "client-only",
+      "to_be": "Slides profile"
+    },
+    {
+      "id": "orchestrate",
+      "label": "Orchestrate",
+      "declared_at": "api/codx/junior/orchestration/constants.py:34",
+      "backend_behaviour": "orchestration supervisor role",
+      "evidence": "api/codx/junior/orchestration/constants.py:34",
+      "job": "orchestration role",
+      "verdict": "migrate-to-metadata",
+      "to_be": "orchestration_role from run_id"
+    },
+    {
+      "id": "delegate",
+      "label": "Delegate",
+      "declared_at": "api/codx/junior/orchestration/constants.py:39",
+      "backend_behaviour": "orchestration worker role (cannot delegate again)",
+      "evidence": "api/codx/junior/orchestration/constants.py:39",
+      "job": "orchestration role",
+      "verdict": "migrate-to-metadata",
+      "to_be": "orchestration_role from run_step_id"
+    }
+  ],
+  "evidence": [
+    {"path": "api/codx/junior/db.py", "line": 658, "expect": "mode: str = Field(default='chat')", "claim": "Chat.mode is a free string"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 89, "expect": "CHAT_MODE_TASK = \"task\"", "claim": "backend mode constants"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 94, "expect": "CHAT_MODE_QUICK = \"quick\"", "claim": "quick is a chat mode constant"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 137, "expect": "def _is_refine(mode)", "claim": "refine contract is a hardcoded mode check"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 141, "expect": "def _is_quick(mode)", "claim": "quick is a hardcoded mode check"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 146, "expect": "def quick_effort_budget()", "claim": "quick names an effort tier"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 157, "expect": "def quick_system_section()", "claim": "quick owns a prompt section"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 617, "expect": "recursion was removed, so a chat with ``mode=\"agent\"`` runs exactly like", "claim": "agent mode is a documented no-op"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 626, "expect": "resolved_mode = chat_mode or chat.mode or \"chat\"", "claim": "single point of mode resolution"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 947, "expect": "if is_vibe:", "claim": "vibe adds a tag"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 1196, "expect": "if next((p for p in sorted_profiles if _is_refine(p.chat_mode)), None):", "claim": "a profile can already force the refine contract (built, unused)"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 3017, "expect": "turn_record.chat_mode = chat_mode", "claim": "the mode is persisted per turn (turn_plan slot)"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 3789, "expect": "if is_quick:", "claim": "the quick prompt section is appended from the mode"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 3810, "expect": "if not is_refine or _is_harness_chat(chat):", "claim": "the mode suppresses suggested replies"},
+    {"path": "api/codx/junior/chat/chat_engine.py", "line": 4159, "expect": "if (_is_refine(chat_mode) or is_vibe) and not _is_harness_chat(chat):", "claim": "the mode hides non-answer messages"},
+    {"path": "api/codx/junior/ai/smol/constants.py", "line": 363, "expect": "QUICK_SYSTEM_SECTION: str = (", "claim": "hardcoded quick prompt text"},
+    {"path": "api/codx/junior/ai/smol/effort.py", "line": 397, "expect": "def quick_policy(settings", "claim": "quick already exists as an effort tier"},
+    {"path": "api/codx/junior/ai/smol/effort.py", "line": 473, "expect": "def _resolve_base_policy(", "claim": "effort precedence: effort_name > orchestration > profile names > default"},
+    {"path": "api/codx/junior/model/profile.py", "line": 401, "expect": "chat_mode: Optional[str] = Field(description=\"Affects on how conversation works.", "claim": "the profile already declares a chat contract"},
+    {"path": "api/codx/junior/harness/prompts.py", "line": 40, "expect": "HARNESS_PROFILE = \"codx-junior\"", "claim": "harness sessions run as the codx-junior profile"},
+    {"path": "api/codx/junior/harness/prompts.py", "line": 43, "expect": "HARNESS_MODE = \"task\"", "claim": "a harness session pins chat mode task"},
+    {"path": "api/codx/junior/tutorial_manager.py", "line": 8, "expect": "mode='tutorial'", "claim": "tutorial identity is the mode"},
+    {"path": "api/codx/junior/analytics/model.py", "line": 173, "expect": "Chat mode ('task', 'agent', 'vibe', 'chat').", "claim": "drifted mode documentation (3rd list)"},
+    {"path": "api/codx/junior/orchestration/constants.py", "line": 34, "expect": "CHAT_MODE_ORCHESTRATE = \"orchestrate\"", "claim": "orchestration reuses the mode field"},
+    {"path": "api/codx/junior/orchestration/constants.py", "line": 39, "expect": "CHAT_MODE_DELEGATE = \"delegate\"", "claim": "orchestration reuses the mode field"},
+    {"path": "api/codx/junior/meets/chat_bridge.py", "line": 28, "expect": "MEETING_CHAT_MODE = \"meet\"", "claim": "meet is a container implemented as a mode"},
+    {"path": "api/codx/junior/task_board.py", "line": 510, "expect": "== \"channel\"", "claim": "channel is a container implemented as a mode"},
+    {"path": "api/codx/junior/chat/chat_context.py", "line": 4, "expect": "A chat is opened from a screen, and the screen decides what the model may do in", "claim": "per-screen capability policy (the surface seed)"},
+    {"path": "api/codx/junior/analytics/decision_model.py", "line": 3, "expect": "Typed models for decision-model analytics.", "claim": "auditable decision models already exist"},
+    {"path": "client/src/store/chats.js", "line": 13, "expect": "export const CHAT_MODES = {", "claim": "11 modes declared in the client"},
+    {"path": "client/src/store/chats.js", "line": 18, "expect": "preview: { value: 'preview'", "claim": "preview has no backend behaviour"},
+    {"path": "client/src/store/chats.js", "line": 20, "expect": "slides: { value: 'slides'", "claim": "slides has no backend behaviour"},
+    {"path": "client/src/components/ChatEntry.vue", "line": 891, "expect": "mode === 'topic'", "claim": "topic is a client label"}
+  ]
+}

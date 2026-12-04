@@ -148,6 +148,11 @@ Modes:
                             (live checkout + Vite HMR, no proxy); dind -> the
                             same live checkout inside the Traefik instance
   --no-dev                  disable the development option
+  --rebuild-all             dev only: stop, migrate the ownership to the
+                            1000:1000 identity, rebuild the dev image and
+                            recreate the container. On a host it is forwarded
+                            to dev-install-shared.sh --rebuild-all; with
+                            --mode dind it rebuilds the nested dev image
   --traefik MODE            Traefik setup: none|primary|slave (master is a
                             legacy alias for primary; the wizard asks for it)
   Default: server as root, local otherwise.
@@ -966,6 +971,31 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [[ "${PRESCAN_MODE}" == "dev" ]] && PRESCAN_DEV=1
 
+# The installer writes its selections to <home>/installation.env, but the block
+# at the top of this file can only look in the invocation folder: the home is
+# not known until the flags are parsed. Now that it is, load that file too, so
+# `bin/codx-junior-<instance> update` and `install.sh --home <home>` reuse every
+# saved selection instead of asking again. An explicit
+# CODX_JUNIOR_INSTALLER_STATE, a file in the invocation folder and the instance
+# settings file still win over it.
+_state_home="${PRESCAN_HOME:-${CODX_JUNIOR_HOME:-}}"
+if [[ -n "${_state_home}" ]]; then
+    _state_home="$(cd "${_state_home}" 2>/dev/null && pwd -P)" || _state_home=""
+fi
+if [[ -n "${_state_home}" && -f "${_state_home}/installation.env" \
+      && "${_state_home}/installation.env" != "${STATE_FILE}" ]]; then
+    while IFS='=' read -r _key _value; do
+        [[ -z "${INSTALLER_STATE[${_key}]:-}" ]] || continue
+        _value="${_value%$'\r'}"
+        _value="${_value%\"}"; _value="${_value#\"}"
+        _value="${_value%\'}"; _value="${_value#\'}"
+        _value="${_value//\$\$/\$}"
+        INSTALLER_STATE["${_key}"]="${_value}"
+    done < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "${_state_home}/installation.env") || true
+    unset _key _value
+fi
+unset _state_home
+
 slugify() {
     local value="${1:-}"
     value="$(printf '%s' "${value}" | tr '[:upper:]' '[:lower:]')"
@@ -1108,6 +1138,7 @@ CONTAINER="${CODX_CONTAINER:-0}"
 NON_INTERACTIVE="${CODX_JUNIOR_NON_INTERACTIVE:-0}"
 INTERACTIVE="${CODX_JUNIOR_INTERACTIVE:-0}"
 COMMAND="install"
+REBUILD_ALL=0
 
 PROVIDER="${CODX_JUNIOR_AI_PROVIDER:-deepseek}"
 API_KEY="${CODX_JUNIOR_AI_API_KEY:-}"
@@ -1238,6 +1269,7 @@ while [[ $# -gt 0 ]]; do
         --interactive)          INTERACTIVE=1; shift ;;
         --dev)                  DEV_MODE=1; shift ;;
         --no-dev)               DEV_MODE=0; shift ;;
+        --rebuild-all)          REBUILD_ALL=1; shift ;;
         --non-interactive|--yes|-y) NON_INTERACTIVE=1; shift ;;
         --ref|--branch|-b)      need "$@"; REF="$2"; shift 2 ;;
         --repo)                 need "$@"; REPO="$2"; shift 2 ;;
@@ -1438,6 +1470,13 @@ if [[ "${MODE}" == "dind" && -z "${PRESCAN_ENV:-}" ]]; then
     ENV_FILE="${HOME_DIR}/.env"
 fi
 
+# --rebuild-all is a DEV-stack action: it migrates the ownership of a bind-mounted
+# checkout and rebuilds the image that runs it. There is no production equivalent
+# (a release install pulls an image), so refusing here beats a silent no-op.
+if [[ "${REBUILD_ALL}" == "1" && "${DEV_MODE}" != "1" ]]; then
+    die "--rebuild-all rebuilds a DEV instance; add --dev (host) or --mode dind --dev"
+fi
+
 # --- development on a host: one implementation -------------------------------
 # A host dev instance is a single container running the checkout, with Vite HMR
 # and the API restarted on purpose. That stack lives in dev-install-shared.sh, so
@@ -1473,6 +1512,7 @@ if [[ "${DEV_MODE}" == "1" && "${MODE}" != "dind" && "${CONTAINER}" != "1" ]]; t
                 if [[ "${PROJECTS_CLI}" == "1" ]]; then DEV_ARGS+=(--projects "${PROJECTS}"); fi
                 if [[ "${COWORKING}" == "1" ]]; then DEV_ARGS+=(--coworking); fi
                 if [[ "${DO_BUILD}" == "1" ]]; then DEV_ARGS+=(--build); fi
+                if [[ "${REBUILD_ALL}" == "1" ]]; then DEV_ARGS+=(--rebuild-all); fi
                 if [[ "${NO_WAIT}" == "1" ]]; then DEV_ARGS+=(--no-wait); fi
                 ;;
             status) DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --status) ;;
@@ -1480,8 +1520,14 @@ if [[ "${DEV_MODE}" == "1" && "${MODE}" != "dind" && "${CONTAINER}" != "1" ]]; t
             down)   DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --down) ;;
             remove) DEV_ARGS=("${DEV_BASE[@]+"${DEV_BASE[@]}"}" --purge)
                     if [[ "${CONFIRM_DELETE}" == "1" ]]; then DEV_ARGS+=(--yes); fi ;;
-            *)      die "'${COMMAND}' is not a host dev action; use ${DEV_SHARED} (--status, --logs, --down, --purge)" ;;
+            *)      die "'${COMMAND}' is not a host dev action; use ${DEV_SHARED} (--status, --logs, --down, --purge, --rebuild-all)" ;;
         esac
+
+        # --rebuild-all replaces the install/update flow; appending it to a
+        # status/logs call would be silently ignored, so reject it early.
+        if [[ "${REBUILD_ALL}" == "1" && "${COMMAND}" != "install" && "${COMMAND}" != "update" ]]; then
+            die "--rebuild-all cannot be combined with '${COMMAND}'; it rebuilds the instance"
+        fi
 
         if [[ "${DRY_RUN}" == "1" ]]; then
             DEV_DISPLAY=()
@@ -1918,7 +1964,7 @@ build_compose_env() {
         "CODX_DIND_SYSBOX=${SYSBOX}"
         "CODX_DEV_SOURCE_HOST=${CODX_SOURCE_DIR}"
         "CODX_INSTALLER_DIR=${INSTALLER_DIR}"
-        "CODX_DEV_REBUILD=$([[ "${DO_BUILD}" == "1" ]] && echo 1 || echo 0)"
+        "CODX_DEV_REBUILD=$([[ "${DO_BUILD}" == "1" || "${REBUILD_ALL}" == "1" ]] && echo 1 || echo 0)"
         "CODX_BUILD_CONTEXT=${CODX_BUILD_CONTEXT:-../..}"
     )
 }
@@ -2164,6 +2210,10 @@ write_cli() {
     cat > "${local_bin}" <<CLI
 #!/usr/bin/env bash
 # Generated by codx-junior-installer/install.sh — do not edit.
+# The saved wizard selections live in the installation home, so say so: a run
+# from any folder (and the in-app update, which calls this script) then reuses
+# them as defaults instead of asking again.
+export CODX_JUNIOR_INSTALLER_STATE=$(printf '%q' "${HOME_DIR}/installation.env")
 exec bash $(printf '%q' "${installer}") --home $(printf '%q' "${HOME_DIR}") --instance $(printf '%q' "${INSTANCE}") --env-file $(printf '%q' "${ENV_FILE}") "\$@"
 CLI
     chmod 755 "${local_bin}" 2>/dev/null || true

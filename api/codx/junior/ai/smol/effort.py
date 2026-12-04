@@ -47,6 +47,12 @@ from codx.junior.ai.smol.constants import (
     MAX_TARGET_SECONDS,
     MAX_TOOL_ROUNDS,
     MAX_WALL_CLOCK_SECONDS,
+    QUICK_MAX_ITERATIONS,
+    QUICK_MAX_TOOL_CALLS,
+    QUICK_MAX_TOOL_ROUNDS,
+    QUICK_REASONING_EFFORT,
+    QUICK_TARGET_SECONDS,
+    QUICK_WALL_CLOCK_SECONDS,
     TOOL_LIMIT_CONTINUATION_MAX_ITERATIONS,
     TOOL_LIMIT_CONTINUATION_MAX_TOOL_CALLS,
     TOOL_LIMIT_CONTINUATIONS,
@@ -59,6 +65,7 @@ MAX_PROFILE: str = "codx-junior-max"
 # ── Resolved tier names ──────────────────────────────────────────────────────
 AGILE_NAME: str = "agile"
 MAX_NAME: str = "max"
+QUICK_NAME: str = "quick"
 DEFAULT_NAME: str = "default"
 
 # ── Validation breadth (written once, reused by every caller) ────────────────
@@ -68,6 +75,9 @@ DEFAULT_NAME: str = "default"
 # MAX:   full suite + coverage + ``security_review_changes``.
 AGILE_VALIDATION: str = "targeted+qa_review_changes"
 MAX_VALIDATION: str = "full+coverage+security"
+# QUICK answers; it does not run a validation gate. The caller (chat mode) is
+# explicit about wanting speed, so the answer is the delivery.
+QUICK_VALIDATION: str = "answer-only"
 
 # Fields an ``overrides``/``settings`` mapping may set.
 _OVERRIDABLE_FIELDS: Tuple[str, ...] = (
@@ -384,6 +394,59 @@ def default_policy(settings: Optional[Mapping[str, Any]] = None) -> EffortPolicy
     return _apply_overrides(policy, settings)
 
 
+def quick_policy(settings: Optional[Mapping[str, Any]] = None) -> EffortPolicy:
+    """
+    Build the QUICK policy (chat mode ``quick``).
+
+    QUICK is the only built-in tier whose clock is ENFORCED: the user selected a
+    chat that must answer in seconds, and being cut gracefully (the work so far
+    is delivered with a notice) is the contract, not an incident. Its budget is
+    also CLAMPED: a profile that carries a bigger ``effort`` block can tune the
+    tools or the reasoning of a quick turn but it cannot reopen the rounds that
+    make the turn slow.
+
+    Args:
+        settings: Optional overrides (applied, then clamped to the quick caps).
+
+    Returns:
+        The quick :class:`EffortPolicy`.
+    """
+    policy = EffortPolicy(
+        name=QUICK_NAME,
+        max_iterations=QUICK_MAX_ITERATIONS,
+        max_tool_calls=QUICK_MAX_TOOL_CALLS,
+        max_tool_rounds=QUICK_MAX_TOOL_ROUNDS,
+        # No course correction: a limit ENDS the turn. Renewing the budget is
+        # exactly what turns a 40 second answer into a 6 minute investigation.
+        continue_on_tool_limit=False,
+        continuations=0,
+        continuation_max_iterations=TOOL_LIMIT_CONTINUATION_MAX_ITERATIONS,
+        continuation_max_calls=TOOL_LIMIT_CONTINUATION_MAX_TOOL_CALLS,
+        wall_clock_seconds=QUICK_WALL_CLOCK_SECONDS,
+        validation=QUICK_VALIDATION,
+        reasoning_effort=QUICK_REASONING_EFFORT,
+        tool_allowlist=None,
+        target_seconds=QUICK_TARGET_SECONDS,
+        stop_on_wall_clock=True,
+    )
+    tuned = _apply_overrides(policy, settings)
+    return replace(
+        tuned,
+        name=QUICK_NAME,
+        continue_on_tool_limit=False,
+        continuations=0,
+        max_iterations=min(tuned.max_iterations, QUICK_MAX_ITERATIONS),
+        max_tool_calls=min(tuned.max_tool_calls, QUICK_MAX_TOOL_CALLS),
+        max_tool_rounds=min(tuned.max_tool_rounds, QUICK_MAX_TOOL_ROUNDS),
+        wall_clock_seconds=(
+            tuned.wall_clock_seconds
+            if 0 < tuned.wall_clock_seconds <= QUICK_WALL_CLOCK_SECONDS
+            else QUICK_WALL_CLOCK_SECONDS
+        ),
+        stop_on_wall_clock=True,
+    )
+
+
 def _tier_policy(
     name: str,
     settings: Optional[Mapping[str, Any]],
@@ -398,6 +461,8 @@ def _tier_policy(
     Returns:
         The tier policy; an unknown name resolves to the plain-chat default.
     """
+    if name == QUICK_NAME:
+        return quick_policy(settings)
     if name == MAX_NAME:
         return max_policy(settings)
     if name == AGILE_NAME:
@@ -420,7 +485,7 @@ def _resolve_base_policy(
     profile names (MAX over AGILE) and finally the plain-chat default policy.
     """
     tier = (effort_name or "").strip().lower()
-    if tier in (AGILE_NAME, MAX_NAME, DEFAULT_NAME):
+    if tier in (AGILE_NAME, MAX_NAME, QUICK_NAME, DEFAULT_NAME):
         return _tier_policy(tier, settings)
 
     names = _normalize_names(profile_names)
@@ -520,11 +585,14 @@ __all__ = [
     "MAX_NAME",
     "MAX_PROFILE",
     "MAX_VALIDATION",
+    "QUICK_NAME",
+    "QUICK_VALIDATION",
     "agile_policy",
     "default_policy",
     "effort_for",
     "is_agile",
     "max_policy",
+    "quick_policy",
 ]
 
 # Made with ❤️ by codx-junior

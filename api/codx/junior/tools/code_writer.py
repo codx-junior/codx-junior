@@ -1,5 +1,4 @@
 import logging
-from codx.junior.chat.chat_engine import ChatEngine
 from langchain.messages import HumanMessage
 from codx.junior.db import Chat
 from codx.junior.settings import CODXJuniorSettings
@@ -21,6 +20,10 @@ async def code_writer(code_text, file_path, language=None, **kwargs):
             - settings (CODXJuniorSettings): Optional settings for configuring the chat engine.
     """
     settings = kwargs.get("settings")
+    # Imported here on purpose: the chat engine imports the tool registry,
+    # so a module level import closes the cycle chat -> tools -> chat.
+    from codx.junior.chat.chat_engine import ChatEngine
+
     chat_engine = ChatEngine(settings=settings, event_manager=None)
     
     language = language or "plaintext"

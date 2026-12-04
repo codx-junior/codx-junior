@@ -340,6 +340,48 @@ MAX_CONTINUATION_MAX_CALLS: int = 8
 MAX_TARGET_SECONDS: float = 7200.0
 MAX_WALL_CLOCK_SECONDS: float = 14400.0
 
+# QUICK (chat mode ``quick``) is the "answer me NOW" tier: the user opened a
+# quick chat, so the turn must come back in seconds and the answer is the
+# delivery, not a multi-round investigation. It is the ONLY built-in tier whose
+# clock is ENFORCED (``stop_on_wall_clock``): selecting quick IS the consent to
+# be cut, and the stop is graceful — the work gathered so far is delivered with
+# an explicit "quick budget spent" notice instead of an error.
+QUICK_MAX_ITERATIONS: int = 6
+QUICK_MAX_TOOL_CALLS: int = 3
+QUICK_MAX_TOOL_ROUNDS: int = 8
+QUICK_TARGET_SECONDS: float = 40.0
+QUICK_WALL_CLOCK_SECONDS: float = 120.0
+# Low reasoning: a quick answer does not need the deep-thinking loop, and the
+# provider spends (and bills) that time per round.
+QUICK_REASONING_EFFORT: str = "low"
+
+# Injected into the system prompt of a quick chat. The budget is enforced by the
+# runtime (``quick_policy``); this is what the model must know BEFORE it plans,
+# because an unnecessary plan is exactly what made the same kind of request take
+# minutes. ``{...}`` placeholders are filled by the chat engine from the QUICK_*
+# constants above, so the prompt can never drift from the real budget.
+QUICK_SYSTEM_SECTION: str = (
+    "\n\n### ⚡ QUICK MODE — answer now\n"
+    "\n"
+    "This chat is in QUICK mode. The budget is HARD: {max_calls} tool call(s) "
+    "per round, {max_rounds} rounds and an ENFORCED {seconds:.0f}s clock. When "
+    "the clock runs out the turn is cut and whatever is ready is delivered.\n"
+    "\n"
+    "**Rules:**\n"
+    "1. Reach the answer with the FEWEST tool calls: batch reads "
+    "(`project_read_file` with several paths, ONE `project_locate`) and write "
+    "the file directly instead of surveying the repository.\n"
+    "2. No plan, no survey, no reproduction step, no full test suite. Go "
+    "straight to the change or the answer.\n"
+    "3. Do NOT write the four-section delivery report unless the user asks for "
+    "it: two or three sentences plus the change (file path and content) is the "
+    "expected answer.\n"
+    "4. If the request is clearly bigger than this budget, say so in ONE line, "
+    "do the smallest useful part and tell the user to switch the chat to a "
+    "normal mode for the rest.\n"
+    "5. Never ask whether to continue.\n"
+)
+
 # ── Tool usage summary (generated only when the tool loop breaks) ─────────────
 # When LoopGuard stops a run, the tool conversation (the results the model saw)
 # would otherwise be discarded. A single lightweight request to the project's
@@ -379,6 +421,14 @@ TOOL_ANALYSIS_SYSTEM_PROMPT: str = (
     "3. **Suggested next step** – the smallest next action to continue.\n"
     "Be factual and specific. Never invent information absent from the tool "
     "results. Keep it under ~300 words."
+)
+
+# Notice appended to a quick answer cut by its enforced clock. The tier name is
+# filled in by ``smol_agent._wall_clock_stop``; ``{seconds}`` is the budget.
+QUICK_STOP_NOTE: str = (
+    "\n\n> ⚡ **Quick mode budget spent** — this turn ran against its "
+    "{seconds:.0f}s quick limit. The answer above is what is ready now; "
+    "switch the chat to a normal mode if the work needs more rounds.\n\n"
 )
 
 # Heading used in logs/events when a tool limit triggers a course correction.

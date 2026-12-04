@@ -61,6 +61,31 @@ test('the messenger renders the section above the conversation', () => {
   assert.ok(section > 0 && section < chatView, 'the section must precede the conversation')
 })
 
+test('the channel summary is rendered with the Document component', () => {
+  // Markdown written in the summary must be rendered, not shown as raw text.
+  assert.match(panel, /import Document from '@\/components\/document\/Document\.vue'/)
+  assert.match(panel, /components: \{ Document, TaskLink \}/)
+  assert.match(panel, /<Document v-else[^>]*:content="summary\.text \|\| 'No summary yet\.'"/)
+  // The plain-text paragraph it replaces is gone.
+  assert.doesNotMatch(panel, /<p v-else[^>]*whitespace-pre-line[^>]*>\{\{ summary\.text/)
+})
+
+test('the channel section starts collapsed', () => {
+  // The conversation keeps the room: the summary and the linked resources are
+  // one tap away, and every channel starts in the same state.
+  assert.match(panel, /expanded: false,/)
+  // Switching channel collapses the section again
+  assert.match(panel, /this\.expanded = false/)
+  // No auto-expand while loading the channel
+  assert.doesNotMatch(panel, /!this\.resources\.length && !this\.summary\.text/)
+  // The header (the handle of the section) stays visible and toggles the body
+  assert.match(panel, /@click="expanded = !expanded"/)
+  assert.match(panel, /:aria-expanded="expanded \? 'true' : 'false'"/)
+  // Opening the summary editor or the link form reveals the body they live in
+  assert.match(panel, /startEdit\(\) \{[\s\S]{0,200}?this\.expanded = true/)
+  assert.match(panel, /toggleAdd\(\) \{[\s\S]{0,200}?this\.expanded = true/)
+})
+
 test('the channels API module covers the whole channel surface', () => {
   assert.match(module_, /export const channelsModule/)
   assert.match(module_, /API\.get\(`\/api\/channels\/\$\{encodeURIComponent\(chatId\)\}`\)/)

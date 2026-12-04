@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -8,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import siteConfig from '../../.vitepress/config.mts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+// The checkout that contains this docs tree (the T5 Docker Hub assertions read it).
+const REPO_ROOT = resolve(ROOT, '..')
 const FEATURES_DIR = join(ROOT, 'features')
 
 interface NavItem {
@@ -79,19 +82,111 @@ function declaredLinks(): string[] {
   return [...collectLinks(themeConfig.nav), ...collectLinks(sidebarBlocks)].filter(isInternal)
 }
 
-/** The markdown file a site link resolves to, or null when nothing exists on disk. */
+// ---------------------------------------------------------------------------
+// The oracle: what git tracks, never what happens to sit in the working tree
+// ---------------------------------------------------------------------------
+//
+// A page that exists on disk but is untracked satisfied a nav entry here, while
+// `git commit -am` cannot contain an untracked file: T2 was green on a state a commit
+// could not reproduce. That is the same false-green class as card 54658755
+// (`ignoreDeadLinks: true`, .vitepress/config.mts:15), reached by a second mechanism.
+// A link may only resolve to a path git already tracks.
+
+let gitRootCache: string | null = null
+let trackedCache: Set<string> | null = null
+
+/** The root of the git checkout that contains this docs tree. */
+function gitRoot(): string {
+  if (gitRootCache !== null) return gitRootCache
+  let root: string
+  try {
+    root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    }).trim()
+  } catch (error) {
+    throw new Error(
+      `the link oracle needs git: \`git rev-parse --show-toplevel\` failed in ${ROOT} ` +
+        `(${(error as Error).message}). Refusing to fall back to the filesystem — that ` +
+        'fallback is the false green this guard exists to stop.',
+    )
+  }
+  if (root === '') {
+    throw new Error('`git rev-parse --show-toplevel` returned an empty path')
+  }
+  gitRootCache = root
+  return root
+}
+
+/**
+ * Every path git tracks, relative to the checkout root. An untracked or ignored file is
+ * absent, so no assertion can be satisfied by a page a commit cannot contain. Asked once
+ * per run: `git ls-files` is the only place the index is read.
+ */
+function trackedFiles(): Set<string> {
+  if (trackedCache !== null) return trackedCache
+  const root = gitRoot()
+  let output: string
+  try {
+    output = execFileSync('git', ['ls-files', '-z'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+    })
+  } catch (error) {
+    throw new Error(
+      `the link oracle needs git: \`git ls-files\` failed in ${root} (${(error as Error).message}). ` +
+        'Refusing to fall back to the filesystem.',
+    )
+  }
+  const tracked = new Set(
+    output
+      .split('\0')
+      .filter((entry) => entry !== '')
+      .map((entry) => toPosix(entry)),
+  )
+  // A wrong checkout root tracks nothing useful and would leave every link unresolved.
+  const probe = toPosix(relative(root, join(ROOT, '.vitepress', 'config.mts')))
+  if (!tracked.has(probe)) {
+    throw new Error(
+      `git reports ${tracked.size} tracked file(s) in ${root} but not the site config ` +
+        `(${probe}): the suite refuses to grade the docs against the wrong tree.`,
+    )
+  }
+  trackedCache = tracked
+  return trackedCache
+}
+
+/** true when a docs-relative path is tracked, i.e. a commit of this checkout can contain it. */
+function isTracked(docsRelativePath: string): boolean {
+  return trackedFiles().has(toPosix(relative(gitRoot(), join(ROOT, docsRelativePath))))
+}
+
+/**
+ * The markdown file a site link resolves to, or null when no tracked file matches.
+ * `isTracked` is the oracle; `existsSync` only guards the later read, so a tracked file
+ * deleted in the working tree resolves to nothing instead of throwing ENOENT.
+ */
 function pageFileFor(link: string): string | null {
   const clean = link.split('#')[0].split('?')[0]
   const withoutBase = BASE !== '/' && clean.startsWith(BASE) ? `/${clean.slice(BASE.length)}` : clean
   const rel = withoutBase.replace(/^\/+/, '').replace(/\/+$/, '')
   const candidates = rel === '' ? ['index.md'] : [`${rel}.md`, `${rel}/index.md`]
-  return candidates.find((candidate) => existsSync(join(ROOT, candidate))) ?? null
+  return (
+    candidates.find((candidate) => isTracked(candidate) && existsSync(join(ROOT, candidate))) ?? null
+  )
 }
 
+/**
+ * The feature pages a commit publishes: the `.md` files on disk that git also tracks.
+ * A disk-only scan would list a page the build never sees, which is neither a published
+ * page nor an orphan of the published site.
+ */
 function featurePages(): string[] {
   return readdirSync(FEATURES_DIR)
     .filter((name) => name.endsWith('.md'))
     .map((name) => `features/${name}`)
+    .filter((page) => isTracked(page))
     .sort()
 }
 
@@ -161,6 +256,38 @@ describe('T2 — no nav or sidebar link points at a page that does not exist', (
   it('every declared link resolves to a markdown file on disk', () => {
     const broken = declaredLinks().filter((link) => pageFileFor(link) === null)
     expect(broken, `dead nav/sidebar links: ${broken.join(', ')}`).toEqual([])
+  })
+})
+
+describe('T2b — a link resolves only to a page git tracks, never to the working tree', () => {
+  // The oracle used to be `existsSync`, so a page present on disk but untracked satisfied a
+  // nav entry while `git commit -am` cannot contain it. That shipped: `config.mts` and
+  // `features/index.md` both linked `features/company-spaces.md` before the page was ever
+  // added to git, and T2 stayed green. This case is what makes the oracle falsifiable —
+  // revert `pageFileFor` to `existsSync` alone and it fails.
+  const FIXTURE = 'qa/oracle-fixture-untracked.md'
+
+  it('an untracked page on disk does not resolve, while a tracked page still does', () => {
+    const fixturePath = join(ROOT, FIXTURE)
+    writeFileSync(fixturePath, '# fixture\n\nOn disk, tracked by nobody.\n')
+    try {
+      // The fixture is real: this is exactly what the old oracle would have resolved.
+      expect(existsSync(fixturePath), 'the fixture was not written to disk').toBe(true)
+      expect(
+        isTracked(FIXTURE),
+        'the fixture must be untracked, or this test proves nothing',
+      ).toBe(false)
+      expect(
+        pageFileFor('/qa/oracle-fixture-untracked'),
+        'an untracked page satisfied a link — the oracle is the working tree again',
+      ).toBeNull()
+
+      // Positive control: a resolver that returned null for everything would fail here.
+      expect(isTracked('features/index.md')).toBe(true)
+      expect(pageFileFor('/features/index')).toBe('features/index.md')
+    } finally {
+      rmSync(fixturePath, { force: true })
+    }
   })
 })
 
@@ -391,11 +518,42 @@ function claimsInSource(page: string, source: string): RouteClaim[] {
 
 const ROUTE_TOKEN = /\/[^\s|\`",)'\]]+/g
 
-/** Routes declared by the REST tables of one page. */
+/** An opening or closing markdown fence: ``` or ~~~, indented by at most three spaces. */
+const FENCE_PATTERN = /^ {0,3}(`{3,}|~{3,})/
+
+/**
+ * Routes declared by one page: the rows of its REST tables **and** the route lists it writes
+ * in a fenced code block. Showing a transport as a block of
+ * `METHOD  /api/route  [note]` lines is a documentation shape, not a promise that some
+ * *other* page carries a table — reading such a block as a claim made
+ * `features/api-mcp-server.md` fail on `GET /api/mcp/info`, a route that page documents and
+ * its own curl example exercises (card 8b828be8). A fence declares only the routes its lines
+ * really name: it does not declare the subtree below them, and the T4 canaries keep a fence
+ * from excusing a route it does not mention.
+ */
 function declaredRoutesIn(source: string): string[] {
   const declared: string[] = []
   let prefix = ''
+  let fence: { char: string; length: number } | null = null
   for (const line of source.split('\n')) {
+    const marker = line.match(FENCE_PATTERN)?.[1]
+    if (marker) {
+      if (fence === null) {
+        fence = { char: marker[0], length: marker.length }
+        continue
+      }
+      if (marker[0] === fence.char && marker.length >= fence.length) {
+        fence = null
+        continue
+      }
+    }
+    if (fence !== null) {
+      for (const match of line.matchAll(CLAIM_PATTERN)) {
+        const route = normalizeRoute(match[2])
+        if (route.startsWith('/api/')) declared.push(route)
+      }
+      continue
+    }
     const under = line.match(/`(\/api\/[^`]*)`/)
     if (!line.trimStart().startsWith('|')) {
       if (under && /\bunder\b/i.test(line)) prefix = normalizeRoute(under[1])
@@ -561,6 +719,60 @@ describe('T4 — every route claimed in the feature pages is published in a rout
       uncovered(claimsInSource('fixture', wrong), publishedRoutes()).map((claim) => claim.route),
     ).toEqual(['/api/companies/{}/nuke/now'])
   })
+
+  it('a route list in a fenced block declares its routes (card 8b828be8)', () => {
+    // Red before the fence parser: a block of `METHOD /api/route` lines declared nothing, so
+    // the page that publishes it was reported against an endpoint it documents itself.
+    const fenced = [
+      '```text',
+      'POST   /api/mcp        JSON-RPC 2.0 (streamable HTTP)',
+      'GET    /api/mcp/info   server and tool metadata',
+      '```',
+    ].join('\n')
+    expect(declaredRoutesIn(fenced)).toEqual(['/api/mcp', '/api/mcp/info'])
+    expect(uncovered(claimsInSource('fixture', fenced), declaredRoutesIn(fenced))).toEqual([])
+
+    // The real page that produced the failure: `features/api-mcp-server.md:21-26`.
+    const published = publishedRoutes()
+    expect(published, 'the fence of features/api-mcp-server.md is not parsed').toContain(
+      '/api/mcp/info',
+    )
+    expect(
+      uncovered(featureRouteClaims(), published).map((claim) => `${claim.page}: ${claim.route}`),
+      'a fenced route list is still read as a claim',
+    ).toEqual([])
+  })
+
+  it('a fence declares only the routes it names — never a route it does not mention', () => {
+    const fenced = [
+      '```text',
+      'GET    /api/mcp/info   server and tool metadata',
+      '```',
+      '',
+      'Undocumented elsewhere: `GET /api/mcp/nonexistent`.',
+    ].join('\n')
+    expect(declaredRoutesIn(fenced)).toEqual(['/api/mcp/info'])
+    expect(
+      uncovered(claimsInSource('fixture', fenced), declaredRoutesIn(fenced)).map(
+        (claim) => claim.route,
+      ),
+    ).toEqual(['/api/mcp/nonexistent'])
+  })
+
+  it('a fence does not declare the subtree below a route it names', () => {
+    const fenced = [
+      '```text',
+      'GET    /api/mcp/info   server and tool metadata',
+      '```',
+      '',
+      'Deeper by two segments: `GET /api/mcp/info/deep/now`.',
+    ].join('\n')
+    expect(
+      uncovered(claimsInSource('fixture', fenced), declaredRoutesIn(fenced)).map(
+        (claim) => claim.route,
+      ),
+    ).toEqual(['/api/mcp/info/deep/now'])
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -573,7 +785,6 @@ describe('T4 — every route claimed in the feature pages is published in a rout
 // to the release workflow, the installer defaults and the publish script, so a
 // rename has to touch the documentation in the same change.
 
-const REPO_ROOT = resolve(ROOT, '..')
 const DOCKER_HUB_PAGE = 'docker-hub.md'
 
 /** The image coordinate the release workflow publishes, e.g. `org/repo`. */

@@ -158,7 +158,7 @@ from codx.junior.ai.smol.agile import (
     agile_clock_for,
     agile_system_section,
 )
-from codx.junior.ai.smol.effort import EffortPolicy, effort_for
+from codx.junior.ai.smol.effort import QUICK_NAME, EffortPolicy, effort_for
 from codx.junior.ai.smol.loop_guard import LoopGuard, ToolLoopError
 from codx.junior.ai.smol.parallel import (
     describe_batches,
@@ -1386,6 +1386,15 @@ class SmolAgent:
             policy.wall_clock_seconds,
             policy.name,
         )
+        if policy.name == QUICK_NAME:
+            # Quick mode is CUT on purpose: the notice names the budget the
+            # user chose instead of the generic harness wording.
+            from codx.junior.ai.smol.constants import QUICK_STOP_NOTE
+
+            return QUICK_STOP_NOTE.format(
+                tier=policy.name,
+                seconds=policy.wall_clock_seconds,
+            )
         return WALL_CLOCK_EXCEEDED_MSG.format(
             tier=policy.name,
             seconds=policy.wall_clock_seconds,
@@ -1737,6 +1746,20 @@ class SmolAgent:
         # limit grants the bounded course correction below. The config key
         # ``continue_on_tool_limit`` remains the highest priority override.
         effort_settings = self._resolve_effort_settings(config, headers)
+        # The same internal payload can NAME the tier the caller wants (a quick
+        # chat sends ``{"name": "quick"}``). The name is not an override, so it
+        # is taken out before the remaining values are applied on top of that
+        # tier: a chat mode selects the METHOD, the profile tunes it.
+        effort_name = (
+            str(
+                effort_settings.pop("name", None)
+                or effort_settings.pop("tier", None)
+                or ""
+            )
+            .strip()
+            .lower()
+            or None
+        )
         effort_policy: EffortPolicy = effort_for(
             profile_names,
             orchestration_info,
@@ -1746,6 +1769,7 @@ class SmolAgent:
                 else bool(config.get(CONTINUE_ON_TOOL_LIMIT_KEY))
             ),
             settings=effort_settings,
+            effort_name=effort_name,
         )
         logger.info(
             "SmolAgent: effort tier=%s reasoning_effort=%s max_iterations=%d "

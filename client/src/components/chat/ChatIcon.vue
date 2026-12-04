@@ -6,6 +6,7 @@
   >
     <span :class="iconColor('text-primary')" v-if="mode === 'task'"><i class="fa-regular fa-file-lines"></i></span>
     <span :class="iconColor('text-secondary')" v-if="!mode || mode === 'chat'"><i class="fa-regular fa-comment"></i></span>
+    <span :class="iconColor('text-success')" v-if="mode === 'quick'"><i class="fa-solid fa-bolt"></i></span>
     <span :class="iconColor('text-accent')" v-if="mode === 'code'"><i class="fa-solid fa-code"></i></span>
     <span :class="iconColor('text-info')" v-if="mode === 'browser'"><i class="fa-brands fa-chrome"></i></span>
     <span :class="iconColor('text-info')" v-if="mode === 'topic'"><i class="fa-regular fa-comments"></i></span>

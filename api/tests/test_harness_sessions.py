@@ -109,6 +109,38 @@ def test_create_stores_the_composer_attachments(service):
     assert message.attachments[0].base64_data == "iVBORw0KGgo="
 
 
+def test_a_task_created_by_voice_is_listed_by_the_harness(service, monkeypatch):
+    """A voice task is a harness session, so the harness view lists it.
+
+    The ticket: "voice assistant must create tasks in the harness so I can
+    follow them in the harness view section". `GET /harness/sessions` only
+    returns chats recognised by `is_harness_chat` (harness tag or descriptor),
+    so the voice path must create the task through this service instead of
+    leaving a plain board card behind.
+    """
+    import importlib
+
+    voice = importlib.import_module("codx.junior.tools.assistant_workspace")
+
+    monkeypatch.setattr(voice, "_chat_manager", lambda _settings: service.chat_manager)
+
+    created = voice._harness_session(
+        service.settings,
+        name="Fix login",
+        description="The login form times out after 30s.",
+        profiles=["codx-junior"],
+    )
+
+    listed = {row["session_id"] for row in service.list()}
+    assert created["session_id"] in listed
+    chat = service.chat_manager.chats[created["session_id"]]
+    assert chat.board == prompts.HARNESS_BOARD
+    assert prompts.HARNESS_TAG in chat.tags
+    assert chat.mode == prompts.HARNESS_MODE
+    assert chat.profiles == [prompts.HARNESS_PROFILE]
+    assert prompts.HARNESS_BRIEF_MARKER in chat.messages[0].content
+
+
 def test_create_accepts_an_image_without_text(service):
     """Pasting only an image is a valid ticket (no empty-prompt error)."""
     summary = service.create("", attachments=[SCREENSHOT])

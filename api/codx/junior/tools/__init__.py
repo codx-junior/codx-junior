@@ -78,6 +78,10 @@ from .voice_tools import (
     voice_switch_chat,
     VOICE_SWITCH_CHAT_TOOL_JSON,
 )
+from .attachment_tools import (
+    chat_attachment,
+    CHAT_ATTACHMENT_TOOL_JSON,
+)
 from .channel_tools import (
     channel_resources,
     channel_summary,
@@ -102,11 +106,13 @@ from .ticket_tools import (
     ticket_query,
     ticket_abandon,
     ticket_autonomy,
+    ticket_notifications,
     TICKET_CREATE_TOOL_JSON,
     TICKET_UPDATE_TOOL_JSON,
     TICKET_QUERY_TOOL_JSON,
     TICKET_ABANDON_TOOL_JSON,
     TICKET_AUTONOMY_TOOL_JSON,
+    TICKET_NOTIFICATIONS_TOOL_JSON,
 )
 from .orchestration_tools import (
     orchestrator,
@@ -919,6 +925,12 @@ TOOLS = [
         "tool_call": ticket_abandon
     },
     {
+        "tool_json": TICKET_NOTIFICATIONS_TOOL_JSON,
+        "settings": ToolSettings(project_settings=True, dual_response=True, scope="chat", cache=False).dict(),
+        "tags": ["ticket", "ticketing", "notifications", "callback", "cross-project", "continue"],
+        "tool_call": ticket_notifications
+    },
+    {
         "tool_json": TICKET_AUTONOMY_TOOL_JSON,
         "settings": {
             "async": True,
@@ -948,6 +960,19 @@ TOOLS = [
         ).dict(),
         "tags": ["voice", "conversation", "switch", "chat"],
         "tool_call": voice_switch_chat
+    },
+    {
+        "tool_json": CHAT_ATTACHMENT_TOOL_JSON,
+        "settings": ToolSettings(
+            project_settings=True,
+            session=True,
+            dual_response=True,
+            scope="global",
+        ).dict(),
+        "tags": [
+            "chat", "attachment", "voice-note", "transcript", "audio", "read"
+        ],
+        "tool_call": chat_attachment
     },
     {
         "tool_json": UI_ACTION_TOOL_JSON,

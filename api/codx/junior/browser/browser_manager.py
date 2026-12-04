@@ -234,13 +234,37 @@ class BrowserManager:
             self._session_folder_path(session_id), download_settings.PROFILE_FOLDER
         )
 
+    def _session_record_fallback_path(self, session_id: str) -> str:
+        """
+        Return the record path used when the session folder is not writable.
+
+        It lives in the sessions root, which this process owns: a session folder
+        created by another user (the Docker daemon creating a missing bind
+        source) cannot hold the record, and a session without a record is
+        invisible in CoWorking.
+        """
+        return os.path.join(self.sessions_path, f"{session_id}{SESSION_FILE_EXTENSION}")
+
     def _session_file_paths(self) -> List[str]:
-        """Return all .session file paths for this project."""
-        return [
+        """
+        Return all .session file paths for this project.
+
+        Two shapes are read: the record inside the session folder (normal) and
+        the one in the sessions root (folder not writable, see
+        :meth:`_save_session_file`).
+        """
+        root = Path(self.sessions_path)
+        paths = [
             str(f)
-            for f in Path(self.sessions_path).glob(f"*/*{SESSION_FILE_EXTENSION}")
+            for f in root.glob(f"*/*{SESSION_FILE_EXTENSION}")
             if f.is_file() and ".trash" not in f.parts
         ]
+        paths.extend(
+            str(f)
+            for f in root.glob(f"*{SESSION_FILE_EXTENSION}")
+            if f.is_file()
+        )
+        return paths
 
     def _session_file_signature(self) -> Tuple[Any, ...]:
         """Cheap signature of every session file (path + mtime + size)."""
@@ -271,11 +295,17 @@ class BrowserManager:
                 session.model_copy(deep=True)
                 for session in getattr(self, "_sessions_list", [])
             ]
-        sessions = []
+        sessions_by_id: Dict[str, BrowserSession] = {}
         for file_path in self._session_file_paths():
             session = self._load_session_from_file(file_path)
-            if session:
-                sessions.append(session)
+            if not session:
+                continue
+            # Both record shapes can exist for one session: the folder record
+            # wins, the root fallback only fills the gap.
+            current = sessions_by_id.get(session.id)
+            if current is None or file_path == self._session_file_path(session.id):
+                sessions_by_id[session.id] = session
+        sessions = list(sessions_by_id.values())
         sessions.sort(key=lambda s: s.created_at, reverse=True)
         self._sessions_signature = signature
         self._sessions_list = sessions
@@ -1128,9 +1158,18 @@ class BrowserManager:
                 ).start()
             except Exception as e:
                 logger.exception("Error moving session folder to trash: %s", e)
-        self.__dict__.setdefault("_session_records", {}).pop(
-            self._session_file_path(session_id), None
-        )
+        records = self.__dict__.setdefault("_session_records", {})
+        for file_path in (
+            self._session_file_path(session_id),
+            self._session_record_fallback_path(session_id),
+        ):
+            records.pop(file_path, None)
+            if file_path != self._session_file_path(session_id):
+                # A record kept outside the folder must go with the session.
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
         self._sessions_signature = None
 
     # -------------------------------------------------------------------------
@@ -2016,35 +2055,71 @@ class BrowserManager:
     # -------------------------------------------------------------------------
 
     def _save_session_file(self, session: BrowserSession) -> None:
-        """Save session metadata to file (atomic replace)."""
+        """
+        Save session metadata to file (atomic replace).
+
+        The record is what makes a session visible in CoWorking, so it is never
+        dropped. A session folder can belong to another user: the Docker daemon
+        creates the bind sources of a container (``/config``, the agent script)
+        with its own uid when it thinks they are missing, which leaves
+        ``<sessions>/<id>`` root-owned and unwritable for the API. When the
+        folder rejects the write the record is kept in the sessions root
+        (``<sessions>/<id>.session``) and read from there.
+        """
         session_folder = self._session_folder_path(session.id)
-        os.makedirs(session_folder, exist_ok=True)
+        try:
+            os.makedirs(session_folder, exist_ok=True)
+        except OSError as ex:
+            logger.debug("Session folder %s is not creatable: %s", session_folder, ex)
 
         file_path = self._session_file_path(session.id)
         try:
-            tmp_path = f"{file_path}.tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write(session.to_json())
-            os.replace(tmp_path, file_path)
-            # The record may hold VNC/SSH passwords: keep it private.
-            try:
-                os.chmod(file_path, 0o600)
-            except OSError:
-                pass
-            logger.debug("Saved session metadata: %s", session.id[:8])
-            try:
-                stat = os.stat(file_path)
-                self.__dict__.setdefault("_session_records", {})[file_path] = (
-                    stat.st_mtime_ns,
-                    stat.st_size,
-                    session.model_copy(deep=True),
-                )
-                # The list is rebuilt lazily from the new files.
-                self._sessions_signature = None
-            except OSError:
-                pass
-        except Exception as e:
-            logger.exception("Error saving session file: %s", e)
+            self._write_session_file(session, file_path)
+            return
+        except OSError as ex:
+            logger.warning(
+                "Session record of %s is not writable at %s (%s): keeping it at %s",
+                session.id[:8],
+                file_path,
+                ex,
+                self._session_record_fallback_path(session.id),
+            )
+        try:
+            self._write_session_file(
+                session, self._session_record_fallback_path(session.id)
+            )
+        except Exception as ex:
+            logger.exception("Error saving session file: %s", ex)
+
+    def _write_session_file(self, session: BrowserSession, file_path: str) -> None:
+        """
+        Write the record of *session* to *file_path* (atomic replace).
+
+        Raises:
+            OSError: When the target folder does not accept the write.
+        """
+        os.makedirs(os.path.dirname(file_path), exist_ok=True)
+        tmp_path = f"{file_path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(session.to_json())
+        os.replace(tmp_path, file_path)
+        # The record may hold VNC/SSH passwords: keep it private.
+        try:
+            os.chmod(file_path, 0o600)
+        except OSError:
+            pass
+        logger.debug("Saved session metadata: %s", session.id[:8])
+        try:
+            stat = os.stat(file_path)
+            self.__dict__.setdefault("_session_records", {})[file_path] = (
+                stat.st_mtime_ns,
+                stat.st_size,
+                session.model_copy(deep=True),
+            )
+            # The list is rebuilt lazily from the new files.
+            self._sessions_signature = None
+        except OSError:
+            pass
 
     def _load_session_from_file(self, file_path: str) -> Optional[BrowserSession]:
         """Load and deserialize a session from a JSON file (signature cache)."""

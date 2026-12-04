@@ -11,6 +11,12 @@
  *   Ctrl+Shift+Enter  → add the message without asking the AI (`add-message`)
  *   anything else     → `none`, the composer leaves the key alone
  *
+ * On MOBILE the soft keyboard has no usable send shortcut and the send button
+ * is always reachable, so the rule is inverted for the bare Enter:
+ *
+ *   Enter             → add a new line (`newline`)
+ *   Ctrl/Cmd+Enter    → send the message (`send`), for a hardware keyboard
+ *
  * The composer only PREVENTS the browser default for the actions it performs
  * itself: a line break is what the textarea does natively, so it is never
  * cancelled, only kept away from host shortcuts.
@@ -26,6 +32,12 @@ export const COMPOSER_ENTER = {
 
 /** Short hint shown in the composer (tooltip) so the shortcuts are discoverable. */
 export const COMPOSER_SHORTCUT_HINT = 'Enter sends · Ctrl+Enter adds a new line'
+
+/**
+ * Hint of the touch composer: the soft keyboard Enter is a line break and the
+ * paper-plane button is the only send path, so the desktop hint would lie.
+ */
+export const COMPOSER_SHORTCUT_HINT_TOUCH = 'Enter adds a new line · tap send to send'
 
 /**
  * True while an IME (Japanese, Chinese, Korean…) is composing: the Enter there
@@ -49,6 +61,8 @@ export function isImeComposing(event) {
  *   bare Enter: sending now would ship a half-written `@mention`.
  * @param {boolean} [options.disabled] The composer is read-only or busy: Enter
  *   keeps its native line-break behaviour instead of sending.
+ * @param {boolean} [options.mobile] Touch composer (soft keyboard): a bare Enter
+ *   adds a new line and the send button sends the message.
  * @return {string} One of `COMPOSER_ENTER`.
  */
 export function resolveComposerEnterAction(event, options = {}) {
@@ -56,7 +70,13 @@ export function resolveComposerEnterAction(event, options = {}) {
 
   // The explicit shortcuts win even with a popup open: the user asked for them.
   const command = Boolean(event.ctrlKey || event.metaKey)
-  if (command) return event.shiftKey ? COMPOSER_ENTER.addMessage : COMPOSER_ENTER.newline
+  if (command) {
+    if (event.shiftKey) return COMPOSER_ENTER.addMessage
+    // Mobile: Enter already adds the line, so the command shortcut is the send.
+    if (!options.mobile) return COMPOSER_ENTER.newline
+    if (options.suggestionsOpen || options.disabled) return COMPOSER_ENTER.newline
+    return COMPOSER_ENTER.send
+  }
   // Alt+Enter (or AltGr) is not a send: never hijack it.
   if (event.altKey) return COMPOSER_ENTER.none
   if (event.shiftKey) return COMPOSER_ENTER.newline
@@ -65,6 +85,8 @@ export function resolveComposerEnterAction(event, options = {}) {
   // is read-only/busy, where the plain line break is the useful behaviour.
   if (options.suggestionsOpen) return COMPOSER_ENTER.none
   if (options.disabled) return COMPOSER_ENTER.none
+  // On mobile the send button is the send path: Enter always adds a new line.
+  if (options.mobile) return COMPOSER_ENTER.newline
   return COMPOSER_ENTER.send
 }
 

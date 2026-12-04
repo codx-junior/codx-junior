@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS = ROOT / "demo" / "tests" / "test_up.sh"
 GATE = ROOT / "tests" / "test_shell.sh"
 INSTALL = ROOT / "tests" / "test_install.sh"
+IMAGE_PATHS = ROOT / "tests" / "test_image_identity_paths.sh"
 
 
 def _run(script: Path) -> subprocess.CompletedProcess:
@@ -55,3 +56,19 @@ def test_install_harness() -> None:
     report = (result.stdout or "") + (result.stderr or "")
     print(report, file=sys.stderr)
     assert result.returncode == 0, f"tests/test_install.sh failed:\n{report}"
+
+
+def test_image_identity_paths() -> None:
+    """The image owns what the API writes at import (the 2026-12-03 release).
+
+    `tests/test_image_identity_paths.sh` pins the contract between
+    `demo/Dockerfile` and `demo/entrypoint.sh`: the HOME-rooted data roots the
+    API creates while being imported exist and belong to the identity, the
+    Playwright browsers stay outside `$HOME`, and the release smoke test can
+    still report why the image did not answer.
+    """
+    assert IMAGE_PATHS.is_file(), f"missing harness: {IMAGE_PATHS}"
+    result = _run(IMAGE_PATHS)
+    report = (result.stdout or "") + (result.stderr or "")
+    print(report, file=sys.stderr)
+    assert result.returncode == 0, f"tests/test_image_identity_paths.sh failed:\n{report}"

@@ -9,6 +9,9 @@ export const namespaced = true
 // ─── Chat Mode Configuration ───────────────────────────────────────────────
 export const CHAT_MODES = {
   chat: { value: 'chat', label: 'Chat', icon: 'fa-comments' },
+  // QUICK: answer now. No knowledge pre-load, no post-turn summary call and a
+  // bounded, enforced budget on the server (see smol.effort.quick_policy).
+  quick: { value: 'quick', label: 'Quick', icon: 'fa-bolt' },
   agent: { value: 'agent', label: 'Agent', icon: 'fa-solid fa-arrows-spin' },
   task: { value: 'task', label: 'Task', icon: 'fa-tasks' },
   topic: { value: 'topic', label: 'Topic', icon: 'fa-lightbulb' },

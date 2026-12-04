@@ -1,0 +1,1357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mockup — Chat Turn Timeline</title>
+<!--
+  MOCKUP — chat turn timeline (processing events of one message)
+  Single file. No build step. No network. Open directly in a browser.
+  Design tokens follow design/01-brand/color-system.md (magenta spectrum on deep blue-slate).
+  Every fake boundary is marked with "MOCK:".
+-->
+<style>
+  /* ── design tokens (design/01-brand/color-system.md) ─────────────────── */
+  :root{
+    --bg:            oklch(15% 0.03 240);
+    --surface:       oklch(22% 0.04 240);
+    --surface-2:     oklch(26% 0.04 240);
+    --sunken:        oklch(15% 0.03 240);
+    --text:          oklch(96% 0.02 240);
+    --text-2:        color-mix(in oklab, var(--text) 70%, transparent);
+    --text-3:        color-mix(in oklab, var(--text) 52%, transparent);
+    --border:        color-mix(in oklab, var(--text) 11%, transparent);
+    --border-soft:   color-mix(in oklab, var(--text) 6%, transparent);
+    --primary:       oklch(65% 0.30 330);
+    --primary-soft:  #FF69B4;
+    --secondary:     #8F008F;
+    --info:          oklch(75% 0.22 220);
+    --success:       oklch(68% 0.28 140);
+    --warning:       oklch(82% 0.26 70);
+    --error:         oklch(68% 0.32 25);
+    --violet:        #7C5CFF;
+    --teal:          #14B8A6;
+    --r-sm:6px; --r-md:10px; --r-lg:14px; --r-pill:999px;
+    --ui: system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono: "SF Mono",Menlo,Monaco,"Courier New",monospace;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.28);
+    --fast:150ms; --base:220ms;
+  }
+  *,*::before,*::after{ box-sizing:border-box }
+  html,body{ margin:0 }
+  body{
+    min-height:100vh;
+    color:var(--text);
+    font:400 14px/1.55 var(--ui);
+    background:
+      radial-gradient(1100px 520px at 12% -12%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 62%),
+      radial-gradient(900px 460px at 92% 0%, color-mix(in oklab, var(--info) 10%, transparent), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing:antialiased;
+  }
+  .mono{ font-family:var(--mono) }
+  .i{ width:14px; height:14px; flex:0 0 auto; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+  .sprite{ position:absolute; width:0; height:0; overflow:hidden }
+
+  /* ── top bar ─────────────────────────────────────────────────────────── */
+  .topbar{
+    position:sticky; top:0; z-index:20;
+    display:flex; align-items:center; gap:14px;
+    padding:10px 20px;
+    background:color-mix(in oklab, var(--bg) 88%, transparent);
+    backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--border-soft);
+  }
+  .brand{ display:flex; align-items:center; gap:10px; min-width:0 }
+  .brand-mark{
+    width:26px;height:26px;border-radius:8px;flex:0 0 auto;
+    background:linear-gradient(140deg, var(--primary), var(--secondary));
+    box-shadow:0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent), 0 0 18px color-mix(in oklab, var(--primary) 35%, transparent);
+    display:grid;place-items:center; color:#fff; font:700 12px/1 var(--ui)
+  }
+  .brand-t{ font:650 14px/1.2 var(--ui) }
+  .brand-s{ font-size:11px; color:var(--text-3) }
+  .topbar .spacer{ flex:1 }
+  .topbar-actions{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end }
+
+  /* ── primitives ──────────────────────────────────────────────────────── */
+  .btn{
+    display:inline-flex; align-items:center; gap:6px;
+    height:30px; padding:0 10px;
+    border-radius:8px; border:1px solid var(--border);
+    background:color-mix(in oklab, var(--text) 4%, transparent);
+    color:var(--text); font:500 12px/1 var(--ui);
+    cursor:pointer; transition:background var(--fast), border-color var(--fast), color var(--fast);
+    white-space:nowrap;
+  }
+  .btn:hover{ background:color-mix(in oklab, var(--text) 9%, transparent); border-color:var(--border) }
+  .btn:active{ background:color-mix(in oklab, var(--text) 13%, transparent) }
+  .btn[aria-pressed="true"]{ background:color-mix(in oklab, var(--primary) 22%, transparent); border-color:color-mix(in oklab, var(--primary) 45%, transparent); color:var(--primary-soft) }
+  .btn-primary{ background:var(--primary); border-color:transparent; color:#fff }
+  .btn-primary:hover{ background:color-mix(in oklab, var(--primary) 85%, white) }
+  .btn-icon{ width:30px; padding:0; justify-content:center }
+  .btn:focus-visible, .chip:focus-visible, .strip:focus-visible, .bar:focus-visible, .insight:focus-visible, .tl-gutter-btn:focus-visible{
+    outline:2px solid var(--primary); outline-offset:2px
+  }
+  .seg{ display:inline-flex; padding:2px; gap:2px; border-radius:9px; background:var(--sunken); border:1px solid var(--border-soft) }
+  .seg button{
+    display:inline-flex; align-items:center; gap:6px;
+    height:26px; padding:0 10px; border:0; border-radius:7px;
+    background:transparent; color:var(--text-2); font:500 12px/1 var(--ui); cursor:pointer;
+    transition:background var(--fast), color var(--fast);
+  }
+  .seg button:hover{ color:var(--text); background:color-mix(in oklab, var(--text) 6%, transparent) }
+  .seg button[aria-pressed="true"]{ background:color-mix(in oklab, var(--primary) 24%, transparent); color:var(--text); box-shadow:inset 0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent) }
+  .dot{ width:7px;height:7px;border-radius:50%;flex:0 0 auto }
+  .dot.ok{ background:var(--success) } .dot.warn{ background:var(--warning) } .dot.err{ background:var(--error) } .dot.run{ background:var(--info); animation:pulse 1.4s infinite }
+  @keyframes pulse{ 0%,100%{opacity:1} 50%{opacity:.35} }
+  .pill{ display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:var(--r-pill);font:600 11px/1 var(--ui);
+         background:color-mix(in oklab, var(--text) 7%, transparent); color:var(--text-2) }
+  .pill.ok{ background:color-mix(in oklab, var(--success) 20%, transparent); color:color-mix(in oklab, var(--success) 85%, white) }
+  .pill.warn{ background:color-mix(in oklab, var(--warning) 20%, transparent); color:var(--warning) }
+  .pill.err{ background:color-mix(in oklab, var(--error) 22%, transparent); color:color-mix(in oklab, var(--error) 80%, white) }
+  .kicker{ font:600 10px/1 var(--ui); letter-spacing:.09em; text-transform:uppercase; color:var(--text-3) }
+
+  /* ── layout ──────────────────────────────────────────────────────────── */
+  .wrap{ max-width:1380px; margin:0 auto; padding:18px 20px 64px; display:flex; flex-direction:column; gap:16px }
+  .card{ background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--shadow); overflow:hidden }
+  .card-head{ display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border-soft); flex-wrap:wrap }
+  .card-head h2{ margin:0; font:650 14px/1.2 var(--ui) }
+  .card-head .hint{ font-size:11.5px; color:var(--text-3) }
+
+  /* ── chat preview ────────────────────────────────────────────────────── */
+  .chat{ padding:14px 16px; display:flex; flex-direction:column; gap:12px }
+  .msg{ display:grid; grid-template-columns:26px minmax(0,1fr); gap:10px }
+  .avatar{ width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font:700 11px/1 var(--ui);color:#fff }
+  .avatar.user{ background:color-mix(in oklab, var(--text) 22%, transparent) }
+  .avatar.assistant{ background:linear-gradient(140deg, var(--primary), var(--secondary)) }
+  .bubble{ background:var(--surface-2); border:1px solid var(--border-soft); border-radius:10px; padding:9px 12px; font-size:13px; color:var(--text-2) }
+  .msg.user .bubble{ background:color-mix(in oklab, var(--info) 10%, transparent); border-color:color-mix(in oklab, var(--info) 22%, transparent) }
+  .msg-meta{ display:flex; align-items:center; gap:8px; font-size:11px; color:var(--text-3); margin-bottom:4px }
+  .mention{ color:var(--primary-soft); background:color-mix(in oklab, var(--primary) 16%, transparent); border-radius:5px; padding:0 4px; font-weight:600 }
+  .msg-foot{ display:flex; align-items:center; gap:10px; margin-top:9px; padding-top:9px; border-top:1px dashed var(--border-soft); flex-wrap:wrap }
+  .msg-foot .lbl{ font-size:11px; color:var(--text-3) }
+  .strip-wrap{ flex:1 1 190px; min-width:150px }
+  .strip{
+    position:relative; height:11px; border-radius:var(--r-pill); overflow:hidden; cursor:pointer;
+    background:color-mix(in oklab, var(--text) 6%, transparent);
+    box-shadow:inset 0 0 0 1px var(--border-soft);
+  }
+  .strip::after{ content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.12), transparent); opacity:0; transition:opacity var(--base) }
+  .strip:hover::after{ opacity:1 }
+  .strip-seg{ position:absolute; top:0; bottom:0; border-radius:2px }
+  .strip-seg.k-llm{ background:var(--info) }
+  .strip-seg.k-tool{ background:var(--success) }
+  .strip-seg.k-subtask{ background:var(--violet) }
+  .strip-seg.k-persist,.strip-seg.k-socket{ background:color-mix(in oklab, var(--warning) 85%, transparent) }
+  .strip-seg.k-error{ background:var(--error) }
+  .linkish{ border:0;background:none;color:var(--primary-soft);font:600 11.5px/1 var(--ui);cursor:pointer;padding:0;display:inline-flex;align-items:center;gap:5px }
+  .linkish:hover{ text-decoration:underline }
+
+  /* ── timeline panel ──────────────────────────────────────────────────── */
+  .panel-head{ padding:12px 16px 0 }
+  .panel-title{ display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+  .panel-title h2{ margin:0; font:650 15px/1.2 var(--ui) }
+  .panel-title .chatid{ font:500 11px/1 var(--mono); color:var(--text-3) }
+  .metrics{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 10px }
+  .metric{
+    display:flex; flex-direction:column; gap:2px; min-width:92px;
+    padding:7px 10px; border-radius:9px;
+    background:var(--sunken); border:1px solid var(--border-soft);
+  }
+  .metric .k{ font:600 9.5px/1 var(--ui); letter-spacing:.07em; text-transform:uppercase; color:var(--text-3) }
+  .metric .v{ font:650 14px/1.1 var(--ui); font-variant-numeric:tabular-nums }
+  .metric .v small{ font:500 10px/1 var(--ui); color:var(--text-3); margin-left:3px }
+  .toolbar{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:0 0 12px 0 }
+  .toolbar .sep{ width:1px; height:20px; background:var(--border); margin:0 2px }
+  .chip{
+    display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 9px;
+    border-radius:var(--r-pill); border:1px solid var(--border);
+    background:transparent; color:var(--text-3);
+    font:500 11.5px/1 var(--ui); cursor:pointer; transition:all var(--fast);
+  }
+  .chip .sw{ width:7px;height:7px;border-radius:2px;background:currentColor;opacity:.9 }
+  .chip[aria-pressed="true"]{ color:var(--text); background:color-mix(in oklab, var(--text) 7%, transparent) }
+  .chip[aria-pressed="false"]{ opacity:.45; text-decoration:line-through }
+  .chip:hover{ border-color:color-mix(in oklab, var(--text) 24%, transparent) }
+
+  .panel-body{ display:grid; grid-template-columns:minmax(0,1fr) 344px; gap:14px; padding:0 16px 16px }
+  .tl{ --gutter:154px; min-width:0; border:1px solid var(--border-soft); border-radius:var(--r-md); overflow:hidden; background:var(--sunken) }
+  .tl-head{ display:grid; grid-template-columns:var(--gutter) minmax(0,1fr); background:var(--surface); border-bottom:1px solid var(--border) }
+  .gutter-head{ display:flex; align-items:center; padding:0 10px; height:28px; font:600 10px/1 var(--ui); letter-spacing:.08em; text-transform:uppercase; color:var(--text-3); border-right:1px solid var(--border) }
+  .ruler{ position:relative; height:28px; overflow:hidden; cursor:ew-resize }
+  .tick{ position:absolute; top:0; bottom:0; width:1px; background:var(--border-soft) }
+  .tick span{ position:absolute; top:6px; left:4px; font:500 10px/1 var(--mono); color:var(--text-3); white-space:nowrap }
+  .tl-body{ display:grid; grid-template-columns:var(--gutter) minmax(0,1fr) }
+  .gc{
+    display:flex; align-items:center; gap:7px; padding:0 10px; min-width:0;
+    font:500 11px/1.2 var(--ui); color:var(--text-3);
+    border-right:1px solid var(--border); border-bottom:1px solid var(--border-soft);
+    white-space:nowrap; overflow:hidden;
+  }
+  .gc .name{ overflow:hidden; text-overflow:ellipsis }
+  .gc.lane{ color:var(--text-2); font-weight:600 }
+  .gc.group{ background:var(--surface); color:var(--text-2); font-weight:600; cursor:pointer }
+  .gc.group:hover{ background:var(--surface-2) }
+  .gc.tool{ font-family:var(--mono); font-size:10.5px; cursor:pointer; padding-left:20px }
+  .gc.tool:hover{ color:var(--text); background:color-mix(in oklab, var(--text) 4%, transparent) }
+  .gc.tool.sel{ color:var(--text); background:color-mix(in oklab, var(--primary) 20%, transparent); box-shadow:inset 2px 0 0 var(--primary) }
+  .track{ position:relative; overflow:hidden; border-bottom:1px solid var(--border-soft) }
+  .guide{ position:absolute; top:0; bottom:0; width:1px; background:var(--border-soft); pointer-events:none }
+  .bar{
+    position:absolute; top:4px; bottom:4px; border-radius:4px; min-width:3px;
+    cursor:pointer; transition:filter var(--fast), transform var(--fast), opacity var(--fast);
+    display:flex; align-items:center; overflow:hidden;
+  }
+  .bar:hover{ filter:brightness(1.22); z-index:4 }
+  .bar[aria-selected="true"]{ box-shadow:0 0 0 2px var(--text), 0 0 0 4px color-mix(in oklab, var(--primary) 55%, transparent); z-index:5 }
+  .bar.pending{ opacity:0; pointer-events:none }
+  .bar-label{ font:600 10px/1 var(--ui); color:rgba(0,0,0,.72); padding:0 5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .bar.k-run{ background:linear-gradient(90deg, color-mix(in oklab, var(--primary) 78%, transparent), color-mix(in oklab, var(--secondary) 68%, transparent)); border-radius:5px }
+  .bar.k-llm{ background:color-mix(in oklab, var(--info) 78%, transparent); display:block }
+  .bar.k-llm .llm-wait{
+    position:absolute; left:0; top:0; bottom:0; border-radius:4px 0 0 4px;
+    background:repeating-linear-gradient(135deg, color-mix(in oklab, var(--info) 34%, transparent) 0 4px, transparent 4px 8px);
+  }
+  .bar.k-llm .llm-stream{ position:absolute; right:0; top:0; bottom:0; border-radius:0 4px 4px 0; background:color-mix(in oklab, var(--info) 82%, transparent) }
+  .bar.k-llm .bar-label{ position:absolute; left:6px; top:50%; transform:translateY(-50%); z-index:2; color:#04121c }
+  .bar.k-tool{ background:color-mix(in oklab, var(--success) 72%, transparent) }
+  .bar.k-tool.err{ background:color-mix(in oklab, var(--error) 85%, transparent) }
+  .bar.k-tool.err .bar-label{ color:#fff }
+  .bar.k-subtask{ background:color-mix(in oklab, var(--violet) 72%, transparent) }
+  .bar.k-persist,.bar.k-socket{ background:color-mix(in oklab, var(--warning) 62%, transparent) }
+  .bar.k-message{ background:var(--primary) }
+  .bar.k-error{ background:var(--error) }
+  .marker{
+    position:absolute; top:50%; width:9px; height:9px; margin-left:-4.5px; margin-top:-4.5px;
+    transform:rotate(45deg); border-radius:2px; cursor:pointer;
+    background:var(--primary); box-shadow:0 0 0 1px rgba(0,0,0,.5);
+  }
+  .marker.k-done{ background:var(--success) }
+  .marker.k-error{ background:var(--error); border-radius:50% }
+  .marker[aria-selected="true"]{ outline:2px solid var(--text); outline-offset:1px }
+  .marker.pending{ opacity:0 }
+  .playhead{ position:absolute; top:0; bottom:0; width:2px; background:var(--primary-soft); box-shadow:0 0 10px var(--primary); pointer-events:none; opacity:0; z-index:6 }
+  .playhead.on{ opacity:1 }
+  .nowline{ position:absolute; top:0; bottom:0; width:1px; background:color-mix(in oklab, var(--primary-soft) 55%, transparent); pointer-events:none }
+
+  .minimap{ margin-left:var(--gutter); height:34px; position:relative; padding:6px 0 8px; cursor:pointer; border-top:1px solid var(--border-soft); background:var(--surface) }
+  .mm-inner{ position:relative; height:100%; border-radius:4px; background:color-mix(in oklab, var(--text) 6%, transparent); overflow:hidden }
+  .mm-seg{ position:absolute; top:2px; bottom:2px; border-radius:2px; opacity:.75 }
+  .brush{ position:absolute; top:0; bottom:0; border:1px solid var(--primary-soft); background:color-mix(in oklab, var(--primary) 18%, transparent); border-radius:3px; cursor:grab }
+  .brush:active{ cursor:grabbing }
+  .legend{ display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:9px 0 0 var(--gutter); font-size:11px; color:var(--text-3) }
+  .legend .it{ display:inline-flex; align-items:center; gap:5px }
+  .legend .sw{ width:9px;height:9px;border-radius:2px }
+
+  /* ── right rail ──────────────────────────────────────────────────────── */
+  .rail{ display:flex; flex-direction:column; gap:12px; min-width:0 }
+  .rail-card{ background:var(--sunken); border:1px solid var(--border-soft); border-radius:var(--r-md); overflow:hidden }
+  .rail-head{ display:flex; align-items:center; gap:8px; padding:9px 11px; border-bottom:1px solid var(--border-soft); background:var(--surface) }
+  .rail-head h3{ margin:0; font:650 11.5px/1 var(--ui); letter-spacing:.05em; text-transform:uppercase; color:var(--text-2) }
+  .rail-head .count{ margin-left:auto; font:600 10px/1 var(--ui); color:var(--text-3) }
+  .insight{
+    display:grid; grid-template-columns:16px minmax(0,1fr); gap:8px; width:100%; text-align:left;
+    padding:9px 11px; border:0; border-bottom:1px solid var(--border-soft);
+    background:transparent; color:inherit; cursor:pointer; transition:background var(--fast);
+  }
+  .insight:hover{ background:color-mix(in oklab, var(--text) 5%, transparent) }
+  .insight:last-child{ border-bottom:0 }
+  .insight .t{ font:600 12px/1.3 var(--ui) }
+  .insight .d{ font-size:11px; color:var(--text-3); margin-top:2px }
+  .insight .when{ font:500 10px/1 var(--mono); color:var(--text-3); margin-top:4px }
+  .insight.error .i{ color:var(--error) } .insight.warning .i{ color:var(--warning) } .insight.info .i{ color:var(--info) }
+  .empty{ padding:22px 14px; text-align:center; color:var(--text-3); font-size:12px }
+  .empty .i{ width:20px;height:20px; color:var(--success); margin:0 auto 6px; display:block }
+  .detail{ padding:11px }
+  .dl{ display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 10px; margin:0; font-size:11.5px }
+  .dl dt{ color:var(--text-3) }
+  .dl dd{ margin:0; text-align:right; font-family:var(--mono); font-size:11px; color:var(--text-2); overflow-wrap:anywhere }
+  .detail h4{ display:flex; align-items:center; gap:7px; margin:0 0 3px; font:650 12.5px/1.25 var(--ui) }
+  .detail .sub{ font:500 10.5px/1 var(--mono); color:var(--text-3); margin-bottom:9px }
+  .pre{
+    margin:8px 0 0; padding:8px; max-height:132px; overflow:auto;
+    background:var(--bg); border:1px solid var(--border-soft); border-radius:6px;
+    font:400 10.5px/1.5 var(--mono); color:var(--text-2); white-space:pre-wrap; overflow-wrap:anywhere;
+  }
+  .errbox{ margin-top:8px; padding:8px; border-radius:6px; font-size:11px;
+           background:color-mix(in oklab, var(--error) 14%, transparent); border:1px solid color-mix(in oklab, var(--error) 32%, transparent); color:color-mix(in oklab, var(--error) 78%, white) }
+  .detail-actions{ display:flex; gap:6px; margin-top:10px; flex-wrap:wrap }
+
+  /* ── states ──────────────────────────────────────────────────────────── */
+  .skeleton{ padding:16px; display:flex; flex-direction:column; gap:9px }
+  .sk-row{ height:13px; border-radius:5px; background:linear-gradient(90deg, var(--surface-2), color-mix(in oklab, var(--text) 9%, transparent), var(--surface-2)); background-size:220% 100%; animation:shimmer 1.3s linear infinite }
+  @keyframes shimmer{ 0%{background-position:120% 0} 100%{background-position:-120% 0} }
+  .state{ padding:30px 18px; text-align:center }
+  .state h3{ margin:8px 0 4px; font:650 14px/1.2 var(--ui) }
+  .state p{ margin:0 0 14px; font-size:12px; color:var(--text-3) }
+  .state .i{ width:26px; height:26px; margin:0 auto; display:block; color:var(--error) }
+
+  /* ── tooltip + toast ─────────────────────────────────────────────────── */
+  #tooltip{
+    position:fixed; z-index:60; pointer-events:none; opacity:0; transform:translateY(4px);
+    transition:opacity 120ms, transform 120ms;
+    max-width:290px; padding:7px 9px; border-radius:8px;
+    background:var(--surface-2); border:1px solid var(--border); box-shadow:var(--shadow);
+    font:500 11px/1.45 var(--ui); color:var(--text-2);
+  }
+  #tooltip.on{ opacity:1; transform:translateY(0) }
+  #tooltip b{ color:var(--text); font-weight:650 }
+  #tooltip .tt-t{ font:650 11.5px/1.3 var(--ui); color:var(--text); margin-bottom:2px }
+  #tooltip .tt-m{ font-family:var(--mono); font-size:10.5px; color:var(--text-3) }
+  #toast{
+    position:fixed; left:50%; bottom:22px; transform:translate(-50%, 16px); z-index:70;
+    padding:9px 14px; border-radius:var(--r-pill); font:600 12px/1 var(--ui);
+    background:var(--surface-2); border:1px solid var(--border); box-shadow:var(--shadow);
+    opacity:0; pointer-events:none; transition:opacity var(--base), transform var(--base);
+  }
+  #toast.on{ opacity:1; transform:translate(-50%, 0) }
+
+  @media (max-width:1080px){
+    .panel-body{ grid-template-columns:minmax(0,1fr) }
+    .rail{ flex-direction:row; flex-wrap:wrap }
+    .rail-card{ flex:1 1 300px }
+  }
+  @media (max-width:720px){
+    .wrap{ padding:12px }
+    .tl{ --gutter:110px }
+    .msg{ grid-template-columns:22px minmax(0,1fr) }
+  }
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{ transition:none !important; animation:none !important }
+  }
+</style>
+</head>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0 5 5L21 21H3l7.7-7.7a4 4 0 0 0 5-5Z"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="9" r="2.2"/><path d="M6 7.2v9.6M18 11.2c0 4-6 2.6-10.4 5.4"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7" ry="2.6"/><path d="M5 5.5v13c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-13M5 12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-1.5 4L16 12H5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17.2v.2"/></symbol>
+  <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.6L16 9.5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8.2v.2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5 19 12 7 19.5Z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-zin" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5M11 8.5v5M8.5 11h5"/></symbol>
+  <symbol id="i-zout" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5M8.5 11h5"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.9-6.4"/><path d="M3 4v5h5"/></symbol>
+  <symbol id="i-chevron-r" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-chevron-d" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5H6a2 2 0 0 0-2 2v9"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">cj</div>
+    <div>
+      <div class="brand-t">Chat turn timeline</div>
+      <div class="brand-s">processing events of one message — mockup</div>
+    </div>
+  </div>
+  <div class="spacer"></div>
+  <div class="topbar-actions">
+    <span class="pill" id="mock-flag" title="A dev-only switch that forces the mock API to fail">MOCK DATA</span>
+    <button class="btn" data-action="toggle-fail" id="fail-btn" aria-pressed="false" title="Force the mock endpoint to return HTTP 500">
+      <svg class="i"><use href="#i-alert"/></svg> Force error
+    </button>
+    <button class="btn" data-action="toggle-strip" id="strip-btn" aria-pressed="true" title="Collapse / expand the in-message strip">
+      <svg class="i"><use href="#i-eye"/></svg> In-message strip
+    </button>
+    <button class="btn" data-action="reset" title="Clear localStorage and reload the mock">
+      <svg class="i"><use href="#i-reset"/></svg> Reset mock
+    </button>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="card" id="chat-card">
+    <div class="card-head">
+      <svg class="i" style="color:var(--primary-soft)"><use href="#i-layers"/></svg>
+      <h2>In the message</h2>
+      <span class="hint">each assistant message carries a compressed strip — click it to open the full timeline</span>
+    </div>
+    <div class="chat" id="chat-body"></div>
+  </section>
+
+  <section class="card" id="panel">
+    <div class="panel-head" id="panel-head"></div>
+    <div class="panel-body" id="panel-body"></div>
+  </section>
+</main>
+
+<div id="tooltip" role="tooltip"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* ============================================================================
+   A. MOCK DATA — mirrors api/codx/junior/db.py (ToolEvent, LifeCycleEvent)
+   ============================================================================ */
+const S = s => Math.round(s * 1000);              // seconds -> ms
+let _eid = 0;
+
+/**
+ * One timeline event.
+ * kind : message | run | llm | tool | subtask | persist | socket | error
+ * lane : events | turn | llm | tools | subtasks | io
+ */
+function ev(kind, lane, label, start, dur, status, meta) {
+  return {
+    id: 'e' + (++_eid),
+    kind, lane, label,
+    start: S(start),
+    dur: dur == null ? null : S(dur),
+    status: status || 'ok',
+    meta: meta || {}
+  };
+}
+
+/* MOCK: turn 1 — a healthy turn (no anomalies) */
+const TURN_HEALTHY = {
+  id: 't_A', name: 'Healthy turn', chat_id: 'chat_9a41', started_at: '09:12:06',
+  model: 'gpt-4.1', profiles: ['Mockups'], duration: S(21.6),
+  events: [
+    ev('message', 'events', 'Message sent', 0, null, 'ok', { role: 'user', chars: 412, mentions: '@Mockups' }),
+    ev('run', 'turn', 'Turn', 0.12, 21.48, 'ok', { run_id: 'run_8f31c2', agent: 'smol', model: 'gpt-4.1', status: 'done' }),
+    ev('llm', 'llm', 'round 1', 0.26, 6.14, 'ok', { model: 'gpt-4.1', prompt_tokens: 4812, completion_tokens: 312, ttft: 980, tps: 60 }),
+    ev('tool', 'tools', 'project_map', 6.50, 0.42, 'ok', { args: { query: 'chat timeline' }, response: '19 files · 3 domains', cached: false }),
+    ev('tool', 'tools', 'project_locate', 6.92, 0.31, 'ok', { args: { query: 'ChatEntryTimeline' }, response: '4 locators', cached: false }),
+    ev('tool', 'tools', 'project_read_file', 7.23, 0.18, 'ok', { args: { file: 'client/src/components/ChatEntryTimeline.vue' }, response: '144 lines', cached: false }),
+    ev('llm', 'llm', 'round 2', 7.50, 6.70, 'ok', { model: 'gpt-4.1', prompt_tokens: 7930, completion_tokens: 486, ttft: 1100, tps: 72 }),
+    ev('tool', 'tools', 'project_write_file', 14.30, 0.24, 'ok', { args: { file: 'design/07-chat-timeline/01-mockup/index.html' }, response: 'written', cached: false }),
+    ev('persist', 'io', 'persist message', 14.60, 0.012, 'ok', { bytes: 18432, store: 'ChatManager.update_message' }),
+    ev('llm', 'llm', 'round 3', 14.70, 6.70, 'ok', { model: 'gpt-4.1', prompt_tokens: 9410, completion_tokens: 402, ttft: 1300, tps: 74 }),
+    ev('persist', 'io', 'persist message', 21.50, 0.09, 'ok', { bytes: 21077, store: 'ChatManager.update_message' }),
+    ev('socket', 'io', 'sio emit', 21.58, 0.004, 'ok', { event: 'message_event', room: 'chat_9a41' }),
+    ev('done', 'events', 'Turn completed', 21.60, null, 'ok', { duration_ms: 21480 })
+  ]
+};
+
+/* MOCK: turn 2 — slow tools, a repeated call and a 37s silent stall */
+const TURN_SLOW = {
+  id: 't_B', name: 'Slow turn · 1 stall', chat_id: 'chat_9a41', started_at: '09:12:06',
+  model: 'gpt-4.1', profiles: ['Mockups'], duration: S(93.4),
+  events: [
+    ev('message', 'events', 'Message sent', 0, null, 'ok', { role: 'user', chars: 1284, mentions: '@Mockups' }),
+    ev('run', 'turn', 'Turn', 0.06, 93.34, 'ok', { run_id: 'run_51ba90', agent: 'smol', model: 'gpt-4.1', status: 'done' }),
+    ev('llm', 'llm', 'round 1', 0.18, 9.62, 'ok', { model: 'gpt-4.1', prompt_tokens: 9240, completion_tokens: 631, ttft: 2980, tps: 95 }),
+    ev('tool', 'tools', 'project_map', 9.90, 0.38, 'ok', { args: { query: 'chat timeline' }, response: '19 files · 3 domains', cached: false }),
+    ev('tool', 'tools', 'project_locate', 10.30, 0.31, 'ok', { args: { query: 'timeline' }, response: '8 locators', cached: false }),
+    ev('tool', 'tools', 'fetch_webpage', 10.70, 7.94, 'ok', { args: { url: 'https://developer.chrome.com/docs/devtools/performance' }, response: '18.4 KB markdown', cached: false }),
+    ev('tool', 'tools', 'fetch_webpage', 18.70, 8.12, 'ok', { args: { url: 'https://developer.chrome.com/docs/devtools/performance' }, response: '18.4 KB markdown', cached: false }),
+    ev('persist', 'io', 'persist message', 20.40, 0.013, 'ok', { bytes: 9421, store: 'ChatManager.update_message', reason: 'stream throttle' }),
+    ev('tool', 'tools', 'project_read_file', 26.90, 0.21, 'ok', { args: { file: 'client/src/components/ChatEntryTimeline.vue' }, response: '144 lines', cached: false }),
+    ev('llm', 'llm', 'round 2', 64.90, 9.40, 'ok', { model: 'gpt-4.1', prompt_tokens: 14210, completion_tokens: 512, ttft: 3200, tps: 82 }),
+    ev('subtask', 'subtasks', 'Explore kanban store', 74.40, 18.60, 'ok', {
+      chat_id: 'chat_3f77', profile: 'software_developer', parent_id: 'chat_9a41',
+      llm_rounds: 3, tool_calls: 6, prompt_tokens: 21400, completion_tokens: 1890
+    }),
+    ev('persist', 'io', 'persist message', 93.10, 0.014, 'ok', { bytes: 27844, store: 'ChatManager.update_message' }),
+    ev('done', 'events', 'Turn completed', 93.40, null, 'ok', { duration_ms: 93340 })
+  ]
+};
+
+/* MOCK: turn 3 — tool errors then a run error */
+const TURN_ERROR = {
+  id: 't_C', name: 'Failed turn', chat_id: 'chat_9a41', started_at: '09:13:43',
+  model: 'gpt-4.1', profiles: ['Mockups'], duration: S(14.88),
+  events: [
+    ev('message', 'events', 'Message sent', 0, null, 'ok', { role: 'user', chars: 96, mentions: '—' }),
+    ev('run', 'turn', 'Turn', 0.04, 14.84, 'error', { run_id: 'run_c1d4e7', agent: 'smol', model: 'gpt-4.1', status: 'error', error: 'loop guard: 3 consecutive tool failures' }),
+    ev('llm', 'llm', 'round 1', 0.15, 3.45, 'ok', { model: 'gpt-4.1', prompt_tokens: 5210, completion_tokens: 288, ttft: 420, tps: 88 }),
+    ev('tool', 'tools', 'project_read_file', 3.70, 0.28, 'error', { args: { file: 'client/src/foo.vue' }, error: 'File not found: client/src/foo.vue', cached: false }),
+    ev('tool', 'tools', 'project_read_file', 4.10, 0.24, 'ok', { args: { file: 'client/src/App.vue' }, response: '312 lines', cached: false }),
+    ev('llm', 'llm', 'round 2', 4.40, 4.60, 'ok', { model: 'gpt-4.1', prompt_tokens: 6120, completion_tokens: 341, ttft: 860, tps: 91 }),
+    ev('tool', 'tools', 'docker_exec', 9.20, 0.70, 'error', { args: { container: 'codx-api', command: 'ls /app' }, error: 'container "codx-api" is not running', cached: false }),
+    ev('llm', 'llm', 'round 3', 9.95, 4.20, 'error', { model: 'gpt-4.1', prompt_tokens: 6840, completion_tokens: 122, ttft: 940, tps: 41, error: 'stream interrupted: tool loop guard' }),
+    ev('error', 'events', 'Run error', 14.20, null, 'error', { error: 'loop guard: 3 consecutive tool failures', recoverable: false }),
+    ev('persist', 'io', 'persist message', 14.60, 0.011, 'error', { bytes: 6120, store: 'ChatManager.update_message', note: 'persisted with error' }),
+    ev('error', 'events', 'Turn failed', 14.88, null, 'error', { duration_ms: 14840 })
+  ]
+};
+
+const TURNS = { t_A: TURN_HEALTHY, t_B: TURN_SLOW, t_C: TURN_ERROR };
+
+/* MOCK: chat thread — messages point at the turn that produced them */
+const CHAT = {
+  id: 'chat_9a41',
+  name: 'Timeline graph for chats and messages',
+  project: 'codx-junior-platform',
+  messages: [
+    { id: 'm1', role: 'user', user: 'xavier', at: '09:12:04',
+      content: '@mockups show me a mockup of a timeline graph to visualise the processing events of a message: start, message send, tool_event, subtask, error, reading response…' },
+    { id: 'm2', role: 'assistant', turnId: 't_B', at: '09:12:06',
+      content: 'Built a DevTools-style waterfall: one lane per concern (turn, LLM round, each tool, subtask, storage), plus an insights rail that flags slow tools, silent gaps and repeated calls.',
+      files: ['design/07-chat-timeline/01-mockup/index.html'] },
+    { id: 'm3', role: 'user', user: 'xavier', at: '09:13:41',
+      content: 'nice — and when the turn fails, does it show where it broke?' },
+    { id: 'm4', role: 'assistant', turnId: 't_C', at: '09:13:43',
+      content: 'Yes — errors land on the exact bar (tool, LLM stream or run) and the insight row jumps to it. This turn died on the tool loop guard.' }
+  ]
+};
+
+/* ============================================================================
+   B. MOCK SERVER — single fetch interception, latency + failure injection
+   ============================================================================ */
+const nowIso = () => new Date().toISOString();
+const jsonResponse = (data, status = 200) =>
+  ({ ok: status >= 200 && status < 300, status, json: async () => data });
+
+const routes = [
+  { method: 'GET', path: /^\/api\/chats\/([^/]+)\/messages$/, handler: () => ({ chat: CHAT }) },
+  { method: 'GET', path: /^\/api\/chats\/([^/]+)\/turns\/([^/]+)\/timeline$/, handler: ({ params }) => {
+      const turn = TURNS[params[1]];
+      return turn ? { ...turn, insights: computeInsights(turn), served_at: nowIso() } : null;
+    } }
+];
+
+function mockFetch(url, init) {
+  init = init || {};
+  const { pathname } = new URL(url, location.origin);
+  const method = (init.method || 'GET').toUpperCase();
+  const route = routes.find(r => r.method === method && r.path.test(pathname));
+  const failForced = new URL(url, location.origin).searchParams.get('_fail') === '1';
+
+  return new Promise(resolve => {
+    setTimeout(() => {
+      if (failForced) return resolve(jsonResponse({ error: 'internal_server_error', detail: 'mock failure injected by the dev switch' }, 500));
+      if (!route) return resolve(jsonResponse({ error: 'not_found' }, 404));
+      const params = pathname.match(route.path).slice(1);
+      const result = route.handler({ params });
+      resolve(result == null ? jsonResponse({ error: 'not_found' }, 404) : jsonResponse(result));
+    }, 160 + Math.random() * 260);
+  });
+}
+
+/* ============================================================================
+   C. STATE
+   ============================================================================ */
+const LS_KEY = 'mock.codx.timeline.v1';
+
+const state = {
+  turn: null,
+  turnId: 't_B',
+  loading: true,
+  error: null,
+  forceFail: false,
+  showStrip: true,
+  selectedId: null,
+  view: { start: 0, end: 1 },
+  filters: { llm: true, tool: true, subtask: true, io: true, events: true },
+  toolsOpen: true,
+  replay: { t: null, playing: false, raf: 0, last: 0 },
+  insights: []
+};
+
+function saveState() {
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      turnId: state.turnId, filters: state.filters, toolsOpen: state.toolsOpen, showStrip: state.showStrip
+    }));
+  } catch (e) { /* storage may be blocked — mockup keeps working */ }
+}
+function loadState() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (p.turnId && TURNS[p.turnId]) state.turnId = p.turnId;
+    if (p.filters) state.filters = Object.assign(state.filters, p.filters);
+    if (typeof p.toolsOpen === 'boolean') state.toolsOpen = p.toolsOpen;
+    if (typeof p.showStrip === 'boolean') state.showStrip = p.showStrip;
+  } catch (e) { /* ignore corrupt state */ }
+}
+
+/* ============================================================================
+   D. HELPERS
+   ============================================================================ */
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fmtDur = ms => ms == null ? '—' : (ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + 's');
+const fmtT = ms => (ms / 1000).toFixed(2) + 's';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const icon = (n, cls) => `<svg class="i ${cls || ''}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const kindIcon = k => ({ message: 'flag', run: 'clock', llm: 'zap', tool: 'wrench', subtask: 'branch', persist: 'db', socket: 'db', error: 'alert', done: 'check' }[k] || 'info');
+const groupOf = k => (k === 'message' || k === 'done' || k === 'error') ? 'events'
+  : (k === 'persist' || k === 'socket') ? 'io' : k === 'run' ? 'turn' : k;
+
+function pct(t, view) { return clamp((t - view.start) / (view.end - view.start) * 100, -400, 400); }
+
+function ticksFor(view) {
+  const span = view.end - view.start;
+  const steps = [100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 15000, 20000, 30000, 60000];
+  const step = steps.find(s => span / s <= 9) || 60000;
+  const first = Math.ceil(view.start / step) * step;
+  const list = [];
+  for (let t = first; t <= view.end; t += step) list.push(t);
+  return { step, list };
+}
+const tickLabel = (t, step) => step >= 1000 ? (t / 1000).toFixed(step >= 10000 ? 0 : 1) + 's' : t + 'ms';
+
+/* ── derived numbers ────────────────────────────────────────────────────── */
+function summarize(turn) {
+  const t = turn.events;
+  const llm = t.filter(e => e.kind === 'llm').reduce((n, e) => n + (e.dur || 0), 0);
+  const tool = t.filter(e => e.kind === 'tool').reduce((n, e) => n + (e.dur || 0), 0);
+  const sub = t.filter(e => e.kind === 'subtask').reduce((n, e) => n + (e.dur || 0), 0);
+  const io = t.filter(e => e.kind === 'persist' || e.kind === 'socket').reduce((n, e) => n + (e.dur || 0), 0);
+  const prompt = t.reduce((n, e) => n + (e.meta.prompt_tokens || 0), 0);
+  const completion = t.reduce((n, e) => n + (e.meta.completion_tokens || 0), 0);
+  const cost = prompt / 1e6 * 3 + completion / 1e6 * 15;
+  const busy = llm + tool + sub + io;
+  return {
+    total: turn.duration, llm, tool, sub, io,
+    idle: Math.max(0, turn.duration - busy),
+    prompt, completion, cost,
+    tools: t.filter(e => e.kind === 'tool').length,
+    rounds: t.filter(e => e.kind === 'llm').length,
+    errors: t.filter(e => e.status === 'error').length
+  };
+}
+
+/* ── insights engine (deterministic rules, computed from the events) ────── */
+function computeInsights(turn) {
+  const out = [];
+  const evs = turn.events;
+  const ordered = evs.filter(e => e.lane !== 'turn' && e.lane !== 'events').sort((a, b) => a.start - b.start);
+
+  // 1. run failure — ONE insight for the whole turn, anchored on the error marker
+  const runFails = evs.filter(e => (e.kind === 'run' || e.kind === 'error') && e.status === 'error');
+  if (runFails.length) {
+    const anchor = runFails.find(e => e.kind === 'error') || runFails[0];
+    const withMsg = runFails.find(e => e.meta.error);
+    out.push({
+      severity: 'error', at: anchor.start, eventId: anchor.id, title: 'Run failed',
+      detail: (withMsg ? withMsg.meta.error : 'unknown error') +
+              ' — the turn stopped here, ' + fmtT(turn.duration) + ' after the message was sent.'
+    });
+  }
+
+  // 2. tool / LLM failures — one per distinct failure, never per duplicated event
+  const seenErr = new Set();
+  evs.filter(e => e.status === 'error' && ['tool', 'llm'].includes(e.kind)).forEach(e => {
+    const title = e.kind === 'llm' ? 'LLM error · ' + e.label : 'Tool error · ' + e.label;
+    const key = title + '|' + (e.meta.error || '');
+    if (seenErr.has(key)) return;
+    seenErr.add(key);
+    out.push({
+      severity: 'error', at: e.start, eventId: e.id, title,
+      detail: (e.meta.error || 'unknown error') + (e.kind === 'llm'
+        ? ' — the stream ended before the response was complete.'
+        : ' — the agent kept going with an error in its context.')
+    });
+  });
+
+  // 3. slow tools (> 5s)
+  evs.filter(e => e.kind === 'tool' && e.status !== 'error' && (e.dur || 0) > 5000).forEach(e => {
+    out.push({
+      severity: 'warning', at: e.start, eventId: e.id,
+      title: 'Slow tool · ' + e.label,
+      detail: 'Took ' + fmtDur(e.dur) + ' (threshold 5.0s) — ' + Math.round((e.dur || 0) / 5000 * 10) / 10 + '× the budget.'
+    });
+  });
+
+  // 4. silent gaps (> 8s with no event)
+  let cursor = 0;
+  ordered.forEach(e => {
+    const gap = e.start - cursor;
+    if (gap > 8000) {
+      const prev = ordered.filter(x => x.start + (x.dur || 0) <= cursor).pop();
+      out.push({
+        severity: 'warning', at: cursor, eventId: e.id,
+        title: 'Silent gap · ' + fmtDur(gap),
+        detail: 'No event between ' + fmtT(cursor) + ' and ' + fmtT(e.start) + (prev ? ' (after ' + prev.label + ')' : '') +
+                ' — no progress heartbeat, so a stall looks exactly like this.'
+      });
+    }
+    cursor = Math.max(cursor, e.start + (e.dur || 0));
+  });
+
+  // 5. repeated tool + identical arguments
+  const seen = new Map();
+  evs.filter(e => e.kind === 'tool').forEach(e => {
+    const key = e.label + '|' + JSON.stringify(e.meta.args || {});
+    if (seen.has(key)) {
+      const prev = seen.get(key);
+      out.push({
+        severity: 'warning', at: e.start, eventId: e.id,
+        title: 'Repeated call · ' + e.label,
+        detail: 'Identical tool + arguments ran again ' + fmtDur(e.start - prev.start) + ' later: ' +
+                fmtDur(prev.dur) + ' + ' + fmtDur(e.dur) + ' wasted — the tool cache did not answer it.'
+      });
+    } else seen.set(key, e);
+  });
+
+  // 6. slow first token (> 2.5s)
+  evs.filter(e => e.kind === 'llm' && (e.meta.ttft || 0) > 2500).forEach(e => {
+    out.push({
+      severity: 'warning', at: e.start, eventId: e.id,
+      title: 'Slow first token · ' + fmtDur(e.meta.ttft),
+      detail: 'The user stares at a spinner for ' + fmtDur(e.meta.ttft) + ' before any text arrives (threshold 2.5s).'
+    });
+  });
+
+  // 7. low streaming throughput (< 45 tok/s) — never on a round that already failed
+  evs.filter(e => e.kind === 'llm' && e.status !== 'error' && (e.meta.tps || 999) < 45).forEach(e => {
+    out.push({
+      severity: 'info', at: e.start, eventId: e.id,
+      title: 'Low throughput · ' + e.meta.tps + ' tok/s',
+      detail: 'Streaming was slower than 45 tok/s for this round — reading feels sluggish.'
+    });
+  });
+
+  // 8. subtask holding the turn open (> 15s)
+  evs.filter(e => e.kind === 'subtask' && (e.dur || 0) > 15000).forEach(e => {
+    out.push({
+      severity: 'warning', at: e.start, eventId: e.id,
+      title: 'Subtask blocks the turn · ' + fmtDur(e.dur),
+      detail: e.meta.llm_rounds + ' LLM rounds and ' + e.meta.tool_calls + ' tool calls ran inside ' +
+              e.meta.chat_id + ' while the parent turn waited.'
+    });
+  });
+
+  // 9. retry after a tool error
+  evs.filter(e => e.kind === 'tool').forEach((e, i, arr) => {
+    const prev = arr[i - 1];
+    if (prev && prev.status === 'error' && e.status !== 'error' && e.start - (prev.start + prev.dur) < 1000) {
+      out.push({
+        severity: 'info', at: e.start, eventId: e.id,
+        title: 'Retried after error · ' + e.label,
+        detail: 'The agent recovered by calling the tool again with different arguments (' + fmtDur(e.dur) + ').'
+      });
+    }
+  });
+
+  const rank = { error: 0, warning: 1, info: 2 };
+  return out.sort((a, b) => rank[a.severity] - rank[b.severity] || a.at - b.at);
+}
+
+/* ============================================================================
+   E. RENDER
+   ============================================================================ */
+let barNodes = new Map();   // eventId -> element (for replay without re-render)
+let playheads = [];
+
+function render() {
+  renderChat();
+  renderPanel();
+}
+
+/* ── E.1 the chat (in-message strip) ────────────────────────────────────── */
+function stripHTML(turn) {
+  const d = turn.duration || 1;
+  const segs = turn.events.filter(e => (e.dur || 0) > 0 && ['llm', 'tool', 'subtask', 'persist', 'socket'].includes(e.kind));
+  const inner = segs.map(e => {
+    const left = e.start / d * 100;
+    const w = Math.max(e.dur / d * 100, 0.5);
+    return `<span class="strip-seg k-${e.kind}" style="left:${left.toFixed(2)}%;width:${w.toFixed(2)}%" title="${esc(e.label)} · ${fmtDur(e.dur)}"></span>`;
+  }).join('');
+  return `<div class="strip" data-action="select-turn" data-turn="${turn.id}" role="button" tabindex="0"
+    aria-label="Turn ${esc(turn.name)}: ${fmtDur(turn.duration)}, ${segs.length} segments. Open the full timeline.">${inner}</div>`;
+}
+
+function renderChat() {
+  const el = document.getElementById('chat-body');
+  const rows = CHAT.messages.map(m => {
+    const turn = m.turnId ? TURNS[m.turnId] : null;
+    const sum = turn ? summarize(turn) : null;
+    const active = turn && turn.id === state.turnId;
+    const body = esc(m.content).replace(/@(\w+)/g, '<span class="mention">@$1</span>');
+    const foot = turn && state.showStrip ? `
+      <div class="msg-foot">
+        <span class="lbl">${turn.id === state.turnId ? icon('clock') : ''}</span>
+        <div class="strip-wrap">${stripHTML(turn)}</div>
+        <span class="lbl mono">${fmtDur(turn.duration)}</span>
+        <span class="lbl">${sum.rounds} LLM · ${sum.tools} tools${sum.errors ? ' · ' + sum.errors + ' err' : ''}</span>
+        <button class="linkish" data-action="select-turn" data-turn="${turn.id}">
+          ${icon('chevron-r')} Open timeline${active ? ' (shown)' : ''}
+        </button>
+      </div>` : '';
+    const files = (m.files || []).map(f => `<div class="lbl mono" style="font-size:10.5px">${icon('copy')} ${esc(f)}</div>`).join('');
+    return `
+      <div class="msg ${m.role}">
+        <div class="avatar ${m.role}">${m.role === 'user' ? 'X' : 'cj'}</div>
+        <div>
+          <div class="msg-meta">
+            <span>${esc(m.user || 'codx-junior')}</span><span>·</span><span>${esc(m.at)}</span>
+            ${turn ? `<span class="pill ${turn.id === state.turnId ? 'ok' : ''}">${esc(turn.name)}</span>` : ''}
+          </div>
+          <div class="bubble">${body}${files}</div>
+          ${foot}
+        </div>
+      </div>`;
+  }).join('');
+  el.innerHTML = rows;
+}
+
+/* ── E.2 the panel shell ────────────────────────────────────────────────── */
+function renderPanel() {
+  const head = document.getElementById('panel-head');
+  const body = document.getElementById('panel-body');
+
+  if (state.loading) {
+    head.innerHTML = '';
+    body.innerHTML = `<div class="skeleton" style="grid-column:1/-1">
+      <div class="sk-row" style="width:46%"></div>
+      <div class="sk-row" style="width:78%"></div>
+      <div class="sk-row" style="width:100%;height:120px"></div>
+      <div class="sk-row" style="width:64%"></div>
+    </div>`;
+    return;
+  }
+  if (state.error) {
+    head.innerHTML = '';
+    body.innerHTML = `<div class="state" style="grid-column:1/-1">
+      ${icon('x-circle')}
+      <h3>Could not load the timeline</h3>
+      <p class="mono" style="font-size:11.5px">${esc(state.error)}</p>
+      <button class="btn btn-primary" data-action="retry">${icon('reset')} Retry</button>
+    </div>`;
+    return;
+  }
+
+  const turn = state.turn;
+  const sum = summarize(turn);
+  const status = turn.events.some(e => e.status === 'error') ? 'err' : 'ok';
+  const ticks = ticksFor(state.view);
+
+  head.innerHTML = `
+    <div class="panel-title">
+      <h2>${esc(turn.name)}</h2>
+      <span class="chatid">${esc(turn.chat_id)} · ${esc(turn.model)} · run ${esc(turn.events.find(e => e.kind === 'run').meta.run_id)}</span>
+      <span class="pill ${status === 'err' ? 'err' : 'ok'}"><span class="dot ${status === 'err' ? 'err' : 'ok'}"></span>${status === 'err' ? 'failed' : 'completed'}</span>
+      <div class="spacer" style="flex:1"></div>
+      <div class="seg" role="group" aria-label="Turn to inspect">
+        ${Object.values(TURNS).map(t => `<button data-action="select-turn" data-turn="${t.id}"
+          aria-pressed="${t.id === turn.id}"><span class="dot ${t.id === 't_C' ? 'err' : t.id === 't_B' ? 'warn' : 'ok'}"></span>${esc(t.name)}</button>`).join('')}
+      </div>
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><span class="k">Total</span><span class="v">${fmtDur(sum.total)}</span></div>
+      <div class="metric"><span class="k">LLM</span><span class="v">${fmtDur(sum.llm)}<small>${Math.round(sum.llm / sum.total * 100)}%</small></span></div>
+      <div class="metric"><span class="k">Tools</span><span class="v">${fmtDur(sum.tool)}<small>${sum.tools} calls</small></span></div>
+      <div class="metric"><span class="k">Subtasks</span><span class="v">${fmtDur(sum.sub)}</span></div>
+      <div class="metric"><span class="k">Idle / wait</span><span class="v" style="color:${sum.idle / sum.total > 0.4 ? 'var(--warning)' : 'inherit'}">${fmtDur(sum.idle)}<small>${Math.round(sum.idle / sum.total * 100)}%</small></span></div>
+      <div class="metric"><span class="k">Tokens</span><span class="v">${(sum.prompt + sum.completion).toLocaleString()}<small>in ${sum.prompt.toLocaleString()} / out ${sum.completion.toLocaleString()}</small></span></div>
+      <div class="metric"><span class="k">Cost</span><span class="v">$${sum.cost.toFixed(3)}</span></div>
+    </div>
+
+    <div class="toolbar">
+      ${['llm', 'tool', 'subtask', 'io', 'events'].map(k => `
+        <button class="chip" data-action="filter" data-kind="${k}" aria-pressed="${state.filters[k]}">
+          <span class="sw" style="background:${{ llm: 'var(--info)', tool: 'var(--success)', subtask: 'var(--violet)', io: 'var(--warning)', events: 'var(--primary)' }[k]}"></span>
+          ${{ llm: 'LLM', tool: 'Tools', subtask: 'Subtasks', io: 'Storage', events: 'Events' }[k]}
+        </button>`).join('')}
+      <span class="sep"></span>
+      <button class="btn btn-icon" data-action="zout" aria-label="Zoom out">${icon('zout')}</button>
+      <button class="btn btn-icon" data-action="zin" aria-label="Zoom in">${icon('zin')}</button>
+      <button class="btn" data-action="fit" title="Fit the whole turn (F)">${icon('fit')} Fit</button>
+      <button class="btn" data-action="replay" id="replay-btn" aria-pressed="${state.replay.playing}">
+        ${icon(state.replay.playing ? 'stop' : 'play')} ${state.replay.playing ? 'Stop replay' : 'Replay'}
+      </button>
+      <span class="sep"></span>
+      <span class="hint mono" id="window-lbl">${fmtT(state.view.start)} → ${fmtT(state.view.end)}</span>
+    </div>`;
+
+  body.innerHTML = `<div class="tl" id="tl">${timelineHTML(turn, ticks)}</div>
+    <aside class="rail">
+      ${insightsHTML()}
+      ${detailsHTML()}
+    </aside>`;
+
+  collectNodes();
+  updatePlayhead();
+}
+
+/* ── E.3 timeline (lanes + bars) ────────────────────────────────────────── */
+function timelineHTML(turn, ticks) {
+  const view = state.view;
+  const f = state.filters;
+  const guides = ticks.list.map(t => `<i class="guide" style="left:${pct(t, view).toFixed(3)}%"></i>`).join('');
+  const ruler = ticks.list.map(t =>
+    `<i class="tick" style="left:${pct(t, view).toFixed(3)}%"><span>${tickLabel(t, ticks.step)}</span></i>`).join('');
+
+  const row = (labelHTML, barsHTML, h, cls) =>
+    `<div class="gc ${cls || ''}" style="height:${h}px">${labelHTML}</div>
+     <div class="track" style="height:${h}px">${guides}${barsHTML}<div class="playhead"></div></div>`;
+
+  const eventsRow = f.events ? row(
+    icon('flag') + '<span class="name">Events</span>',
+    turn.events.filter(e => e.lane === 'events').map(e =>
+      `<div class="marker k-${e.kind}" style="left:${pct(e.start, view).toFixed(3)}%"
+        data-action="select-event" data-event="${e.id}" data-tip="${esc(e.label)}|${fmtT(e.start)}|${e.kind}"
+        role="button" tabindex="0" aria-label="${esc(e.label)} at ${fmtT(e.start)}"
+        data-status="${e.status}" aria-selected="${state.selectedId === e.id}"></div>`).join(''), 22, 'lane') : '';
+
+  const turnRow = row(icon('clock') + '<span class="name">Turn</span>',
+    barHTML(turn.events.find(e => e.kind === 'run'), turn, 'k-run', 'Turn'), 26, 'lane');
+
+  const llmRow = f.llm ? row(icon('zap') + '<span class="name">LLM</span>',
+    turn.events.filter(e => e.kind === 'llm').map(e => llmBarHTML(e, turn)).join(''), 30, 'lane') : '';
+
+  // tools: one row per call (DevTools waterfall)
+  const tools = turn.events.filter(e => e.kind === 'tool');
+  const toolsHead = f.tool ? row(
+    `<button class="tl-gutter-btn" data-action="toggle-tools" style="all:unset;cursor:pointer;display:flex;gap:6px;align-items:center;width:100%">
+       ${icon(state.toolsOpen ? 'chevron-d' : 'chevron-r')} ${icon('wrench')}<span class="name">Tools (${tools.length})</span>
+     </button>`, '', 22, 'group') : '';
+  const toolRows = (f.tool && state.toolsOpen) ? tools.map(e => row(
+    `<span class="name" data-action="select-event" data-event="${e.id}" title="${esc(e.label)} (${esc(JSON.stringify(e.meta.args || {}))})"
+       class="${state.selectedId === e.id ? 'sel' : ''}" style="display:block;overflow:hidden;text-overflow:ellipsis">${esc(e.label)}</span>`,
+    barHTML(e, turn, 'k-tool' + (e.status === 'error' ? ' err' : ''), e.label), 22, 'tool')).join('') : '';
+
+  const subRow = f.subtask && turn.events.some(e => e.kind === 'subtask') ? row(icon('branch') + '<span class="name">Subtasks</span>',
+    turn.events.filter(e => e.kind === 'subtask').map(e => barHTML(e, turn, 'k-subtask', e.label)).join(''), 24, 'lane') : '';
+
+  const ioRow = f.io ? row(icon('db') + '<span class="name">Storage</span>',
+    turn.events.filter(e => e.kind === 'persist' || e.kind === 'socket').map(e => barHTML(e, turn, 'k-' + e.kind, e.label)).join(''), 22, 'lane') : '';
+
+  return `
+    <div class="tl-head">
+      <div class="gutter-head">Lane</div>
+      <div class="ruler" id="ruler">${ruler}</div>
+    </div>
+    <div class="tl-body" id="tl-body">
+      ${eventsRow}${turnRow}${llmRow}${toolsHead}${toolRows}${subRow}${ioRow}
+    </div>
+    <div class="minimap" id="minimap"><div class="mm-inner" id="mm-inner">
+      ${turn.events.filter(e => (e.dur || 0) > 0 && ['llm', 'tool', 'subtask', 'persist', 'socket'].includes(e.kind)).map(e =>
+        `<span class="mm-seg" style="left:${(e.start / turn.duration * 100).toFixed(2)}%;width:${Math.max(e.dur / turn.duration * 100, .4).toFixed(2)}%;background:${
+          e.status === 'error' ? 'var(--error)' : { llm: 'var(--info)', tool: 'var(--success)', subtask: 'var(--violet)', persist: 'var(--warning)', socket: 'var(--warning)' }[e.kind]}"></span>`).join('')}
+      <div class="brush" id="brush"></div>
+    </div></div>
+    <div class="legend">
+      <span class="it"><span class="sw" style="background:repeating-linear-gradient(135deg,#4696DC66 0 3px,transparent 3px 6px);border:1px solid #4696DC66"></span>waiting for first token</span>
+      <span class="it"><span class="sw" style="background:var(--info)"></span>reading response (stream)</span>
+      <span class="it"><span class="sw" style="background:var(--success)"></span>tool</span>
+      <span class="it"><span class="sw" style="background:var(--violet)"></span>subtask</span>
+      <span class="it"><span class="sw" style="background:var(--warning)"></span>storage / socket</span>
+      <span class="it"><span class="sw" style="background:var(--error)"></span>error</span>
+      <span class="it" style="margin-left:auto">wheel = zoom · drag = pan · ↑↓ = walk events · F = fit</span>
+    </div>`;
+}
+
+function barHTML(e, turn, cls, label) {
+  if (!e || !e.dur) return '';
+  const left = pct(e.start, state.view);
+  const w = (e.dur / (state.view.end - state.view.start)) * 100;
+  return `<div class="bar ${cls}" style="left:${left.toFixed(3)}%;width:max(${w.toFixed(3)}%,3px)"
+    data-action="select-event" data-event="${e.id}" role="button" tabindex="0"
+    aria-selected="${state.selectedId === e.id}"
+    data-tip="${esc(label)}|${fmtDur(e.dur)}|${e.status}${e.meta.error ? ' · ' + esc(e.meta.error) : ''}">
+    <span class="bar-label">${esc(label)}</span></div>`;
+}
+
+function llmBarHTML(e, turn) {
+  const left = pct(e.start, state.view);
+  const w = (e.dur / (state.view.end - state.view.start)) * 100;
+  const wait = (e.meta.ttft || 0) / e.dur * 100;
+  return `<div class="bar k-llm" style="left:${left.toFixed(3)}%;width:max(${w.toFixed(3)}%,4px)"
+    data-action="select-event" data-event="${e.id}" role="button" tabindex="0"
+    aria-selected="${state.selectedId === e.id}"
+    data-tip="${esc(e.label)} · ${esc(e.meta.model || '')}|${fmtDur(e.dur)} · ttft ${fmtDur(e.meta.ttft)} · ${e.meta.tps || '?'} tok/s|ready">
+    <span class="llm-wait" style="width:${clamp(wait, 0, 100).toFixed(2)}%"></span>
+    <span class="llm-stream"></span>
+    <span class="bar-label">${esc(e.label)}</span></div>`;
+}
+
+/* ── E.4 insights rail ──────────────────────────────────────────────────── */
+function insightsHTML() {
+  const list = state.insights;
+  const counts = { error: 0, warning: 0, info: 0 };
+  list.forEach(i => counts[i.severity]++);
+  const body = list.length === 0
+    ? `<div class="empty">${icon('check')}No anomalies detected.<br>Every tool under 5s, no silent gaps, no repeated calls.</div>`
+    : list.map((i, idx) => `
+      <button class="insight ${i.severity}" data-action="insight" data-event="${i.eventId}">
+        ${icon(i.severity === 'error' ? 'x-circle' : i.severity === 'warning' ? 'alert' : 'info')}
+        <span>
+          <span class="t">${esc(i.title)}</span>
+          <span class="d">${esc(i.detail)}</span>
+          <span class="when">${fmtT(i.at)}</span>
+        </span>
+      </button>`).join('');
+  return `<div class="rail-card">
+    <div class="rail-head">${icon('alert')}<h3>Insights</h3>
+      <span class="count">${counts.error ? counts.error + ' err · ' : ''}${counts.warning ? counts.warning + ' warn · ' : ''}${counts.info} info</span>
+    </div>
+    ${body}
+  </div>`;
+}
+
+/* ── E.5 details rail ───────────────────────────────────────────────────── */
+function detailsHTML() {
+  const turn = state.turn;
+  const e = state.selectedId ? turn.events.find(x => x.id === state.selectedId) : null;
+
+  if (!e) {
+    const sum = summarize(turn);
+    return `<div class="rail-card">
+      <div class="rail-head">${icon('info')}<h3>Details</h3><span class="count">turn</span></div>
+      <div class="detail">
+        <h4>${icon('clock')} ${esc(turn.name)}</h4>
+        <div class="sub">${esc(turn.chat_id)} · ${esc(turn.profiles.join(', '))}</div>
+        <dl class="dl">
+          <dt>Started</dt><dd>${esc(turn.started_at)}</dd>
+          <dt>Duration</dt><dd>${fmtDur(sum.total)}</dd>
+          <dt>LLM rounds</dt><dd>${sum.rounds}</dd>
+          <dt>Tool calls</dt><dd>${sum.tools}</dd>
+          <dt>Events</dt><dd>${turn.events.length}</dd>
+          <dt>Errors</dt><dd>${sum.errors || '—'}</dd>
+        </dl>
+        <p class="d" style="font-size:11px;color:var(--text-3);margin:10px 0 0">
+          Select any bar or marker to inspect a single event.
+        </p>
+      </div>
+    </div>`;
+  }
+
+  const rows = [
+    ['Kind', e.kind],
+    ['Status', e.status],
+    ['Start', fmtT(e.start)],
+    ['End', e.dur ? fmtT(e.start + e.dur) : fmtT(e.start)],
+    ['Duration', e.dur ? fmtDur(e.dur) : 'instant']
+  ];
+  Object.keys(e.meta).forEach(k => {
+    const v = e.meta[k];
+    if (v == null || typeof v === 'object') return;
+    rows.push([k.replace(/_/g, ' '), typeof v === 'number' && /ttft/.test(k) ? fmtDur(v) : v]);
+  });
+  const objects = Object.keys(e.meta).filter(k => e.meta[k] && typeof e.meta[k] === 'object');
+
+  return `<div class="rail-card">
+    <div class="rail-head">${icon(kindIcon(e.kind))}<h3>Details</h3><span class="count">${esc(e.kind)}</span></div>
+    <div class="detail">
+      <h4>${icon(kindIcon(e.kind))} ${esc(e.label)}
+        <span class="pill ${e.status === 'error' ? 'err' : 'ok'}" style="margin-left:auto">${esc(e.status)}</span></h4>
+      <div class="sub">${esc(e.id)} · lane ${esc(e.lane)}</div>
+      <dl class="dl">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+      ${e.meta.error ? `<div class="errbox">${icon('alert')} ${esc(e.meta.error)}</div>` : ''}
+      ${objects.map(k => `<pre class="pre">${esc(k)}: ${esc(JSON.stringify(e.meta[k], null, 2))}</pre>`).join('')}
+      <div class="detail-actions">
+        <button class="btn" data-action="zoom-event" data-event="${e.id}">${icon('zin')} Zoom to</button>
+        <button class="btn" data-action="copy" data-event="${e.id}">${icon('copy')} Copy JSON</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ── E.6 node bookkeeping (replay updates without re-render) ────────────── */
+function collectNodes() {
+  barNodes = new Map();
+  playheads = Array.from(document.querySelectorAll('.playhead'));
+  document.querySelectorAll('[data-event]').forEach(n => {
+    if (n.classList.contains('bar') || n.classList.contains('marker')) barNodes.set(n.dataset.event, n);
+  });
+  updateBrush();
+}
+
+function updateBrush() {
+  const brush = document.getElementById('brush');
+  if (!brush || !state.turn) return;
+  const d = state.turn.duration || 1;
+  brush.style.left = (state.view.start / d * 100).toFixed(3) + '%';
+  brush.style.width = ((state.view.end - state.view.start) / d * 100).toFixed(3) + '%';
+}
+
+function updatePlayhead() {
+  const t = state.replay.t;
+  playheads.forEach(p => {
+    if (t == null) { p.classList.remove('on'); return; }
+    p.classList.add('on');
+    p.style.left = pct(t, state.view).toFixed(3) + '%';
+  });
+  if (state.turn && t != null) {
+    barNodes.forEach((node, id) => {
+      const e = state.turn.events.find(x => x.id === id);
+      if (e) node.classList.toggle('pending', e.start > t);
+    });
+    const lbl = document.getElementById('window-lbl');
+    if (lbl && state.replay.playing) lbl.textContent = 'replay ' + fmtT(Math.min(t, state.turn.duration));
+  }
+}
+
+/* ============================================================================
+   F. ACTIONS
+   ============================================================================ */
+async function loadTurn(id) {
+  state.turnId = id;
+  state.loading = true;
+  state.error = null;
+  state.selectedId = null;
+  state.replay.playing = false;
+  state.replay.t = null;
+  saveState();
+  renderChat();
+  renderPanel();
+
+  try {
+    const res = await mockFetch(`/api/chats/${CHAT.id}/turns/${id}/timeline${state.forceFail ? '?_fail=1' : ''}`);
+    if (!res.ok) {
+      const body = await res.json();
+      throw new Error(`HTTP ${res.status} ${body.error}${body.detail ? ' — ' + body.detail : ''}`);
+    }
+    const data = await res.json();
+    state.turn = data;
+    state.insights = data.insights || [];
+    state.view = { start: 0, end: data.duration };
+    state.loading = false;
+  } catch (err) {
+    state.loading = false;
+    state.error = err.message || String(err);
+  }
+  renderPanel();
+}
+
+function selectEvent(id) {
+  state.selectedId = id;
+  renderPanel();
+  const rail = document.querySelector('.rail-card:last-child');
+  if (rail) rail.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function setView(start, end) {
+  const d = state.turn ? state.turn.duration : 1;
+  const minSpan = Math.min(1200, d);
+  let span = clamp(end - start, minSpan, d);
+  let s = clamp(start, 0, d - span);
+  state.view = { start: s, end: s + span };
+  renderPanel();
+}
+
+function zoomAt(factor, centerT) {
+  const v = state.view;
+  const span = v.end - v.start;
+  const center = centerT == null ? (v.start + v.end) / 2 : centerT;
+  const newSpan = clamp(span / factor, Math.min(1200, state.turn.duration), state.turn.duration);
+  setView(center - newSpan / 2, center + newSpan / 2);
+}
+
+function zoomToEvent(id) {
+  const e = state.turn.events.find(x => x.id === id);
+  if (!e) return;
+  const pad = Math.max((e.dur || 0) * 0.6, state.turn.duration * 0.03, 800);
+  setView(e.start - pad, e.start + (e.dur || 0) + pad);
+}
+
+function startReplay() {
+  if (!state.turn) return;
+  if (state.replay.playing) { stopReplay(); return; }
+  state.replay.t = 0;
+  state.replay.playing = true;
+  state.replay.last = performance.now();
+  renderPanel();
+  state.replay.raf = requestAnimationFrame(replayStep);
+  toast('Replaying the turn in real time');
+}
+
+function replayStep(now) {
+  if (!state.replay.playing || !state.turn) return;
+  const dt = Math.min(80, now - state.replay.last);
+  state.replay.last = now;
+  const speed = state.turn.duration / 13000;           // whole turn in ~13s
+  state.replay.t = Math.min(state.replay.t + dt * speed, state.turn.duration);
+  updatePlayhead();
+  if (state.replay.t >= state.turn.duration) { stopReplay(); return; }
+  state.replay.raf = requestAnimationFrame(replayStep);
+}
+
+function stopReplay() {
+  state.replay.playing = false;
+  cancelAnimationFrame(state.replay.raf);
+  const t = state.replay.t;
+  state.replay.t = null;
+  document.querySelectorAll('.bar.pending, .marker.pending').forEach(n => n.classList.remove('pending'));
+  updatePlayhead();
+  const btn = document.getElementById('replay-btn');
+  if (btn) { btn.setAttribute('aria-pressed', 'false'); btn.innerHTML = icon('play') + ' Replay'; }
+  const lbl = document.getElementById('window-lbl');
+  if (lbl && state.turn) lbl.textContent = fmtT(state.view.start) + ' → ' + fmtT(state.view.end);
+  if (t != null && t >= (state.turn ? state.turn.duration : 0)) toast('Replay finished');
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), 1900);
+}
+
+/* ── tooltip ────────────────────────────────────────────────────────────── */
+function showTip(target, x, y) {
+  const tip = document.getElementById('tooltip');
+  const [title, mid, tail] = (target.dataset.tip || '').split('|');
+  tip.innerHTML = `<div class="tt-t">${esc(title)}</div><div class="tt-m">${esc(mid || '')}</div>` +
+                  (tail ? `<div class="tt-m" style="color:var(--text-3)">${esc(tail)}</div>` : '');
+  tip.classList.add('on');
+  const r = tip.getBoundingClientRect();
+  tip.style.left = Math.min(window.innerWidth - r.width - 10, Math.max(8, x + 14)) + 'px';
+  tip.style.top = Math.min(window.innerHeight - r.height - 10, Math.max(8, y + 14)) + 'px';
+}
+const hideTip = () => document.getElementById('tooltip').classList.remove('on');
+
+/* ============================================================================
+   G. EVENTS (delegated — survives every re-render)
+   ============================================================================ */
+document.addEventListener('click', evt => {
+  const el = evt.target.closest('[data-action]');
+  if (!el) return;
+  const a = el.dataset.action;
+
+  if (a === 'select-turn') { loadTurn(el.dataset.turn); document.getElementById('panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  else if (a === 'select-event') { evt.preventDefault(); selectEvent(el.dataset.event); }
+  else if (a === 'insight') { selectEvent(el.dataset.event); zoomToEvent(el.dataset.event); toast('Jumped to ' + (state.turn.events.find(x => x.id === el.dataset.event) || {}).label); }
+  else if (a === 'zoom-event') { selectEvent(el.dataset.event); zoomToEvent(el.dataset.event); }
+  else if (a === 'fit') { setView(0, state.turn.duration); }
+  else if (a === 'zin') { zoomAt(1.6); }
+  else if (a === 'zout') { zoomAt(1 / 1.6); }
+  else if (a === 'replay') { startReplay(); }
+  else if (a === 'toggle-tools') { state.toolsOpen = !state.toolsOpen; saveState(); renderPanel(); }
+  else if (a === 'filter') {
+    const k = el.dataset.kind;
+    state.filters[k] = !state.filters[k];
+    if (!state.filters[k] && k === 'llm') { /* keep selection */ }
+    saveState(); renderPanel();
+  }
+  else if (a === 'toggle-fail') {
+    state.forceFail = !state.forceFail;
+    el.setAttribute('aria-pressed', String(state.forceFail));
+    el.classList.toggle('btn-primary', state.forceFail);
+    loadTurn(state.turnId);
+  }
+  else if (a === 'toggle-strip') {
+    state.showStrip = !state.showStrip;
+    el.setAttribute('aria-pressed', String(state.showStrip));
+    saveState(); renderChat();
+  }
+  else if (a === 'retry') { loadTurn(state.turnId); }
+  else if (a === 'reset') {
+    try { localStorage.removeItem(LS_KEY); } catch (e) {}
+    state.filters = { llm: true, tool: true, subtask: true, io: true, events: true };
+    state.toolsOpen = true; state.showStrip = true; state.selectedId = null; state.forceFail = false;
+    document.getElementById('fail-btn').setAttribute('aria-pressed', 'false');
+    document.getElementById('fail-btn').classList.remove('btn-primary');
+    document.getElementById('strip-btn').setAttribute('aria-pressed', 'true');
+    loadTurn('t_B');
+    toast('Mock reset');
+  }
+  else if (a === 'copy') {
+    const e = state.turn.events.find(x => x.id === el.dataset.event);
+    const txt = JSON.stringify(e, null, 2);
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject())
+      .then(() => toast('Event JSON copied'))
+      .catch(() => toast('Copy blocked — JSON is in the console'));
+    if (!navigator.clipboard) console.log(txt);
+  }
+});
+
+/* zoom with the wheel over the timeline */
+document.addEventListener('wheel', evt => {
+  const tl = evt.target.closest('#tl');
+  if (!tl || !state.turn) return;
+  evt.preventDefault();
+  const track = evt.target.closest('.track, .ruler, .minimap');
+  const box = (track || tl.querySelector('.track')).getBoundingClientRect();
+  const ratio = clamp((evt.clientX - box.left) / box.width, 0, 1);
+  const centerT = state.view.start + ratio * (state.view.end - state.view.start);
+  zoomAt(evt.deltaY < 0 ? 1.25 : 1 / 1.25, centerT);
+}, { passive: false });
+
+/* drag to pan (empty track area) + minimap brush */
+let drag = null;
+document.addEventListener('pointerdown', evt => {
+  if (!state.turn) return;
+
+  const brush = evt.target.closest('#brush');
+  const mm = evt.target.closest('#minimap');
+  const emptyTrack = evt.target.classList.contains('track');
+
+  if (brush || mm) {
+    const box = document.getElementById('mm-inner').getBoundingClientRect();
+    const at = clamp((evt.clientX - box.left) / box.width, 0, 1) * state.turn.duration;
+    if (mm && !brush) {
+      const span = state.view.end - state.view.start;
+      setView(at - span / 2, at + span / 2);
+    }
+    drag = { mode: 'brush', x: evt.clientX, start: state.view.start, end: state.view.end, box };
+    evt.preventDefault();
+    return;
+  }
+  if (emptyTrack) {
+    const box = evt.target.getBoundingClientRect();
+    drag = { mode: 'pan', x: evt.clientX, start: state.view.start, end: state.view.end, width: box.width };
+    evt.target.style.cursor = 'grabbing';
+  }
+});
+
+document.addEventListener('pointermove', evt => {
+  if (!drag || !state.turn) return;
+  if (drag.mode === 'pan') {
+    const dt = (evt.clientX - drag.x) / drag.width * (drag.end - drag.start);
+    setView(drag.start - dt, drag.end - dt);
+  } else {
+    const dt = (evt.clientX - drag.x) / drag.box.width * state.turn.duration;
+    setView(drag.start + dt, drag.end + dt);
+  }
+});
+
+document.addEventListener('pointerup', () => {
+  if (drag) {
+    document.querySelectorAll('.track').forEach(t => t.style.cursor = '');
+    drag = null;
+  }
+});
+
+/* tooltips */
+document.addEventListener('pointerover', evt => {
+  const t = evt.target.closest('[data-tip]');
+  if (t) showTip(t, evt.clientX, evt.clientY);
+});
+document.addEventListener('pointerout', evt => {
+  if (evt.target.closest('[data-tip]')) hideTip();
+});
+document.addEventListener('pointermove', evt => {
+  const t = evt.target.closest('[data-tip]');
+  if (t) showTip(t, evt.clientX, evt.clientY);
+});
+
+/* keyboard: walk events, fit, replay */
+document.addEventListener('keydown', evt => {
+  if (evt.target instanceof Element && evt.target.matches('input, textarea')) return;
+  if (evt.key === 'Escape') { hideTip(); document.activeElement.blur(); return; }
+  if (!state.turn || state.loading) return;
+
+  if (evt.key === 'f' || evt.key === 'F') { setView(0, state.turn.duration); return; }
+  if (evt.key === ' ' && evt.target === document.body) { evt.preventDefault(); startReplay(); return; }
+
+  if (evt.key === 'ArrowDown' || evt.key === 'ArrowUp') {
+    const list = state.turn.events.slice().sort((a, b) => a.start - b.start);
+    let i = list.findIndex(e => e.id === state.selectedId);
+    i = evt.key === 'ArrowDown' ? Math.min(list.length - 1, i + 1) : Math.max(0, i - 1);
+    evt.preventDefault();
+    selectEvent(list[i].id);
+    zoomToEvent(list[i].id);
+  }
+});
+
+/* ============================================================================
+   H. BOOT
+   ============================================================================ */
+(function boot() {
+  loadState();
+  document.getElementById('strip-btn').setAttribute('aria-pressed', String(state.showStrip));
+  loadTurn(state.turnId);
+})();
+</script>
+</body>
+</html>

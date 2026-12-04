@@ -38,12 +38,18 @@ ALLOWED_AUDIO_TYPES = [
     'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav',
     'audio/x-wav', 'audio/x-m4a', 'audio/m4a', 'audio/aac', 'audio/flac'
 ]
-ALLOWED_ATTACHMENT_TYPES = ALLOWED_IMAGE_TYPES + ALLOWED_AUDIO_TYPES
+# A voice note travels as TWO attachments: the audio (kept for the user) and its
+# transcript (the "script" the voice assistant produced), which is a text file.
+# Without this, storing the transcript rejected the whole message.
+ALLOWED_TEXT_TYPES = [
+    'text/plain', 'text/markdown'
+]
+ALLOWED_ATTACHMENT_TYPES = ALLOWED_IMAGE_TYPES + ALLOWED_AUDIO_TYPES + ALLOWED_TEXT_TYPES
 
 
 class ChatAttachment(BaseModel):
-    """Represents a media file (image or audio note) attached to a chat or message,
-    with its metadata and base64 encoded data."""
+    """Represents a media file attached to a chat or message (an image, a voice
+    note audio file or its transcript), with its metadata and base64 data."""
     file_name: str = Field(description="Original file name of the attachment")
     file_type: str = Field(description="MIME type (e.g., 'image/png', 'audio/webm')")
     file_size: int = Field(description="File size in bytes")
@@ -561,6 +567,16 @@ class Chat(BaseModel):
         description=(
             "Resources pinned to the channel (file, url, chat, task, board, "
             "calendar, meet, computer, workspace)"
+        )
+    )
+    channel_updated_at: Optional[str] = Field(
+        default=None,
+        description=(
+            "ISO instant of the last write of the channel section (summary or "
+            "pinned resources). It is the watermark ChatManager.save_chat uses "
+            "to keep a stale in-memory snapshot from discarding a pin or a "
+            "summary: when the document being saved carries an OLDER watermark "
+            "than the stored one, the stored channel section wins."
         )
     )
 

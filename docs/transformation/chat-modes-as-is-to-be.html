@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en" data-cxj-schema="page.v1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat modes: deprecate or re-found?</title>
+<meta name="generator" content="cxj-page-v1">
+<meta name="description" content="AS-IS / TO-BE decision report — Chat.mode is doing four jobs with one string">
+<style>
+
+:root{--bg:#0f1220;--card:#161a2c;--fg:#f5f7ff;--muted:#9aa4c4;--accent:#4f8cff;
+--line:rgba(255,255,255,.10);--meter:rgba(255,255,255,.09);--radius:14px;--max:1040px;
+color-scheme:dark}
+/* Every report ships BOTH palettes: a reader never has to ask for the one their
+   screen needs. Dark is the rendering default, light is either chosen with the
+   header toggle or inherited from the operating system, and paper is always
+   light (see the print profile below). */
+html[data-cxj-theme="light"]{--bg:#ffffff;--card:#f7f8fb;--fg:#111726;--muted:#55607a;
+--line:#d8dce8;--accent:#1f5fd0;--meter:rgba(17,23,38,.10);color-scheme:light}
+/* no script has run yet: honour the system setting so the first paint is
+   already the right palette instead of flashing the wrong one */
+@media (prefers-color-scheme:light){
+html:not([data-cxj-theme="dark"]){--bg:#ffffff;--card:#f7f8fb;--fg:#111726;
+--muted:#55607a;--line:#d8dce8;--accent:#1f5fd0;--meter:rgba(17,23,38,.10);
+color-scheme:light}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);
+font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+a{color:var(--accent)}
+.cxj-skip{position:absolute;left:-9999px}
+.cxj-skip:focus{left:12px;top:12px;background:var(--accent);color:#06101f;
+padding:8px 12px;border-radius:8px;z-index:9}
+.cxj-wrap{max-width:var(--max);margin:0 auto;padding:40px 24px 72px}
+.cxj-hero{position:relative;border-bottom:1px solid var(--line);padding-bottom:24px;
+margin-bottom:8px}
+.cxj-kicker{margin:0 0 10px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;
+color:var(--accent);font-weight:700}
+.cxj-hero h1{margin:0 0 10px;font-size:clamp(26px,4vw,42px);line-height:1.15;letter-spacing:-.02em}
+.cxj-sub{margin:0;color:var(--muted);font-size:17px;max-width:70ch}
+.cxj-meta{display:flex;flex-wrap:wrap;gap:8px 28px;margin:18px 0 0;padding:0}
+.cxj-meta div{display:flex;gap:8px;font-size:13px}
+.cxj-meta dt{color:var(--muted);margin:0}
+.cxj-meta dd{margin:0;font-weight:600}
+/* the theme toggle is inert markup until the script upgrades it, so a client
+   without JS (or a crawler, or the print engine) never shows a dead control */
+.cxj-theme{position:absolute;top:0;right:0;display:inline-flex;align-items:center;gap:6px;
+padding:6px 12px;font:inherit;font-size:12px;font-weight:600;color:var(--fg);
+background:var(--card);border:1px solid var(--line);border-radius:999px;cursor:pointer;
+line-height:1.4}
+.cxj-theme[hidden]{display:none}
+.cxj-theme:hover,.cxj-theme:focus-visible{border-color:var(--accent);color:var(--accent)}
+.cxj-toc{margin:28px 0 8px;padding:16px 18px;border:1px solid var(--line);
+border-radius:var(--radius);background:var(--card)}
+.cxj-toc p{margin:0 0 8px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.cxj-toc ol{margin:0;padding-left:20px;columns:2;column-gap:32px;font-size:14px}
+.cxj-toc li{margin:2px 0;break-inside:avoid}
+.cxj-toc a{color:var(--fg);text-decoration:none}
+.cxj-toc a:hover{color:var(--accent);text-decoration:underline}
+.cxj-sec{margin:40px 0 0;scroll-margin-top:16px}
+.cxj-sec h2{display:flex;gap:12px;align-items:baseline;margin:0 0 14px;
+font-size:20px;letter-spacing:-.01em}
+.cxj-num{font-size:12px;font-weight:700;color:var(--accent);
+font-variant-numeric:tabular-nums;letter-spacing:.08em}
+.cxj-text p{margin:0 0 12px;max-width:78ch}
+.cxj-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+cxj-kpi{display:block;padding:16px 18px;border:1px solid var(--line);
+border-radius:var(--radius);background:var(--card)}
+.cxj-kpi-v{display:block;font-size:28px;font-weight:700;letter-spacing:-.02em;
+font-variant-numeric:tabular-nums;line-height:1.2}
+.cxj-kpi-u{font-size:14px;color:var(--muted);font-weight:600;margin-left:4px}
+.cxj-kpi-l{display:block;margin-top:6px;font-size:13px;color:var(--muted)}
+.cxj-steps{margin:0;padding:0;list-style:none;counter-reset:cxj-step}
+.cxj-steps li{counter-increment:cxj-step;position:relative;padding:12px 16px 12px 52px;
+border:1px solid var(--line);border-radius:var(--radius);background:var(--card);margin:0 0 8px}
+.cxj-steps li::before{content:counter(cxj-step,decimal-leading-zero);position:absolute;
+left:16px;top:12px;font-size:12px;font-weight:700;color:var(--accent);letter-spacing:.08em}
+.cxj-bars{margin:0;padding:0;list-style:none}
+.cxj-bars li{display:grid;grid-template-columns:minmax(90px,180px) 1fr auto;
+gap:14px;align-items:center;padding:6px 0;font-size:14px}
+.cxj-bar-l{color:var(--muted);overflow-wrap:anywhere}
+cxj-meter{display:block;height:10px;border-radius:999px;background:var(--meter);
+overflow:hidden}
+.cxj-bar-i{display:block;height:100%;width:calc(var(--v,0) * 100%);
+background:var(--accent);
+background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 55%,#a8ffe0));
+border-radius:999px}
+.cxj-bar-v{font-variant-numeric:tabular-nums;font-weight:600}
+.cxj-tablewrap{overflow:auto;border:1px solid var(--line);border-radius:var(--radius)}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
+tbody tr:last-child td{border-bottom:0}
+.cxj-callout{margin:0;padding:14px 18px;border-left:3px solid var(--accent);
+border-radius:0 var(--radius) var(--radius) 0;background:var(--card);max-width:80ch}
+.cxj-foot{margin-top:56px;padding-top:16px;border-top:1px solid var(--line);
+color:var(--muted);font-size:12px;display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
+.cxj-fade{opacity:1;transform:none}
+/* entrance only: the markup is already in its final state */
+html[data-cxj-animate="1"] .cxj-fade{animation:cxj-in .5s cubic-bezier(.2,.7,.3,1) both}
+html[data-cxj-animate="1"] .cxj-bar-i{animation:cxj-grow .7s cubic-bezier(.2,.7,.3,1) both}
+@keyframes cxj-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes cxj-grow{from{width:0}to{width:calc(var(--v,0) * 100%)}}
+@media (prefers-reduced-motion:reduce){
+html[data-cxj-animate="1"] .cxj-fade,html[data-cxj-animate="1"] .cxj-bar-i{animation:none}}
+/* print profile: stop the motion AND restate the end state, or the element
+   reverts to its animation start (a forwards animation that is disabled loses
+   the value it was holding) */
+@media print{
+/* paper is always the light palette, whatever the reader picked on screen:
+   `:root:root` outranks `html[data-cxj-theme=...]`, so the reader's choice can
+   never leak into the printed artifact */
+:root:root{--bg:#ffffff;--card:#f7f8fb;--fg:#111726;--muted:#55607a;--line:#d8dce8;
+--accent:#1f5fd0;--meter:rgba(17,23,38,.10);color-scheme:light}
+.cxj-theme{display:none}
+html[data-cxj-animate="1"] .cxj-fade,html[data-cxj-animate="1"] .cxj-bar-i{
+animation:none!important}
+.cxj-fade{opacity:1!important;transform:none!important}
+.cxj-bar-i{width:calc(var(--v,0) * 100%)!important}
+body{background:#fff}
+.cxj-wrap{max-width:none;padding:0}
+.cxj-sec{break-inside:auto;page-break-inside:auto}
+.cxj-sec h2{break-after:avoid}
+.cxj-tablewrap{overflow:visible}
+table{break-inside:auto}
+thead{display:table-header-group}
+tr,li,cxj-kpi{break-inside:avoid}
+.cxj-toc{break-inside:avoid}
+.cxj-foot{margin-top:24px}
+}
+</style>
+</head>
+<body>
+<a class="cxj-skip" href="#cxj-main">Skip to the report</a>
+<div class="cxj-wrap">
+<header class="cxj-hero">
+<button type="button" class="cxj-theme" data-cxj-theme-toggle hidden><span data-cxj-theme-label>Dark</span></button>
+<p class="cxj-kicker">codx-junior platform · decision report</p><h1>Chat modes: deprecate or re-found?</h1>
+<p class="cxj-sub">AS-IS / TO-BE decision report — Chat.mode is doing four jobs with one string</p>
+<dl class="cxj-meta"><div><dt>Verdict</dt><dd>Option C — split, then deprecate the switch</dd></div><div><dt>Score</dt><dd>36 / 40 vs 25 (keep) and 19 (LLM decides all)</dd></div><div><dt>Evidence</dt><dd>33/33 locators verified against the working tree</dd></div><div><dt>Report</dt><dd>docs/transformation/chat-modes-as-is-to-be.md</dd></div></dl>
+</header>
+<nav class="cxj-toc" aria-label="Sections"><p>Contents</p><ol><li><a href="#what-the-census-shows">What the census shows</a></li><li><a href="#the-answer">The answer</a></li><li><a href="#as-is-the-four-jobs-in-one-string">AS-IS: the four jobs in one string</a></li><li><a href="#as-is-what-each-mode-actually-does">AS-IS: what each mode actually does</a></li><li><a href="#to-be-who-decides-a-turn-in-order">TO-BE: who decides a turn, in order</a></li><li><a href="#two-rules-that-keep-this-from-becoming-a">Two rules that keep this from becoming &#39;an LLM decides everything&#39;</a></li><li><a href="#decision-matrix-1-worst-5-best">Decision matrix (1 worst – 5 best)</a></li><li><a href="#deprecation-map-all-backwards-compatible">Deprecation map (all backwards compatible via one normalizer)</a></li><li><a href="#migration-plan-each-phase-has-a-hard-gat">Migration plan — each phase has a hard gate</a></li><li><a href="#why-not-change-the-code-in-this-turn">Why not change the code in this turn?</a></li></ol></nav>
+<main id="cxj-main">
+<section class="cxj-sec" id="what-the-census-shows"><h2><span class="cxj-num">01</span>What the census shows</h2><div class="cxj-kpis"><cxj-kpi class="cxj-fade" value="11" label="Declared modes (client)"><span class="cxj-kpi-v">11</span><span class="cxj-kpi-l">Declared modes (client)</span></cxj-kpi><cxj-kpi class="cxj-fade" value="6" label="Backend mode constants"><span class="cxj-kpi-v">6</span><span class="cxj-kpi-l">Backend mode constants</span></cxj-kpi><cxj-kpi class="cxj-fade" value="13" label="Distinct strings"><span class="cxj-kpi-v">13</span><span class="cxj-kpi-l">Distinct strings</span></cxj-kpi><cxj-kpi class="cxj-fade" value="4" label="With zero backend behaviour"><span class="cxj-kpi-v">4</span><span class="cxj-kpi-l">With zero backend behaviour</span></cxj-kpi><cxj-kpi class="cxj-fade" value="43" label="Mode literal comparisons"><span class="cxj-kpi-v">43</span><span class="cxj-kpi-l">Mode literal comparisons</span></cxj-kpi><cxj-kpi class="cxj-fade" value="146" label="Client mode references"><span class="cxj-kpi-v">146</span><span class="cxj-kpi-l">Client mode references</span></cxj-kpi><cxj-kpi class="cxj-fade" value="2" label="Test files covering a mode"><span class="cxj-kpi-v">2</span><span class="cxj-kpi-l">Test files covering a mode</span></cxj-kpi><cxj-kpi class="cxj-fade" value="0 / 30" label="Profiles using chat_mode"><span class="cxj-kpi-v">0 / 30</span><span class="cxj-kpi-l">Profiles using chat_mode</span></cxj-kpi></div></section><section class="cxj-sec" id="the-answer"><h2><span class="cxj-num">02</span>The answer</h2><p class="cxj-fade">Yes — Chat.mode as a behaviour switch must be deprecated. No — the concepts it names must not disappear.</p><p class="cxj-fade">The field is doing four different jobs, and three of them already have a better owner in the platform: the container (&#39;where the chat lives&#39;), the runtime budget (the effort system), the behaviour contract (the profile), and the orchestration role (run_id).</p><p class="cxj-fade">Hardcoded flows stay — but as the deterministic default the codx-junior profile can override, not as THE answer.</p></section><section class="cxj-sec" id="as-is-the-four-jobs-in-one-string"><h2><span class="cxj-num">03</span>AS-IS: the four jobs in one string</h2><div class="cxj-tablewrap cxj-fade"><table><thead><tr><th>Job</th><th>Modes</th><th>Owning field</th><th>Should be owned by</th></tr></thead><tbody><tr><td>Container / surface</td><td>chat, channel, meet, topic, tutorial, preview, slides</td><td>Chat.mode</td><td>Chat.surface</td></tr><tr><td>Runtime policy</td><td>quick</td><td>Chat.mode → effort.quick_policy</td><td>Profile.effort_name (already resolves it)</td></tr><tr><td>Behaviour contract</td><td>task, tutorial, vibe</td><td>hardcoded if-chain in ChatEngine</td><td>codx-junior profile → turn_plan</td></tr><tr><td>Orchestration role</td><td>orchestrate, delegate</td><td>Chat.mode</td><td>run_id / run_step_id (already present)</td></tr></tbody></table></div></section><section class="cxj-sec" id="as-is-what-each-mode-actually-does"><h2><span class="cxj-num">04</span>AS-IS: what each mode actually does</h2><div class="cxj-tablewrap cxj-fade"><table><thead><tr><th>Mode</th><th>Backend behaviour</th><th>Locator</th></tr></thead><tbody><tr><td>chat</td><td>none — the fallback branch</td><td>chat_engine.py:626</td></tr><tr><td>agent</td><td>none — documented as identical to chat</td><td>chat_engine.py:617</td></tr><tr><td>task</td><td>refine + harness contract</td><td>chat_engine.py:137, harness/prompts.py:43</td></tr><tr><td>tutorial</td><td>refine + TutorialManager identity</td><td>chat_engine.py:137, tutorial_manager.py:8</td></tr><tr><td>vibe</td><td>vibe tag, AI pre-search, hide non-answer</td><td>chat_engine.py:947, chat_knowledge.py:74</td></tr><tr><td>quick</td><td>effort tier + prompt section + no RAG/summary</td><td>chat_engine.py:141,3789 · effort.py:397</td></tr><tr><td>channel</td><td>container: Messenger channel</td><td>task_board.py:510</td></tr><tr><td>meet</td><td>container: meeting bridge</td><td>meets/chat_bridge.py:28</td></tr><tr><td>topic / preview / slides</td><td>NONE — client labels only</td><td>ChatEntry.vue:891, store/chats.js:18,20</td></tr><tr><td>orchestrate / delegate</td><td>orchestration roles</td><td>orchestration/constants.py:34,39</td></tr></tbody></table></div></section><section class="cxj-sec" id="to-be-who-decides-a-turn-in-order"><h2><span class="cxj-num">05</span>TO-BE: who decides a turn, in order</h2><ol class="cxj-steps"></ol></section><section class="cxj-sec" id="two-rules-that-keep-this-from-becoming-a"><h2><span class="cxj-num">06</span>Two rules that keep this from becoming &#39;an LLM decides everything&#39;</h2><aside class="cxj-callout cxj-fade"><p class="cxj-fade">1) Default table first: with no model, no profile hint and no user choice, the system reproduces today&#39;s behaviour byte for byte — nothing depends on a smart model.
+2) No silent upgrades: a plan may NARROW a turn (refine, quick) but never widen a budget or grant capabilities the surface/profile did not grant — the same clamping discipline quick_policy already applies.</p></aside></section><section class="cxj-sec" id="decision-matrix-1-worst-5-best"><h2><span class="cxj-num">07</span>Decision matrix (1 worst – 5 best)</h2><ul class="cxj-bars"><li class="cxj-fade"><span class="cxj-bar-l">C · Split + deprecate the switch</span><cxj-meter style="--v:1.0000"><span class="cxj-bar-i"></span></cxj-meter><span class="cxj-bar-v">36</span></li><li class="cxj-fade"><span class="cxj-bar-l">A · Keep as-is</span><cxj-meter style="--v:0.6944"><span class="cxj-bar-i"></span></cxj-meter><span class="cxj-bar-v">25</span></li><li class="cxj-fade"><span class="cxj-bar-l">B · Delete modes now</span><cxj-meter style="--v:0.5556"><span class="cxj-bar-i"></span></cxj-meter><span class="cxj-bar-v">20</span></li><li class="cxj-fade"><span class="cxj-bar-l">D · LLM decides everything</span><cxj-meter style="--v:0.5278"><span class="cxj-bar-i"></span></cxj-meter><span class="cxj-bar-v">19</span></li></ul></section><section class="cxj-sec" id="deprecation-map-all-backwards-compatible"><h2><span class="cxj-num">08</span>Deprecation map (all backwards compatible via one normalizer)</h2><div class="cxj-tablewrap cxj-fade"><table><thead><tr><th>Today</th><th>Becomes</th><th>Alias</th></tr></thead><tbody><tr><td>chat</td><td>surface=chat + default plan</td><td>yes</td></tr><tr><td>agent</td><td>removed (already a no-op)</td><td>mode=agent → surface=chat</td></tr><tr><td>quick</td><td>effort=quick + profile section</td><td>mode=quick → effort=quick</td></tr><tr><td>task</td><td>surface=task + contract=harness / refine</td><td>yes</td></tr><tr><td>tutorial</td><td>surface=tutorial + contract=refine</td><td>yes</td></tr><tr><td>vibe</td><td>contract=vibe</td><td>yes</td></tr><tr><td>channel / meet / topic</td><td>surface=channel / meet / channel+topic</td><td>yes</td></tr><tr><td>preview / slides</td><td>client view state · Slides profile</td><td>yes</td></tr><tr><td>orchestrate / delegate</td><td>orchestration_role</td><td>yes</td></tr></tbody></table></div></section><section class="cxj-sec" id="migration-plan-each-phase-has-a-hard-gat"><h2><span class="cxj-num">09</span>Migration plan — each phase has a hard gate</h2><ol class="cxj-steps"></ol></section><section class="cxj-sec" id="why-not-change-the-code-in-this-turn"><h2><span class="cxj-num">10</span>Why not change the code in this turn?</h2><aside class="cxj-callout cxj-fade"><p class="cxj-fade">The ticket asks for a decision, and the phases have hard gates (prompt snapshots, a 13-string behaviour matrix) that must exist BEFORE the first line of behaviour changes. Changing ChatEngine today without Phase 0 would ship a refactor nobody can verify. The deliverables are the decision, the auditable inventory, and a verifier that keeps the evidence honest: python3 docs/transformation/verify_chat_modes_inventory.py → 33/33 OK.</p></aside></section>
+</main>
+<footer class="cxj-foot"><span>cxj-page-v1 · page.v1</span></footer>
+</div>
+<script type="application/json" id="cxj-script">{"episode_id": "", "footer": "", "format": "16:9", "height": 1080, "kicker": "codx-junior platform · decision report", "meta": [{"label": "Verdict", "unit": "", "value": "Option C — split, then deprecate the switch"}, {"label": "Score", "unit": "", "value": "36 / 40 vs 25 (keep) and 19 (LLM decides all)"}, {"label": "Evidence", "unit": "", "value": "33/33 locators verified against the working tree"}, {"label": "Report", "unit": "", "value": "docs/transformation/chat-modes-as-is-to-be.md"}], "project": "", "schema": "page.v1", "sections": [{"body": "", "columns": [], "id": "what-the-census-shows", "items": [{"label": "Declared modes (client)", "unit": "", "value": "11"}, {"label": "Backend mode constants", "unit": "", "value": "6"}, {"label": "Distinct strings", "unit": "", "value": "13"}, {"label": "With zero backend behaviour", "unit": "", "value": "4"}, {"label": "Mode literal comparisons", "unit": "", "value": "43"}, {"label": "Client mode references", "unit": "", "value": "146"}, {"label": "Test files covering a mode", "unit": "", "value": "2"}, {"label": "Profiles using chat_mode", "unit": "", "value": "0 / 30"}], "kind": "kpis", "rows": [], "title": "What the census shows"}, {"body": "Yes — Chat.mode as a behaviour switch must be deprecated. No — the concepts it names must not disappear.\n\nThe field is doing four different jobs, and three of them already have a better owner in the platform: the container ('where the chat lives'), the runtime budget (the effort system), the behaviour contract (the profile), and the orchestration role (run_id).\n\nHardcoded flows stay — but as the deterministic default the codx-junior profile can override, not as THE answer.", "columns": [], "id": "the-answer", "items": [], "kind": "text", "rows": [], "title": "The answer"}, {"body": "", "columns": ["Job", "Modes", "Owning field", "Should be owned by"], "id": "as-is-the-four-jobs-in-one-string", "items": [], "kind": "table", "rows": [["Container / surface", "chat, channel, meet, topic, tutorial, preview, slides", "Chat.mode", "Chat.surface"], ["Runtime policy", "quick", "Chat.mode → effort.quick_policy", "Profile.effort_name (already resolves it)"], ["Behaviour contract", "task, tutorial, vibe", "hardcoded if-chain in ChatEngine", "codx-junior profile → turn_plan"], ["Orchestration role", "orchestrate, delegate", "Chat.mode", "run_id / run_step_id (already present)"]], "title": "AS-IS: the four jobs in one string"}, {"body": "", "columns": ["Mode", "Backend behaviour", "Locator"], "id": "as-is-what-each-mode-actually-does", "items": [], "kind": "table", "rows": [["chat", "none — the fallback branch", "chat_engine.py:626"], ["agent", "none — documented as identical to chat", "chat_engine.py:617"], ["task", "refine + harness contract", "chat_engine.py:137, harness/prompts.py:43"], ["tutorial", "refine + TutorialManager identity", "chat_engine.py:137, tutorial_manager.py:8"], ["vibe", "vibe tag, AI pre-search, hide non-answer", "chat_engine.py:947, chat_knowledge.py:74"], ["quick", "effort tier + prompt section + no RAG/summary", "chat_engine.py:141,3789 · effort.py:397"], ["channel", "container: Messenger channel", "task_board.py:510"], ["meet", "container: meeting bridge", "meets/chat_bridge.py:28"], ["topic / preview / slides", "NONE — client labels only", "ChatEntry.vue:891, store/chats.js:18,20"], ["orchestrate / delegate", "orchestration roles", "orchestration/constants.py:34,39"]], "title": "AS-IS: what each mode actually does"}, {"body": "", "columns": [], "id": "to-be-who-decides-a-turn-in-order", "items": [], "kind": "steps", "rows": [], "title": "TO-BE: who decides a turn, in order"}, {"body": "1) Default table first: with no model, no profile hint and no user choice, the system reproduces today's behaviour byte for byte — nothing depends on a smart model.\n2) No silent upgrades: a plan may NARROW a turn (refine, quick) but never widen a budget or grant capabilities the surface/profile did not grant — the same clamping discipline quick_policy already applies.", "columns": [], "id": "two-rules-that-keep-this-from-becoming-a", "items": [], "kind": "callout", "rows": [], "title": "Two rules that keep this from becoming 'an LLM decides everything'"}, {"body": "", "columns": [], "id": "decision-matrix-1-worst-5-best", "items": [{"label": "C · Split + deprecate the switch", "unit": "", "value": 36}, {"label": "A · Keep as-is", "unit": "", "value": 25}, {"label": "B · Delete modes now", "unit": "", "value": 20}, {"label": "D · LLM decides everything", "unit": "", "value": 19}], "kind": "bars", "rows": [], "title": "Decision matrix (1 worst – 5 best)"}, {"body": "", "columns": ["Today", "Becomes", "Alias"], "id": "deprecation-map-all-backwards-compatible", "items": [], "kind": "table", "rows": [["chat", "surface=chat + default plan", "yes"], ["agent", "removed (already a no-op)", "mode=agent → surface=chat"], ["quick", "effort=quick + profile section", "mode=quick → effort=quick"], ["task", "surface=task + contract=harness / refine", "yes"], ["tutorial", "surface=tutorial + contract=refine", "yes"], ["vibe", "contract=vibe", "yes"], ["channel / meet / topic", "surface=channel / meet / channel+topic", "yes"], ["preview / slides", "client view state · Slides profile", "yes"], ["orchestrate / delegate", "orchestration_role", "yes"]], "title": "Deprecation map (all backwards compatible via one normalizer)"}, {"body": "", "columns": [], "id": "migration-plan-each-phase-has-a-hard-gat", "items": [], "kind": "steps", "rows": [], "title": "Migration plan — each phase has a hard gate"}, {"body": "The ticket asks for a decision, and the phases have hard gates (prompt snapshots, a 13-string behaviour matrix) that must exist BEFORE the first line of behaviour changes. Changing ChatEngine today without Phase 0 would ship a refactor nobody can verify. The deliverables are the decision, the auditable inventory, and a verifier that keeps the evidence honest: python3 docs/transformation/verify_chat_modes_inventory.py → 33/33 OK.", "columns": [], "id": "why-not-change-the-code-in-this-turn", "items": [], "kind": "callout", "rows": [], "title": "Why not change the code in this turn?"}], "subtitle": "AS-IS / TO-BE decision report — Chat.mode is doing four jobs with one string", "theme": {"accent": "#4f8cff", "bg": "#0f1220", "fg": "#f5f7ff"}, "title": "Chat modes: deprecate or re-found?", "width": 1920}</script>
+<script>
+
+(function(){
+  var root=document.documentElement;
+  var CXJ=(window.CXJ=window.CXJ||{});
+  CXJ.version="cxj-page-v1";
+  /* ---- theme: every report carries a dark and a light palette ------------ */
+  /* The reader's choice is the only thing persisted, never the rendering: the
+     bytes stay deterministic, the palette is a client-side decision. */
+  var THEME_KEY="cxj.theme";
+  var THEME_BUTTONS="[data-cxj-theme-toggle]";
+  function storedTheme(){
+    try{
+      var value=localStorage.getItem(THEME_KEY);
+      return value==="light"||value==="dark"?value:null;
+    }catch(error){return null;}
+  }
+  function systemTheme(){
+    try{
+      return window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches
+        ?"light":"dark";
+    }catch(error){return "dark";}
+  }
+  function themeButtons(){return document.querySelectorAll(THEME_BUTTONS);}
+  function decorateTheme(button,mode){
+    var dark=mode!=="light";
+    button.hidden=false;
+    button.setAttribute("aria-pressed",dark?"true":"false");
+    button.setAttribute("aria-label","Theme: "+(dark?"dark":"light"));
+    var label=button.querySelector("[data-cxj-theme-label]");
+    if(label){label.textContent=dark?"Dark":"Light";}
+  }
+  function applyTheme(mode){
+    if(mode==="light"||mode==="dark"){root.setAttribute("data-cxj-theme",mode);}
+    else{root.removeAttribute("data-cxj-theme");}
+    CXJ.themeMode=mode||"auto";
+    var buttons=themeButtons();
+    for(var i=0;i<buttons.length;i++){decorateTheme(buttons[i],CXJ.themeMode);}
+    return CXJ.themeMode;
+  }
+  CXJ.applyTheme=applyTheme;
+  /* the only entry point that writes: an explicit choice outlives the visit,
+     while following the system setting never does */
+  CXJ.theme=function(mode){
+    var next=(mode==="light"||mode==="dark")?mode:
+      (root.getAttribute("data-cxj-theme")==="light"?"dark":"light");
+    try{localStorage.setItem(THEME_KEY,next);}catch(error){/* private mode */}
+    return applyTheme(next);
+  };
+  (function(){
+    applyTheme(storedTheme()||systemTheme());
+    var buttons=themeButtons();
+    for(var i=0;i<buttons.length;i++){
+      buttons[i].addEventListener("click",function(){CXJ.theme();});
+    }
+    /* keep following the operating system while nobody has chosen */
+    if(window.matchMedia){
+      var scheme=window.matchMedia("(prefers-color-scheme: light)");
+      var onScheme=function(){if(!storedTheme()){applyTheme(systemTheme());}};
+      if(scheme.addEventListener){scheme.addEventListener("change",onScheme);}
+      else if(scheme.addListener){scheme.addListener(onScheme);}
+    }
+  })();
+  /* ---- the reusable element library -------------------------------------- */
+  /* Server renders plain html into these tags, so a client without JS (or a
+     crawler, or the print engine) sees the finished element; the definitions
+     only upgrade behaviour on top of markup that already stands alone. */
+  CXJ.elements={};
+  CXJ.define=function(name,behaviour){
+    CXJ.elements[name]=behaviour;
+    if(!window.customElements||customElements.get(name)){return;}
+    customElements.define(name,class extends HTMLElement{
+      connectedCallback(){
+        if(this.__cxj){return;}
+        this.__cxj=true;
+        try{behaviour(this);}catch(error){/* a broken upgrade never breaks the page */}
+      }
+    });
+  };
+  function reduced(){
+    return !!(window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+  /* The motion flag has to exist *before* the element definitions below:
+     customElements.define upgrades the elements already in the markup
+     synchronously, and a counter that reads the flag during its upgrade would
+     otherwise always see null and finish immediately (no count up, and
+     `counters` stays empty so `CXJ.snap()` becomes a no-op). */
+  if(!reduced()){root.setAttribute("data-cxj-animate","1");}
+  /* ---- counters can be snapped to their final value ---------------------- */
+  /* The value is already the final one in the markup; JS only animates towards
+     it. Print/PDF, the poster and any screenshot client can therefore ask for
+     the end state at any moment: `CXJ.snap()` writes every counter's final value
+     at once, and it is bound to `beforeprint` and to the print media query, so a
+     render never catches a number in the middle of its count-up (a CSS print
+     profile cannot stop JavaScript, which is exactly how the PDF used to show a
+     different picture than the screen). */
+  var counters=[];
+  CXJ.snap=function(){
+    var pending=counters.slice();
+    counters.length=0;
+    for(var i=0;i<pending.length;i++){
+      try{pending[i]();}catch(error){/* a broken counter never breaks the page */}
+    }
+  };
+  /* cxj-kpi: counts up only when motion is on, always ends on the markup value. */
+  CXJ.define("cxj-kpi",function(el){
+    var raw=el.getAttribute("value")||"0";
+    var value=Number(raw);
+    var out=el.querySelector(".cxj-kpi-v");
+    if(!out){return;}
+    var decimals=(raw.split(".")[1]||"").replace(/[^0-9]/g,"").length;
+    var done=false;
+    function finish(){if(done){return;}done=true;out.textContent=raw;}
+    if(!isFinite(value)||reduced()||root.getAttribute("data-cxj-animate")!=="1"){
+      finish();
+      return;
+    }
+    counters.push(finish);
+    var start=performance.now();
+    function frame(now){
+      if(done){return;}
+      var t=Math.min(1,(now-start)/700);
+      var eased=1-Math.pow(1-t,3);
+      out.textContent=(value*eased).toFixed(decimals);
+      if(t<1){requestAnimationFrame(frame);}else{finish();}
+    }
+    out.textContent=(0).toFixed(decimals);
+    requestAnimationFrame(frame);
+  });
+  /* cxj-meter: the width is baked in the inline --v property; nothing to do,
+     the element exists so a theme can restyle every meter in one place. */
+  CXJ.define("cxj-meter",function(){});
+  /* ---- the settle contract ------------------------------------------------ */
+  /* Print, poster and screenshot clients wait for html[data-cxj-settled="1"],
+     so a render never catches an element mid-flight. */
+  CXJ.settled=new Promise(function(resolve){
+    var done=false;
+    function finish(){
+      if(done){return;}
+      done=true;
+      CXJ.snap();
+      root.setAttribute("data-cxj-settled","1");
+      resolve(true);
+    }
+    function wait(){
+      var animations=document.getAnimations?document.getAnimations():[];
+      var running=animations.map(function(animation){
+        try{return animation.finished;}catch(error){return Promise.resolve();}
+      });
+      Promise.all(running).then(finish,finish);
+      setTimeout(finish,1500);
+    }
+    if(document.readyState==="complete"){wait();}
+    else{window.addEventListener("load",wait);}
+  });
+  CXJ.settle=function(){return CXJ.settled;};
+  window.cxjSettled=CXJ.settled;
+  /* printing is a render like any other: freeze the numbers before the snapshot,
+     whether the client asked for the settle contract or not */
+  window.addEventListener("beforeprint",function(){CXJ.snap();});
+  if(window.matchMedia){
+    var printMedia=window.matchMedia("print");
+    var onPrintChange=function(){CXJ.snap();};
+    if(printMedia.addEventListener){printMedia.addEventListener("change",onPrintChange);}
+    else if(printMedia.addListener){printMedia.addListener(onPrintChange);}
+  }
+})();
+</script>
+</body>
+</html>

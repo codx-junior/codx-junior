@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mockup — Message header &amp; actions (3 directions)</title>
+<!--
+  MOCKUP — chat message header + action menu, three directions (A / B / C).
+  Single file. No build step. No network. Open directly in a browser.
+  Design tokens follow design/01-brand/color-system.md (magenta spectrum on deep blue-slate).
+  Every fake boundary is marked with "MOCK:".
+
+  WHAT THIS FILE IS FOR
+  The current header (see design/08-message-header/README.md) puts identity, state,
+  receipts, reactions and actions on one line at the same visual weight, and hides
+  the rest behind a flat 11-item ⋯ menu that drops ON TOP of the turn waterfall.
+  Three directions are proposed here; each keeps the waterfall visible while the
+  actions are open, which is the one hard requirement.
+-->
+<style>
+  /* ── design tokens (design/01-brand/color-system.md) ─────────────────── */
+  :root{
+    --bg:            oklch(15% 0.03 240);
+    --surface:       oklch(22% 0.04 240);
+    --surface-2:     oklch(26% 0.04 240);
+    --sunken:        oklch(15% 0.03 240);
+    --text:          oklch(96% 0.02 240);
+    --text-2:        color-mix(in oklab, var(--text) 70%, transparent);
+    --text-3:        color-mix(in oklab, var(--text) 52%, transparent);
+    --border:        color-mix(in oklab, var(--text) 11%, transparent);
+    --border-soft:   color-mix(in oklab, var(--text) 6%, transparent);
+    --primary:       oklch(65% 0.30 330);
+    --primary-soft:  #FF69B4;
+    --secondary:     #8F008F;
+    --info:          oklch(75% 0.22 220);
+    --success:       oklch(68% 0.28 140);
+    --warning:       oklch(82% 0.26 70);
+    --error:         oklch(68% 0.32 25);
+    --violet:        #7C5CFF;
+    --teal:          #14B8A6;
+    --r-sm:6px; --r-md:10px; --r-lg:14px; --r-pill:999px;
+    --ui: system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono: "SF Mono",Menlo,Monaco,"Courier New",monospace;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.28);
+    --fast:150ms;
+  }
+  *,*::before,*::after{ box-sizing:border-box }
+  html,body{ margin:0 }
+  body{
+    min-height:100vh;
+    color:var(--text);
+    font:400 14px/1.55 var(--ui);
+    background:
+      radial-gradient(1100px 520px at 12% -12%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 62%),
+      radial-gradient(900px 460px at 92% 0%, color-mix(in oklab, var(--info) 10%, transparent), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing:antialiased;
+  }
+  .mono{ font-family:var(--mono) }
+  .i{ width:14px; height:14px; flex:0 0 auto; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+  .i.sm{ width:12px; height:12px }
+  .sprite{ position:absolute; width:0; height:0; overflow:hidden }
+  .kicker{ font:600 10px/1 var(--ui); letter-spacing:.09em; text-transform:uppercase; color:var(--text-3) }
+
+  /* ── top bar ─────────────────────────────────────────────────────────── */
+  .topbar{
+    position:sticky; top:0; z-index:20;
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    padding:10px 20px;
+    background:color-mix(in oklab, var(--bg) 88%, transparent);
+    backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--border-soft);
+  }
+  .brand{ display:flex; align-items:center; gap:10px; min-width:0 }
+  .brand-mark{
+    width:26px;height:26px;border-radius:8px;flex:0 0 auto;
+    background:linear-gradient(140deg, var(--primary), var(--secondary));
+    box-shadow:0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent), 0 0 18px color-mix(in oklab, var(--primary) 35%, transparent);
+    display:grid;place-items:center; color:#fff; font:700 12px/1 var(--ui)
+  }
+  .brand-t{ font:650 14px/1.2 var(--ui) }
+  .brand-s{ font-size:11px; color:var(--text-3) }
+  .topbar .spacer{ flex:1 }
+
+  /* ── primitives ──────────────────────────────────────────────────────── */
+  .seg{ display:inline-flex; padding:2px; gap:2px; border-radius:9px; background:var(--sunken); border:1px solid var(--border-soft) }
+  .seg button{
+    display:inline-flex; align-items:center; gap:6px;
+    height:28px; padding:0 12px; border:0; border-radius:7px;
+    background:transparent; color:var(--text-2); font:600 12px/1 var(--ui); cursor:pointer;
+    transition:background var(--fast), color var(--fast);
+  }
+  .seg button:hover{ color:var(--text); background:color-mix(in oklab, var(--text) 6%, transparent) }
+  .seg button[aria-pressed="true"]{ background:color-mix(in oklab, var(--primary) 24%, transparent); color:var(--text); box-shadow:inset 0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent) }
+  .seg .tag{ font:700 9px/1 var(--ui); padding:2px 4px; border-radius:4px; background:color-mix(in oklab, var(--text) 10%, transparent); color:var(--text-3) }
+  .seg button[aria-pressed="true"] .tag{ background:color-mix(in oklab, var(--primary) 45%, transparent); color:#fff }
+  .kbd{
+    display:inline-grid; place-items:center; min-width:17px; height:17px; padding:0 4px;
+    border-radius:4px; border:1px solid var(--border);
+    background:color-mix(in oklab, var(--text) 5%, transparent);
+    font:600 10px/1 var(--mono); color:var(--text-3);
+  }
+  .badge{
+    display:inline-flex; align-items:center; gap:4px; height:18px; padding:0 6px;
+    border-radius:var(--r-pill); font:600 10px/1 var(--ui); letter-spacing:.01em;
+    background:color-mix(in oklab, var(--text) 8%, transparent); color:var(--text-2);
+  }
+  .badge.ok{ background:color-mix(in oklab, var(--success) 18%, transparent); color:color-mix(in oklab, var(--success) 88%, white) }
+  .badge.info{ background:color-mix(in oklab, var(--info) 16%, transparent); color:color-mix(in oklab, var(--info) 85%, white) }
+  .badge.warn{ background:color-mix(in oklab, var(--warning) 18%, transparent); color:var(--warning) }
+  .badge .i{ width:10px; height:10px }
+
+  /* ── layout ──────────────────────────────────────────────────────────── */
+  .wrap{ max-width:1180px; margin:0 auto; padding:16px 20px 64px; display:flex; flex-direction:column; gap:14px }
+  .variant{ display:none; flex-direction:column; gap:14px }
+  body[data-variant="a"] #va,
+  body[data-variant="b"] #vb,
+  body[data-variant="c"] #vc{ display:flex }
+
+  .intro{
+    display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:18px;
+    background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg);
+    padding:12px 14px; box-shadow:var(--shadow);
+  }
+  .intro h2{ margin:0 0 2px; font:650 15px/1.25 var(--ui); display:flex; align-items:center; gap:8px }
+  .intro .letter{
+    width:22px;height:22px;border-radius:6px;display:grid;place-items:center;flex:0 0 auto;
+    background:color-mix(in oklab, var(--primary) 26%, transparent);
+    box-shadow:inset 0 0 0 1px color-mix(in oklab, var(--primary) 45%, transparent);
+    font:700 11px/1 var(--ui); color:#fff;
+  }
+  .intro .lede{ font-size:12.5px; color:var(--text-2); margin:5px 0 0 }
+  .intro ul{ margin:0; padding-left:16px; font-size:12.5px; color:var(--text-2) }
+  .intro ul li{ margin:2px 0 }
+  .intro .tradeoff{
+    margin-top:8px; padding:8px 10px; border-radius:8px;
+    background:color-mix(in oklab, var(--warning) 10%, transparent);
+    border:1px solid color-mix(in oklab, var(--warning) 26%, transparent);
+    font-size:12px; color:color-mix(in oklab, var(--warning) 82%, white);
+  }
+  .intro .tradeoff b{ color:var(--warning) }
+  .intro h3{ margin:0 0 6px; font:600 10px/1 var(--ui); letter-spacing:.09em; text-transform:uppercase; color:var(--text-3) }
+
+  /* ── chat canvas ─────────────────────────────────────────────────────── */
+  .canvas{
+    background:color-mix(in oklab, var(--bg) 55%, var(--surface));
+    border:1px solid var(--border-soft); border-radius:var(--r-lg);
+    padding:12px 14px 18px; box-shadow:var(--shadow);
+  }
+  .msg{ border-radius:var(--r-md); padding:2px 4px 6px }
+  .msg + .msg{ margin-top:2px }
+  .msg.user{ background:color-mix(in oklab, var(--text) 3%, transparent); padding:10px 12px }
+  .msg.user .who-avatar{
+    width:20px;height:20px;border-radius:50%;flex:0 0 auto;
+    background:linear-gradient(140deg, var(--violet), var(--primary));
+    display:grid;place-items:center;font:700 9px/1 var(--ui);color:#fff
+  }
+  .msg.user .row{ display:flex; align-items:center; gap:7px }
+  .msg.user .name{ font:600 12px/1 var(--ui) }
+  .msg.user .time{ font-size:11px; color:var(--text-3); font-variant-numeric:tabular-nums }
+  .msg.user .txt{ margin:6px 0 0 27px; font-size:13.5px; color:var(--text-2) }
+
+  /* header */
+  .hdr{ position:relative; padding:2px 0 0 }
+  .hdr-row{ display:flex; align-items:center; gap:8px; min-height:28px; flex-wrap:nowrap }
+  .grow{ flex:1 1 auto; min-width:8px }
+
+  /* identity cluster */
+  .ident{ display:flex; align-items:center; gap:7px; min-width:0 }
+  .assistant-mark{
+    width:20px;height:20px;border-radius:50%;flex:0 0 auto;
+    background:linear-gradient(140deg, var(--primary), var(--secondary));
+    display:grid;place-items:center;color:#fff;font:700 8px/1 var(--ui);
+    box-shadow:0 0 0 1px color-mix(in oklab, var(--primary) 35%, transparent)
+  }
+  .who{ font:650 12.5px/1 var(--ui); color:var(--text) }
+  .meta{ font-size:11px; color:var(--text-3); font-variant-numeric:tabular-nums; display:inline-flex; align-items:center; gap:4px }
+  .meta .i{ color:var(--text-3) }
+  .sep{ width:1px; height:11px; background:var(--border); flex:0 0 auto }
+
+  /* people (reaction / participant avatars) */
+  .people{ display:flex; align-items:center; flex:0 0 auto }
+  .people .av{
+    width:19px;height:19px;border-radius:50%;margin-left:-5px;
+    display:grid;place-items:center; font:700 8.5px/1 var(--ui); color:#fff;
+    box-shadow:0 0 0 1.5px color-mix(in oklab, var(--bg) 55%, var(--surface));
+    cursor:pointer; transition:transform var(--fast);
+  }
+  .people .av:first-child{ margin-left:0 }
+  .people .av:hover{ transform:translateY(-1px) scale(1.06) }
+  .av.p{ background:linear-gradient(140deg,#8B5CF6,#6D28D9) }
+  .av.u{ background:linear-gradient(140deg,#3B82F6,#1D4ED8) }
+  .av.e{ background:linear-gradient(140deg,#F59E0B,#F97316) }
+  .av.r{ background:linear-gradient(140deg,#14B8A6,#0D9488) }
+
+  /* ghost icon buttons */
+  .ib{
+    height:24px; min-width:24px; padding:0 5px; display:inline-flex; align-items:center; justify-content:center; gap:5px;
+    border:1px solid transparent; border-radius:7px; background:transparent;
+    color:var(--text-3); cursor:pointer; transition:all var(--fast);
+  }
+  .ib:hover{ color:var(--text); background:color-mix(in oklab, var(--text) 8%, transparent) }
+  .ib:focus-visible{ outline:2px solid var(--primary); outline-offset:1px }
+  .ib.on{ color:var(--primary-soft); background:color-mix(in oklab, var(--primary) 16%, transparent); border-color:color-mix(in oklab, var(--primary) 32%, transparent) }
+  .ib.tool{ color:color-mix(in oklab, var(--info) 85%, white) }
+
+  /* actions trigger */
+  .act-trigger{
+    height:26px; padding:0 7px 0 9px; display:inline-flex; align-items:center; gap:6px;
+    border:1px solid var(--border); border-radius:8px;
+    background:color-mix(in oklab, var(--text) 4%, transparent);
+    color:var(--text-2); font:550 11.5px/1 var(--ui); cursor:pointer;
+    transition:all var(--fast); white-space:nowrap;
+  }
+  .act-trigger:hover{ color:var(--text); background:color-mix(in oklab, var(--text) 9%, transparent) }
+  .act-trigger[aria-expanded="true"]{
+    background:color-mix(in oklab, var(--primary) 22%, transparent);
+    border-color:color-mix(in oklab, var(--primary) 48%, transparent);
+    color:var(--text);
+    box-shadow:0 0 0 3px color-mix(in oklab, var(--primary) 12%, transparent);
+  }
+  .act-trigger .count{
+    font:700 9.5px/1 var(--mono); padding:2px 4px; border-radius:4px;
+    background:color-mix(in oklab, var(--text) 10%, transparent); color:var(--text-3);
+  }
+  .act-trigger[aria-expanded="true"] .count{ background:color-mix(in oklab, var(--primary) 45%, transparent); color:#fff }
+  .act-trigger .i{ width:12px; height:12px; transition:transform var(--fast) }
+  .act-trigger[aria-expanded="true"] .i.chev{ transform:rotate(180deg) }
+
+  /* ── turn waterfall (unchanged, must stay visible) ───────────────────── */
+  .tl-row{ display:flex; align-items:center; gap:8px; padding:6px 1px 7px; border-top:1px solid var(--border-soft); margin-top:6px }
+  .tl-track{
+    flex:1 1 auto; height:13px; display:flex; align-items:stretch; gap:1px;
+    padding:2px; border-radius:5px; background:var(--sunken);
+    box-shadow:inset 0 0 0 1px var(--border-soft); overflow:hidden;
+  }
+  .sg{ border-radius:1.5px; min-width:1px; opacity:.85 }
+  .sg.read{ background:color-mix(in oklab, var(--info) 62%, transparent) }
+  .sg.web{ background:color-mix(in oklab, var(--violet) 62%, transparent) }
+  .sg.exec{ background:color-mix(in oklab, var(--warning) 58%, transparent) }
+  .sg.write{ background:color-mix(in oklab, var(--success) 55%, transparent) }
+  .sg.agent{ background:color-mix(in oklab, var(--primary) 58%, transparent) }
+  .sg.model{ background:color-mix(in oklab, var(--text) 16%, transparent) }
+  .sg.error{ background:color-mix(in oklab, var(--error) 78%, transparent); opacity:1 }
+  .tl-count{
+    flex:0 0 auto; display:inline-flex; align-items:center; gap:5px;
+    font:550 11px/1 var(--ui); color:var(--text-3); white-space:nowrap;
+    font-variant-numeric:tabular-nums;
+  }
+  .tl-count .err{ color:color-mix(in oklab, var(--error) 90%, white); font-weight:650 }
+  .tl-count .i{ width:11px; height:11px }
+
+  /* ── message body ────────────────────────────────────────────────────── */
+  .body{ font-size:13.5px; line-height:1.62; color:var(--text-2); padding:10px 1px 2px }
+  .body p{ margin:0 0 7px }
+  .body code{
+    font:12px/1 var(--mono); padding:1.5px 4px; border-radius:4px;
+    background:color-mix(in oklab, var(--text) 8%, transparent); color:var(--text)
+  }
+  .fade{
+    position:relative; max-height:74px; overflow:hidden;
+  }
+  .fade::after{
+    content:""; position:absolute; inset:auto 0 0 0; height:34px;
+    background:linear-gradient(transparent, color-mix(in oklab, var(--bg) 55%, var(--surface)));
+  }
+
+  /* ── A / B: popover anchored to the HEADER, i.e. below the waterfall ── */
+  .pop{
+    position:absolute; right:2px; top:calc(100% + 8px); z-index:60;
+    background:color-mix(in oklab, var(--surface) 96%, transparent);
+    border:1px solid var(--border); border-radius:12px;
+    box-shadow:0 2px 6px rgba(0,0,0,.45), 0 24px 60px rgba(0,0,0,.55);
+    backdrop-filter:blur(14px);
+    animation:pop-in 140ms ease-out;
+  }
+  @keyframes pop-in{ from{ opacity:0; transform:translateY(-4px) } to{ opacity:1; transform:none } }
+  .pop-head{
+    display:flex; align-items:center; gap:8px; padding:10px 10px 8px 12px;
+    border-bottom:1px solid var(--border-soft);
+  }
+  .pop-head .t{ font:650 12px/1 var(--ui) }
+  .pop-head .s{ font-size:10.5px; color:var(--text-3); margin-left:auto; font-variant-numeric:tabular-nums }
+  /* MOCK: no height cap here so a reviewer sees every action at once. In the
+     product this scrolls at `min(60vh, 440px)` and the trigger flips the popover
+     upward when there is not enough room below. */
+  .pop-body{ padding:5px }
+  .pop-foot{
+    display:flex; align-items:center; gap:8px; padding:7px 10px;
+    border-top:1px solid var(--border-soft); font:500 10.5px/1 var(--ui); color:var(--text-3);
+  }
+  .pop-foot .spacer{ flex:1 }
+
+  .sec-label{
+    padding:7px 8px 3px; font:600 9.5px/1 var(--ui);
+    letter-spacing:.09em; text-transform:uppercase; color:var(--text-3);
+  }
+  .mi{
+    width:100%; display:flex; align-items:center; gap:9px;
+    height:30px; padding:0 8px; border:0; border-radius:7px;
+    background:transparent; color:var(--text-2);
+    font:500 12.5px/1 var(--ui); text-align:left; cursor:pointer;
+    transition:background var(--fast), color var(--fast);
+  }
+  .mi .ic{ width:17px; display:grid; place-items:center; color:var(--text-3); transition:color var(--fast) }
+  .mi .lbl{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .mi .tail{ display:flex; align-items:center; gap:5px; flex:0 0 auto }
+  .mi:hover, .mi.sel{ background:color-mix(in oklab, var(--primary) 15%, transparent); color:var(--text) }
+  .mi:hover .ic, .mi.sel .ic{ color:var(--primary-soft) }
+  .mi.on .lbl{ color:color-mix(in oklab, var(--success) 88%, white) }
+  .mi.on .ic{ color:var(--success) }
+  .mi.danger{ color:color-mix(in oklab, var(--error) 82%, white) }
+  .mi.danger .ic{ color:var(--error) }
+  .mi.danger:hover{ background:color-mix(in oklab, var(--error) 16%, transparent); color:var(--error) }
+  .mi.danger:hover .ic{ color:var(--error) }
+  .mi:focus-visible{ outline:2px solid var(--primary); outline-offset:-2px }
+  .pop .hr{ height:1px; margin:5px 8px; background:var(--border-soft) }
+  .check{ color:var(--success); width:12px; height:12px }
+
+  /* footer chips (state toggles) */
+  .foot-chips{ display:flex; gap:5px; padding:2px 5px 5px; flex-wrap:wrap }
+  .fchip{
+    display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px;
+    border:1px solid var(--border); border-radius:var(--r-pill);
+    background:color-mix(in oklab, var(--text) 4%, transparent);
+    color:var(--text-2); font:500 11px/1 var(--ui); cursor:pointer;
+  }
+  .fchip:hover{ background:color-mix(in oklab, var(--text) 9%, transparent); color:var(--text) }
+  .fchip.on{ color:color-mix(in oklab, var(--success) 88%, white); border-color:color-mix(in oklab, var(--success) 30%, transparent); background:color-mix(in oklab, var(--success) 12%, transparent) }
+  .fchip .i{ width:11px; height:11px }
+
+  /* ── A: width ─────────────────────────────────────────────────────────── */
+  .pop-a{ width:296px }
+
+  /* ── B: command palette ──────────────────────────────────────────────── */
+  .pop-b{ width:452px }
+  .pal-search{
+    display:flex; align-items:center; gap:8px; padding:9px 10px;
+    border-bottom:1px solid var(--border-soft);
+  }
+  .pal-search .i{ color:var(--text-3) }
+  .pal-search input{
+    flex:1; min-width:0; background:transparent; border:0; outline:none;
+    color:var(--text); font:500 13px/1 var(--ui);
+  }
+  .pal-search input::placeholder{ color:var(--text-3) }
+  .pal-cols{ display:grid; grid-template-columns:96px 1fr; min-height:0 }
+  .pal-nav{ padding:6px 4px; border-right:1px solid var(--border-soft) }
+  .pal-nav button{
+    width:100%; display:flex; align-items:center; gap:6px; height:26px; padding:0 7px;
+    border:0; border-radius:6px; background:transparent; color:var(--text-3);
+    font:500 11.5px/1 var(--ui); cursor:pointer; text-align:left;
+  }
+  .pal-nav button:hover{ background:color-mix(in oklab, var(--text) 6%, transparent); color:var(--text-2) }
+  .pal-nav button[aria-pressed="true"]{
+    background:color-mix(in oklab, var(--primary) 20%, transparent); color:var(--text);
+    box-shadow:inset 2px 0 0 var(--primary-soft)
+  }
+  .pal-nav .n{ margin-left:auto; font:600 9.5px/1 var(--mono); color:var(--text-3) }
+  /* MOCK: uncapped for the review so all 15 actions are visible at once. In the
+     product the list caps at `min(60vh, 460px)` and scrolls under the filter. */
+  .pal-list{ padding:5px }
+
+  /* ── C: inline toolbar, no overlay at all ────────────────────────────── */
+  .toolbar{
+    display:flex; align-items:center; gap:6px; flex-wrap:wrap;
+    margin:4px 0 0; padding:7px 8px;
+    border:1px solid var(--border); border-radius:9px;
+    background:color-mix(in oklab, var(--text) 4%, transparent);
+    animation:pop-in 140ms ease-out;
+  }
+  .toolbar .g{ display:flex; align-items:center; gap:3px }
+  .tb-div{ width:1px; height:16px; background:var(--border); margin:0 3px }
+  .tb{
+    display:inline-flex; align-items:center; gap:5px; height:25px; padding:0 8px;
+    border:1px solid transparent; border-radius:6px; background:transparent;
+    color:var(--text-2); font:500 11.5px/1 var(--ui); cursor:pointer;
+    transition:all var(--fast); white-space:nowrap;
+  }
+  .tb .i{ width:12px; height:12px; color:var(--text-3) }
+  .tb:hover{ background:color-mix(in oklab, var(--text) 8%, transparent); color:var(--text) }
+  .tb:hover .i{ color:var(--text-2) }
+  .tb.on{ background:color-mix(in oklab, var(--success) 14%, transparent); color:color-mix(in oklab, var(--success) 88%, white); border-color:color-mix(in oklab, var(--success) 26%, transparent) }
+  .tb.on .i{ color:var(--success) }
+  .tb.danger{ color:color-mix(in oklab, var(--error) 80%, white) }
+  .tb.danger .i{ color:var(--error) }
+  .tb.danger:hover{ background:color-mix(in oklab, var(--error) 14%, transparent) }
+  .tb.pri{ background:color-mix(in oklab, var(--primary) 20%, transparent); border-color:color-mix(in oklab, var(--primary) 40%, transparent); color:var(--text) }
+  .tb.pri .i{ color:var(--primary-soft) }
+
+  /* ── legend ──────────────────────────────────────────────────────────── */
+  .legend{
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    padding:8px 12px; border-radius:9px; background:color-mix(in oklab, var(--text) 3%, transparent);
+    border:1px solid var(--border-soft); font-size:11.5px; color:var(--text-3);
+  }
+  .legend .it{ display:inline-flex; align-items:center; gap:5px }
+  .legend .sw{ width:8px; height:8px; border-radius:2px }
+  .legend .sw.read{ background:var(--info) } .legend .sw.web{ background:var(--violet) }
+  .legend .sw.exec{ background:var(--warning) } .legend .sw.write{ background:var(--success) }
+  .legend .sw.model{ background:color-mix(in oklab, var(--text) 30%, transparent) }
+  .legend .sw.error{ background:var(--error) }
+
+  /* ── callout: the defect each option fixes ───────────────────────────── */
+  .fixed{ display:flex; gap:8px; align-items:flex-start; padding:9px 11px; border-radius:9px;
+    background:color-mix(in oklab, var(--success) 9%, transparent);
+    border:1px solid color-mix(in oklab, var(--success) 24%, transparent);
+    font-size:12px; color:color-mix(in oklab, var(--success) 80%, white) }
+  .fixed .i{ color:var(--success); margin-top:1px }
+  @media (max-width:820px){
+    .intro{ grid-template-columns:1fr }
+    .pop-b{ width:min(452px, calc(100vw - 60px)) }
+    .pal-cols{ grid-template-columns:1fr }
+    .pal-nav{ display:none }
+  }
+</style>
+</head>
+<body data-variant="a">
+
+<!-- ── icon sprite (MOCK: simplified lucide-style glyphs) ─────────────── -->
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 1.5"/></symbol>
+  <symbol id="i-check2" viewBox="0 0 24 24"><path d="M2 13l4 4L14 9"/><path d="M9 15l2 2 11-11"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M15 4a5 5 0 0 0-4.6 6.9L3 18.3V21h2.7l7.4-7.4A5 5 0 1 0 19.8 9"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-thread" viewBox="0 0 24 24"><path d="M21 11a8 8 0 0 1-8 8H8l-4 3v-5a8 8 0 0 1 8-11h1a8 8 0 0 1 8 5z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/></symbol>
+  <symbol id="i-answer" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M9 18l-6-6 6-6"/><path d="M15 6l6 6-6 6"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M14 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M8.5 6H13a4 4 0 0 1 4 4v.5"/></symbol>
+  <symbol id="i-agents" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17.5" cy="10" r="2.2"/><path d="M15 19a4.5 4.5 0 0 1 6.5-2.4"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M14 6l4 4"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 5.7 0l2.6-2.6A4 4 0 0 0 12.7 4.7L11 6.4"/><path d="M14 11a4 4 0 0 0-5.7 0L5.7 13.6a4 4 0 0 0 5.6 5.7l1.7-1.7"/></symbol>
+  <symbol id="i-md" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M6.5 15V9l2.5 3 2.5-3v6"/><path d="M16 9v4M14.4 11.6L16 13.4l1.6-1.8"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 9V7a2 2 0 0 1 2-2h11l-3-3"/><path d="M20 15v2a2 2 0 0 1-2 2H7l3 3"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v18H6a2 2 0 0 1-2-2z"/><path d="M8 3v18"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M8 3h8l-1 7 3 3v2H6v-2l3-3z"/></symbol>
+</svg>
+
+<!-- ── top bar ─────────────────────────────────────────────────────────── -->
+<div class="topbar">
+  <div class="brand">
+    <span class="brand-mark">cj</span>
+    <div>
+      <div class="brand-t">Message header &amp; actions</div>
+      <div class="brand-s">3 directions — pick one before implementation</div>
+    </div>
+  </div>
+  <div class="seg" id="tabs" role="tablist" aria-label="Direction">
+    <button role="tab" data-target="a" aria-pressed="true"><span class="tag">A</span> Grouped popover</button>
+    <button role="tab" data-target="b" aria-pressed="false"><span class="tag">B</span> Action palette</button>
+    <button role="tab" data-target="c" aria-pressed="false"><span class="tag">C</span> Inline toolbar</button>
+  </div>
+  <div class="spacer"></div>
+  <span class="kicker">Mockup · design only · no product code</span>
+</div>
+
+<div class="wrap">
+
+  <!-- ══════════════════════════ VARIANT A ══════════════════════════ -->
+  <div class="variant" id="va">
+    <div class="intro">
+      <div>
+        <h2><span class="letter">A</span> Grouped popover — same trigger, organised content</h2>
+        <p class="lede">The current header keeps its shape; the flat 11-item list becomes a
+        sectioned popover with a body header, shortcut hints, real toggle states and a footer
+        for the destructive action. The popover is anchored to the <em>header block</em>, so it
+        opens <b>below the waterfall</b> — the bar, the tool counter and the ⌄ stay visible.</p>
+        <div class="tradeoff"><b>Trade-off:</b> still one click to reveal; the popover is
+        ~300 px wide and covers the first two lines of the message body.</div>
+      </div>
+      <div>
+        <h3>Fixes</h3>
+        <ul>
+          <li><b>Nothing is covered:</b> menu top = bottom of the waterfall row.</li>
+          <li><b>Grouped by intent:</b> Reply · Copy · Inspect · Automate · session footer.</li>
+          <li><b>State is shown, not implied:</b> ✓ on active toggles, chip for Seen.</li>
+          <li><b>Danger is separated</b> into a footer row, never adjacent to a toggle.</li>
+          <li><b>Shortcuts</b> on the right edge — the menu teaches the keyboard.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="canvas">
+      <!-- previous message, for context -->
+      <div class="msg user">
+        <div class="row">
+          <span class="who-avatar">L</span>
+          <span class="name">gbrian</span>
+          <span class="time">13/Nov 09:14</span>
+        </div>
+        <p class="txt">Can you check the installer and make <code>up.sh</code> cloud-init friendly?</p>
+      </div>
+
+      <div class="msg">
+        <div class="hdr">
+          <div class="hdr-row">
+            <!-- identity -->
+            <div class="ident">
+              <span class="assistant-mark">AI</span>
+              <span class="who">Assistant</span>
+              <span class="meta">13/Nov 09:15</span>
+              <span class="sep"></span>
+              <span class="meta"><svg class="i sm"><use href="#i-clock"/></svg>6m 09s</span>
+            </div>
+            <!-- state -->
+            <div class="ident" style="gap:4px">
+              <span class="badge ok"><svg class="i"><use href="#i-check2"/></svg>Seen</span>
+              <span class="badge info"><svg class="i"><use href="#i-book"/></svg>Knowledge</span>
+            </div>
+            <div class="grow"></div>
+            <!-- participants -->
+            <div class="people" title="Profiles that took part">
+              <span class="av p">L</span><span class="av u">U</span>
+              <span class="av e">🙂</span><span class="av r">🙂</span>
+            </div>
+            <span class="sep"></span>
+            <!-- actions -->
+            <div class="ident" style="gap:2px">
+              <button class="ib on" title="Events &amp; tools (E)"><svg class="i"><use href="#i-wrench"/></svg></button>
+              <button class="ib" title="Thread (T)"><svg class="i"><use href="#i-thread"/></svg></button>
+              <button class="ib" title="Copy (C)"><svg class="i"><use href="#i-copy"/></svg></button>
+              <button class="act-trigger" aria-expanded="true" id="tA">
+                Actions <span class="count">11</span>
+                <svg class="i chev"><use href="#i-chev"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- waterfall: stays fully visible -->
+          <div class="tl-row">
+            <div class="tl-track" data-tl></div>
+            <span class="tl-count">
+              <svg class="i"><use href="#i-wrench"/></svg>67 tools · 6m 09s
+            </span>
+          </div>
+
+          <!-- popover anchored to the header block -->
+          <div class="pop pop-a" role="menu" aria-label="Message actions" id="mA">
+            <div class="pop-head">
+              <svg class="i" style="color:var(--primary-soft)"><use href="#i-dots"/></svg>
+              <span class="t">Message actions</span>
+              <span class="s">Assistant · 09:15</span>
+            </div>
+            <div class="pop-body">
+              <div class="sec-label">Reply</div>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-thread"/></svg></span><span class="lbl">Thread</span><span class="tail"><span class="kbd">T</span></span></button>
+              <button class="mi on" role="menuitem"><span class="ic"><svg class="i"><use href="#i-answer"/></svg></span><span class="lbl">Knowledge answer</span><span class="tail"><svg class="i check"><use href="#i-check"/></svg><span class="kbd">A</span></span></button>
+
+              <div class="sec-label">Copy</div>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-copy"/></svg></span><span class="lbl">Copy text</span><span class="tail"><span class="kbd">C</span></span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-link"/></svg></span><span class="lbl">Copy link to message</span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-md"/></svg></span><span class="lbl">Copy as Markdown</span></button>
+
+              <div class="sec-label">Inspect</div>
+              <button class="mi sel" role="menuitem"><span class="ic"><svg class="i"><use href="#i-wrench"/></svg></span><span class="lbl">Events &amp; tools</span><span class="tail"><span class="kbd">E</span></span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-code"/></svg></span><span class="lbl">View source</span><span class="tail"><span class="kbd">S</span></span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-diff"/></svg></span><span class="lbl">Diff</span><span class="tail"><span class="kbd">D</span></span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-files"/></svg></span><span class="lbl">Files</span><span class="tail"><span class="kbd">F</span></span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-branch"/></svg></span><span class="lbl">Review PR</span></button>
+
+              <div class="sec-label">Automate</div>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-agents"/></svg></span><span class="lbl">Run agents</span><span class="tail"><span class="kbd">R</span></span></button>
+              <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-pen"/></svg></span><span class="lbl">Edit message</span><span class="tail"><span class="kbd">P</span></span></button>
+            </div>
+            <div class="pop-foot">
+              <span class="foot-chips">
+                <button class="fchip on"><svg class="i"><use href="#i-eye"/></svg>Seen</button>
+                <button class="fchip"><svg class="i"><use href="#i-archive"/></svg>Archive</button>
+              </span>
+              <span class="spacer"></span>
+              <button class="mi danger" style="width:auto;height:24px;padding:0 7px">
+                <span class="ic"><svg class="i"><use href="#i-trash"/></svg></span><span class="lbl">Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="body fade">
+          <p>I'll look at the current installer state and how automation friendly it already is. Now let me check whether an existing setup script already installs Docker. Now I'll make <code>up.sh</code> export the environment variables (flags &gt; env &gt; <code>.env</code>), which is what cloud-init needs.</p>
+          <p>Now the unattended path. First let me see the current installer README and the cloud path into it.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span class="it"><span class="sw model"></span>model</span>
+      <span class="it"><span class="sw read"></span>read</span>
+      <span class="it"><span class="sw write"></span>write</span>
+      <span class="it"><span class="sw exec"></span>execute</span>
+      <span class="it"><span class="sw web"></span>web</span>
+      <span class="it"><span class="sw error"></span>error</span>
+      <span class="spacer" style="flex:1"></span>
+      <span>MOCK: waterfall unchanged · menu body uncapped here, the product caps it at 60vh and scrolls.</span>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════ VARIANT B ══════════════════════════ -->
+  <div class="variant" id="vb">
+    <div class="intro">
+      <div>
+        <h2><span class="letter">B</span> Action palette — one searchable surface</h2>
+        <p class="lede">The header loses every action icon: it keeps identity, state and a single
+        <b>Actions ⌘K</b> trigger. What opens is a palette with a filter field, category rail,
+        counts and keyboard navigation — the pattern the product already uses elsewhere, and the
+        only shape that still works when the list reaches 25 items.</p>
+        <div class="tradeoff"><b>Trade-off:</b> two clicks for Thread/Copy (they were one
+        icon away) and a heavier floating surface (~450 × 400 px).</div>
+      </div>
+      <div>
+        <h3>Fixes</h3>
+        <ul>
+          <li><b>Nothing is covered:</b> palette opens under the waterfall, not over it.</li>
+          <li><b>Scales:</b> search + category rail instead of a longer list.</li>
+          <li><b>Discoverable keys:</b> every row advertises its shortcut, footer teaches ↑↓ ↵ esc.</li>
+          <li><b>Header calms down:</b> 4 controls instead of 7 at the same weight.</li>
+          <li><b>Selection is visible:</b> current row highlighted, toggles show ✓ / state chip.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="canvas">
+      <div class="msg user">
+        <div class="row">
+          <span class="who-avatar">L</span>
+          <span class="name">gbrian</span>
+          <span class="time">13/Nov 09:14</span>
+        </div>
+        <p class="txt">Can you check the installer and make <code>up.sh</code> cloud-init friendly?</p>
+      </div>
+
+      <div class="msg">
+        <div class="hdr">
+          <div class="hdr-row">
+            <div class="ident">
+              <span class="assistant-mark">AI</span>
+              <span class="who">Assistant</span>
+              <span class="meta">13/Nov 09:15</span>
+              <span class="sep"></span>
+              <span class="meta"><svg class="i sm"><use href="#i-clock"/></svg>6m 09s</span>
+              <span class="badge ok"><svg class="i"><use href="#i-check2"/></svg>Seen</span>
+            </div>
+            <div class="grow"></div>
+            <div class="people" title="Profiles that took part">
+              <span class="av p">L</span><span class="av u">U</span>
+              <span class="av e">🙂</span><span class="av r">🙂</span>
+            </div>
+            <button class="ib tool on" title="Events &amp; tools (E)"><svg class="i"><use href="#i-wrench"/></svg></button>
+            <button class="act-trigger" aria-expanded="true">
+              <svg class="i"><use href="#i-bolt"/></svg> Actions
+              <span class="count">⌘K</span>
+            </button>
+          </div>
+
+          <div class="tl-row">
+            <div class="tl-track" data-tl></div>
+            <span class="tl-count">
+              <svg class="i"><use href="#i-wrench"/></svg>67 tools · 6m 09s
+            </span>
+          </div>
+
+          <div class="pop pop-b" role="dialog" aria-label="Message actions" id="mB">
+            <div class="pal-search">
+              <svg class="i"><use href="#i-search"/></svg>
+              <input value="" placeholder="Filter actions…" aria-label="Filter actions" />
+              <span class="kbd">esc</span>
+            </div>
+            <div class="pal-cols">
+              <div class="pal-nav">
+                <button aria-pressed="false">All <span class="n">11</span></button>
+                <button aria-pressed="false">Reply <span class="n">2</span></button>
+                <button aria-pressed="false">Copy <span class="n">3</span></button>
+                <button aria-pressed="true">Inspect <span class="n">5</span></button>
+                <button aria-pressed="false">Automate <span class="n">2</span></button>
+                <button aria-pressed="false" style="color:color-mix(in oklab,var(--error) 80%,white)">Danger <span class="n">1</span></button>
+              </div>
+              <div class="pal-list">
+                <div class="sec-label">Inspect</div>
+                <button class="mi sel" role="menuitem"><span class="ic"><svg class="i"><use href="#i-wrench"/></svg></span><span class="lbl">Events &amp; tools</span><span class="tail"><span class="badge">67</span><span class="kbd">E</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-code"/></svg></span><span class="lbl">View source</span><span class="tail"><span class="kbd">S</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-diff"/></svg></span><span class="lbl">Diff · 12 files</span><span class="tail"><span class="kbd">D</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-files"/></svg></span><span class="lbl">Files</span><span class="tail"><span class="kbd">F</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-branch"/></svg></span><span class="lbl">Review PR</span></button>
+
+                <div class="sec-label">Reply</div>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-thread"/></svg></span><span class="lbl">Thread</span><span class="tail"><span class="kbd">T</span></span></button>
+                <button class="mi on" role="menuitem"><span class="ic"><svg class="i"><use href="#i-answer"/></svg></span><span class="lbl">Knowledge answer</span><span class="tail"><svg class="i check"><use href="#i-check"/></svg><span class="kbd">A</span></span></button>
+
+                <div class="sec-label">Copy</div>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-copy"/></svg></span><span class="lbl">Copy text</span><span class="tail"><span class="kbd">C</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-link"/></svg></span><span class="lbl">Copy link to message</span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-md"/></svg></span><span class="lbl">Copy as Markdown</span></button>
+
+                <div class="sec-label">Automate</div>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-agents"/></svg></span><span class="lbl">Run agents</span><span class="tail"><span class="kbd">R</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-pen"/></svg></span><span class="lbl">Edit message</span><span class="tail"><span class="kbd">P</span></span></button>
+
+                <div class="sec-label">Session</div>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-eye"/></svg></span><span class="lbl">Mark un-seen</span><span class="tail"><span class="badge ok">seen</span></span></button>
+                <button class="mi" role="menuitem"><span class="ic"><svg class="i"><use href="#i-archive"/></svg></span><span class="lbl">Archive</span></button>
+                <button class="mi danger" role="menuitem"><span class="ic"><svg class="i"><use href="#i-trash"/></svg></span><span class="lbl">Delete message</span><span class="tail"><span class="kbd">⌫</span></span></button>
+              </div>
+            </div>
+            <div class="pop-foot">
+              <span class="kbd">↑</span><span class="kbd">↓</span><span>navigate</span>
+              <span class="kbd">↵</span><span>run</span>
+              <span class="spacer"></span>
+              <span>5 inspect actions</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="body fade">
+          <p>I'll look at the current installer state and how automation friendly it already is. Now let me check whether an existing setup script already installs Docker. Now I'll make <code>up.sh</code> export the environment variables (flags &gt; env &gt; <code>.env</code>), which is what cloud-init needs.</p>
+          <p>Now the unattended path. First let me see the current installer README and the cloud path into it.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span class="it"><span class="sw model"></span>model</span>
+      <span class="it"><span class="sw read"></span>read</span>
+      <span class="it"><span class="sw write"></span>write</span>
+      <span class="it"><span class="sw exec"></span>execute</span>
+      <span class="it"><span class="sw web"></span>web</span>
+      <span class="it"><span class="sw error"></span>error</span>
+      <span style="flex:1"></span>
+      <span>MOCK: uncapped so every action is reviewable; the product caps the list at 60vh and scrolls.</span>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════ VARIANT C ══════════════════════════ -->
+  <div class="variant" id="vc">
+    <div class="intro">
+      <div>
+        <h2><span class="letter">C</span> Inline toolbar — nothing floats, nothing hides</h2>
+        <p class="lede">No overlay at all: the actions expand <b>in place</b> as a labelled row inside
+        the sticky header, exactly like a Notion/Linear contextual toolbar. Every action is visible
+        at once with its name, the waterfall is pushed down one row (never covered), and the whole
+        set collapses back with one click.</p>
+        <div class="tradeoff"><b>Trade-off:</b> costs ~34 px of message height while open and
+        replaces the current hover-only icon row, so it is louder by design.</div>
+      </div>
+      <div>
+        <h3>Fixes</h3>
+        <ul>
+          <li><b>Zero occlusion:</b> the row is in flow — bar and counter can never be hidden.</li>
+          <li><b>Labels, not guesses:</b> "Review PR" reads; a branch glyph alone does not.</li>
+          <li><b>Groups by intent</b> with dividers: Reply · Inspect · Automate · Delete.</li>
+          <li><b>Toggle state</b> is a filled pill ("Answer · on"), not a colour change.</li>
+          <li><b>Keyboard:</b> first item autofocused, Tab moves, Esc collapses.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="canvas">
+      <div class="msg user">
+        <div class="row">
+          <span class="who-avatar">L</span>
+          <span class="name">gbrian</span>
+          <span class="time">13/Nov 09:14</span>
+        </div>
+        <p class="txt">Can you check the installer and make <code>up.sh</code> cloud-init friendly?</p>
+      </div>
+
+      <div class="msg">
+        <div class="hdr">
+          <div class="hdr-row">
+            <div class="ident">
+              <span class="assistant-mark">AI</span>
+              <span class="who">Assistant</span>
+              <span class="meta">13/Nov 09:15</span>
+              <span class="sep"></span>
+              <span class="meta"><svg class="i sm"><use href="#i-clock"/></svg>6m 09s</span>
+              <span class="badge ok"><svg class="i"><use href="#i-check2"/></svg>Seen</span>
+            </div>
+            <div class="grow"></div>
+            <div class="people" title="Profiles that took part">
+              <span class="av p">L</span><span class="av u">U</span>
+              <span class="av e">🙂</span><span class="av r">🙂</span>
+            </div>
+            <span class="sep"></span>
+            <button class="ib tool on" title="Events &amp; tools (E)"><svg class="i"><use href="#i-wrench"/></svg></button>
+            <button class="act-trigger" aria-expanded="true" id="tC">
+              Actions <span class="count">11</span>
+              <svg class="i chev"><use href="#i-chev"/></svg>
+            </button>
+          </div>
+
+          <!-- inline toolbar: in flow, above the waterfall -->
+          <div class="toolbar" id="tbC" role="toolbar" aria-label="Message actions">
+            <div class="g">
+              <button class="tb"><svg class="i"><use href="#i-thread"/></svg>Thread</button>
+              <button class="tb on"><svg class="i"><use href="#i-check"/></svg>Answer</button>
+              <button class="tb"><svg class="i"><use href="#i-copy"/></svg>Copy</button>
+            </div>
+            <span class="tb-div"></span>
+            <div class="g">
+              <button class="tb pri"><svg class="i"><use href="#i-wrench"/></svg>Events &amp; tools</button>
+              <button class="tb"><svg class="i"><use href="#i-code"/></svg>Source</button>
+              <button class="tb"><svg class="i"><use href="#i-diff"/></svg>Diff · 12</button>
+              <button class="tb"><svg class="i"><use href="#i-files"/></svg>Files</button>
+              <button class="tb"><svg class="i"><use href="#i-branch"/></svg>Review PR</button>
+            </div>
+            <span class="tb-div"></span>
+            <div class="g">
+              <button class="tb"><svg class="i"><use href="#i-agents"/></svg>Run agents</button>
+              <button class="tb"><svg class="i"><use href="#i-pen"/></svg>Edit</button>
+            </div>
+            <div class="grow"></div>
+            <div class="g">
+              <button class="tb"><svg class="i"><use href="#i-eye"/></svg>Un-seen</button>
+              <button class="tb"><svg class="i"><use href="#i-archive"/></svg>Archive</button>
+              <button class="tb danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+            </div>
+          </div>
+
+          <div class="tl-row">
+            <div class="tl-track" data-tl></div>
+            <span class="tl-count">
+              <svg class="i"><use href="#i-wrench"/></svg>67 tools · 6m 09s
+              <span class="err">· 1 err</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="body fade">
+          <p>I'll look at the current installer state and how automation friendly it already is. Now let me check whether an existing setup script already installs Docker. Now I'll make <code>up.sh</code> export the environment variables (flags &gt; env &gt; <code>.env</code>), which is what cloud-init needs.</p>
+          <p>Now the unattended path. First let me see the current installer README and the cloud path into it.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span class="it"><span class="sw model"></span>model</span>
+      <span class="it"><span class="sw read"></span>read</span>
+      <span class="it"><span class="sw write"></span>write</span>
+      <span class="it"><span class="sw exec"></span>execute</span>
+      <span class="it"><span class="sw web"></span>web</span>
+      <span class="it"><span class="sw error"></span>error</span>
+      <span style="flex:1"></span>
+      <span>MOCK: the bar shifts down by one row, it is never covered.</span>
+    </div>
+  </div>
+
+  <p style="font-size:11.5px;color:var(--text-3);margin:4px 2px 0">
+    All three share the same identity cluster, the same state badges and the same waterfall —
+    only the action surface differs, so the comparison is fair. Narrow panels (&lt;820 px) collapse
+    the specimens to a single column; in the product the trigger stays one icon and the popover
+    becomes full-width.
+  </p>
+</div>
+
+<script>
+  // ── direction switch ────────────────────────────────────────────────
+  const tabs = document.querySelectorAll('#tabs button');
+  function setVariant(v){
+    document.body.dataset.variant = v;
+    tabs.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.target === v)));
+  }
+  tabs.forEach(b => b.addEventListener('click', () => setVariant(b.dataset.target)));
+
+  // ── deterministic waterfall (identical across the 3 specimens) ──────
+  // MOCK: a real turn comes from the events table; this is a fixed pattern so
+  // the three variants can be compared pixel for pixel.
+  function renderTrack(track){
+    let s = 20251113;
+    const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const pool = ['read','read','read','read','web','web','exec','write','agent'];
+    const frag = document.createDocumentFragment();
+    let count = 0;
+    for (let i = 0; i < 138; i++) {
+      // every 7th slot is model "thinking" (no tool call) → the hatched gaps
+      const fam = (i % 7 === 3) ? 'model' : pool[Math.floor(rnd() * pool.length)];
+      const el = document.createElement('span');
+      el.className = 'sg ' + fam;
+      el.style.flex = (fam === 'model' ? 1 + rnd() * 2.2 : 0.9 + rnd() * 2.6).toFixed(2);
+      if (i === 96) { el.className = 'sg error'; el.style.flex = '1.4'; el.title = 'explain_image failed'; }
+      frag.appendChild(el);
+      count++;
+    }
+    track.appendChild(frag);
+  }
+  document.querySelectorAll('[data-tl]').forEach(renderTrack);
+
+  // ── trigger toggles the surface it owns ─────────────────────────────
+  document.querySelectorAll('.act-trigger').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const variant = document.body.dataset.variant;
+      const target = variant === 'a' ? '#mA' : variant === 'b' ? '#mB' : '#tbC';
+      const el = document.querySelector(target);
+      if (!el) return;
+      const open = el.style.display !== 'none';
+      el.style.display = open ? 'none' : (target === '#tbC' ? 'flex' : 'block');
+      btn.setAttribute('aria-expanded', String(!open));
+    });
+  });
+</script>
+</body>
+</html>

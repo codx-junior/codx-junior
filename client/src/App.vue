@@ -267,6 +267,12 @@ onMounted(() => {
           @settings="openAccountSettings"
         />
 
+        <!-- Voice assistant (desktop). Docked by default: it renders as its own
+             column of the left bar, so the work area SHRINKS instead of being
+             covered. Undocked it floats over a still usable workspace; in tab
+             mode it renders nothing here (the tab owns the panel). -->
+        <VoiceCallOverlay />
+
         <div class="flex min-h-0 min-w-0 grow flex-col">
           <RouterView />
         </div>
@@ -280,8 +286,10 @@ onMounted(() => {
 
       <!-- Voice conversation mode: global because a call survives navigation
            between chats/panels (and can move the conversation to another chat
-           while it keeps running). -->
-      <VoiceCallOverlay />
+           while it keeps running). Phones and full-screen routes keep the
+           full-screen overlay they always had; the desktop shell mounts the
+           assistant inside the left bar column instead (see above). -->
+      <VoiceCallOverlay v-if="isMobile || isFullScreenRoute" />
 
       <!-- Global "New task" dialog, opened from the single-mode "New" entry
            (see components/kanban/NewTaskDialog.vue). -->

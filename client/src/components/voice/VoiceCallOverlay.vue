@@ -1,8 +1,11 @@
 <template>
-  <Teleport to="body">
+  <!-- `disabled` keeps the panel in place when it is EMBEDDED (docked in the
+       left bar / inside a desktop tab): only the full-screen overlay and the
+       undocked window are teleported to <body>. -->
+  <Teleport to="body" :disabled="isEmbedded">
     <!-- ── Floating pill while the call is minimized ─────────────────── -->
     <div
-      v-if="$voice.minimized && $voice.session?.status === 'active'"
+      v-if="showPill"
       class="fixed bottom-4 right-4 z-[80] flex items-center gap-3 rounded-full border border-success/30 bg-base-100/95 px-3 py-2 shadow-2xl backdrop-blur"
     >
       <button
@@ -19,8 +22,17 @@
       <div class="min-w-0 pr-1">
         <div class="truncate text-xs font-semibold">{{ callTitle }}</div>
         <div class="flex items-center gap-2 text-[11px] text-base-content/60">
-          <span class="truncate">{{ $voice.statusLabel }}</span>
-          <span class="tabular-nums">{{ elapsedLabel }}</span>
+          <!-- The assistant can be taking a voice note while the call is
+               minimized: the pill must say so, exactly like the call panel. -->
+          <template v-if="$voice.isTakingNote">
+            <i class="fa-solid fa-microphone-lines text-warning"></i>
+            <span class="truncate">Taking a note</span>
+            <span class="tabular-nums">{{ $voice.noteLabel }}</span>
+          </template>
+          <template v-else>
+            <span class="truncate">{{ $voice.statusLabel }}</span>
+            <span class="tabular-nums">{{ elapsedLabel }}</span>
+          </template>
         </div>
       </div>
       <button
@@ -42,17 +54,73 @@
 
     <!-- ── Main panel ────────────────────────────────────────────────── -->
     <div
-      v-if="$voice.open"
-      class="voice-overlay fixed inset-0 z-[90] flex items-end justify-center bg-base-300/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
-      @click.self="$voice.close()"
+      v-if="panelVisible"
+      class="voice-overlay"
+      :class="overlayClass"
+      :style="overlayStyle"
+      @click.self="onOverlayClick"
     >
       <section
         class="voice-panel flex max-h-full w-full flex-col overflow-hidden rounded-t-3xl border border-base-content/10 bg-base-100 shadow-2xl sm:max-w-2xl sm:rounded-3xl"
-        :class="{ 'voice-panel-fullscreen': $voice.captions }"
-        role="dialog"
-        aria-modal="true"
+        :class="[{ 'voice-panel-fullscreen': $voice.captions }, panelClass]"
+        :role="isModal ? 'dialog' : 'region'"
+        :aria-modal="isModal ? 'true' : undefined"
+        :data-ui="panelAnchor"
         :aria-label="isCallRunning ? 'codx-junior assistant' : 'codx-junior assistant setup'"
       >
+        <!-- Placement chrome (desktop only). The assistant can be docked back
+             into the left bar, undocked into a draggable window or moved to its
+             own tab; on the undocked window this bar is also the drag handle,
+             so the user can move it and keep working behind it. -->
+        <div
+          v-if="showChrome"
+          class="voice-assistant-chrome flex shrink-0 items-center gap-1 border-b border-base-content/10 bg-base-200/50 px-2 py-1"
+          :class="isFloating ? 'cursor-grab select-none' : ''"
+          @pointerdown="onChromePointerDown"
+        >
+          <i v-if="isFloating" class="fa-solid fa-grip-vertical fa-xs text-base-content/40"></i>
+          <span class="truncate text-[10px] font-semibold uppercase tracking-widest text-base-content/45">
+            Assistant
+          </span>
+          <div class="ml-auto flex items-center gap-0.5">
+            <button
+              v-if="!isDocked"
+              class="btn btn-ghost btn-xs btn-circle"
+              data-ui="voice-dock"
+              title="Dock in the left bar"
+              @click.stop="dockAssistant"
+            >
+              <i class="fa-solid fa-table-columns fa-xs"></i>
+            </button>
+            <button
+              v-if="!isFloating"
+              class="btn btn-ghost btn-xs btn-circle"
+              data-ui="voice-undock"
+              title="Undock: float the assistant over the workspace"
+              @click.stop="undockAssistant"
+            >
+              <i class="fa-solid fa-up-right-and-down-left-from-center fa-xs"></i>
+            </button>
+            <button
+              v-if="!isTab"
+              class="btn btn-ghost btn-xs btn-circle"
+              data-ui="voice-open-tab"
+              title="Open in a tab"
+              @click.stop="openAssistantTab"
+            >
+              <i class="fa-regular fa-window-restore fa-xs"></i>
+            </button>
+            <button
+              class="btn btn-ghost btn-xs btn-circle"
+              data-ui="voice-close"
+              title="Close the assistant"
+              @click.stop="$voice.close()"
+            >
+              <i class="fa-solid fa-xmark fa-xs"></i>
+            </button>
+          </div>
+        </div>
+
         <!-- ═════════════ CONNECTING ═════════════ -->
         <template v-if="isConnecting">
           <div class="flex flex-col items-center justify-center gap-4 px-6 py-16 text-center">
@@ -215,6 +283,17 @@
               <div class="flex items-center gap-2">
                 <span class="truncate text-sm font-semibold">{{ callTitle }}</span>
                 <span class="badge badge-sm" :class="statusBadgeClass">{{ $voice.statusLabel }}</span>
+                <!-- The voice assistant owns the note recorder, so the call
+                     header mirrors it: a note taken from the composer while a
+                     call is running is visible here too. -->
+                <span
+                  v-if="$voice.isTakingNote"
+                  class="badge badge-sm badge-warning gap-1"
+                  data-ui="voice-note-badge"
+                  :title="`The assistant is recording a voice note: ${$voice.noteLabel}`"
+                >
+                  <i class="fa-solid fa-microphone-lines"></i>Note {{ $voice.noteLabel }}
+                </span>
               </div>
               <div class="flex items-center gap-2 text-[11px] text-base-content/50">
                 <span class="tabular-nums">{{ elapsedLabel }}</span>
@@ -274,6 +353,40 @@
                   :class="[barsActive ? 'animate-pulse' : '', $voice.level > index * 9 ? 'opacity-90' : 'opacity-20']"
                   :style="{ height: `${6 + Math.min(18, ($voice.level / 100) * 18 + index * 1.2)}px` }"
                 ></span>
+              </div>
+            </div>
+
+            <!-- Live caption — ONE line, shown while the text messages are
+                 hidden (a call starts voice-only). It follows whoever owns the
+                 floor: while the user speaks it shows the words being detected,
+                 while the assistant answers the words being said
+                 (utils/voice/captions.js). -->
+            <div
+              v-if="!$voice.captions"
+              class="mx-auto flex w-full max-w-xl items-center px-5 pb-4"
+              data-ui="voice-live-caption"
+            >
+              <div
+                v-if="liveCaption"
+                class="voice-caption-line flex min-h-[2.25rem] w-full min-w-0 items-center gap-2 rounded-xl bg-base-200/70 px-3 py-2"
+              >
+                <span
+                  class="shrink-0 text-[10px] font-semibold uppercase tracking-wide"
+                  :class="liveCaption.role === 'user' ? 'text-primary' : 'text-base-content/45'"
+                >{{ captionSpeaker }}</span>
+                <span
+                  class="min-w-0 flex-1 truncate text-sm"
+                  :class="liveCaption.role === 'user' ? 'text-base-content' : 'text-base-content/80'"
+                  aria-live="polite"
+                  data-ui="voice-live-caption-text"
+                >{{ liveCaption.text }}</span>
+              </div>
+              <!-- Reserved height: the orb must not jump when the words start. -->
+              <div
+                v-else
+                class="flex min-h-[2.25rem] w-full items-center justify-center text-[11px] text-base-content/40"
+              >
+                {{ orbHint }}
               </div>
             </div>
 
@@ -639,8 +752,27 @@ import {
   fillerLanguage,
   normalizeFillerSettings
 } from '@/utils/voice/filler'
+import {
+  VOICE_DOCK_WIDTH,
+  VOICE_FLOATING_SIZE,
+  clampFloatingPosition,
+  defaultFloatingPosition,
+  normalizeVoicePlacement,
+  readFloatingPosition,
+  viewportSize,
+  writeFloatingPosition
+} from '@/utils/voice/placement'
 
 export default {
+  props: {
+    /**
+     * `auto` (default) follows the placement the user chose for the desktop
+     * (`$ui.voicePlacement`). `tab` is the assistant's own dockview tab: it
+     * renders the same panel, embedded and full size (see
+     * components/voice/VoiceAssistantTab.vue).
+     */
+    variant: { type: String, default: 'auto' }
+  },
   data() {
     return {
       typedText: '',
@@ -650,11 +782,17 @@ export default {
       showFillers: false,
       // Editable copy of the filler lists (one phrase per line, per moment).
       fillerDraft: null,
-      showMore: false
+      showMore: false,
+      // Last position of the UNDOCKED window (desktop). Clamped to the viewport
+      // on every use so it can never be left off screen.
+      floatPosition: { x: 0, y: 0 },
+      // Live drag of the undocked window (pointer origin + where it started).
+      dragState: null
     }
   },
   created() {
     this.fillerDraft = this.fillerDraftFromSettings()
+    this.floatPosition = this.initialFloatPosition()
   },
   computed: {
     isCallRunning() {
@@ -692,6 +830,17 @@ export default {
     },
     fillerFamilyLabel() {
       return fillerLanguage(this.$voice.language) === 'es' ? 'Spanish' : 'English'
+    },
+    // Single caption line of the call, present only while the text messages are
+    // hidden (the store resolves it from the status, the user's interim
+    // transcription and the words handed to the speaker).
+    liveCaption() {
+      return this.$voice.liveCaption || null
+    },
+    captionSpeaker() {
+      const caption = this.liveCaption
+      if (!caption) return ''
+      return caption.role === 'user' ? 'You' : (this.$voice.profileName || 'codx-junior')
     },
     captionMessages() {
       // Newest first: the voice window shows the latest exchange at the top and
@@ -821,16 +970,165 @@ export default {
         })
         if (next !== null) node.scrollTop = next
       })
+    },
+    // --- Placement: which surface the assistant is rendered on (desktop) ----
+    placement() {
+      if (this.variant === 'tab') return 'tab'
+      // Phones are untouched: they keep the full-screen overlay they always had.
+      if (this.$storex?.ui?.isMobile) return 'modal'
+      return normalizeVoicePlacement(this.$storex?.ui?.voicePlacement)
+    },
+    isModal() {
+      return this.placement === 'modal'
+    },
+    isDocked() {
+      return this.placement === 'docked'
+    },
+    isFloating() {
+      return this.placement === 'floating'
+    },
+    isTab() {
+      return this.placement === 'tab'
+    },
+    // Docked and tab surfaces render IN PLACE: no teleport, no backdrop.
+    isEmbedded() {
+      return this.isDocked || this.isTab
+    },
+    // The keyboard shortcuts belong to the surface that holds the live panel, so
+    // the docked instance does not answer while the tab owns the assistant.
+    isActiveSurface() {
+      return this.isTab === (this.$storex?.ui?.voiceAssistantPlacement === 'tab')
+    },
+    panelVisible() {
+      return Boolean(this.$storex?.voice?.open)
+    },
+    showPill() {
+      return Boolean(
+        this.$storex?.voice?.minimized &&
+        this.$storex?.voice?.session?.status === 'active'
+      )
+    },
+    showChrome() {
+      return !this.isModal
+    },
+    overlayClass() {
+      if (this.isModal) {
+        // Unchanged full-screen dialog: phones and full-screen routes.
+        return 'fixed inset-0 z-[90] flex items-end justify-center bg-base-300/70 p-0 backdrop-blur-sm sm:items-center sm:p-6'
+      }
+      if (this.isDocked) {
+        return 'relative flex h-full min-h-0 shrink-0 flex-col border-r border-base-content/5 bg-base-100'
+      }
+      if (this.isFloating) {
+        // The container never catches the pointer: the workspace behind stays
+        // fully usable and only the window itself is interactive.
+        return 'pointer-events-none fixed z-[90]'
+      }
+      return 'relative flex h-full min-h-0 w-full flex-col bg-base-100'
+    },
+    overlayStyle() {
+      if (this.isDocked) return { width: `${VOICE_DOCK_WIDTH}px` }
+      if (this.isFloating) {
+        return {
+          left: `${this.floatPosition.x}px`,
+          top: `${this.floatPosition.y}px`,
+          width: `${VOICE_FLOATING_SIZE.width}px`,
+          height: `${VOICE_FLOATING_SIZE.height}px`
+        }
+      }
+      return null
+    },
+    panelClass() {
+      if (this.isModal) return ''
+      if (this.isFloating) {
+        return 'voice-panel-floating pointer-events-auto h-full max-h-full max-w-none rounded-2xl'
+      }
+      if (this.isTab) {
+        return 'voice-panel-tab h-full max-h-full max-w-none rounded-none border-0 shadow-none'
+      }
+      return 'voice-panel-docked h-full max-h-full max-w-none rounded-none border-0 shadow-none'
+    },
+    // `data-ui` anchor of the surface, used by the UI actions and the tests.
+    panelAnchor() {
+      if (this.isDocked) return 'voice-assistant-docked'
+      if (this.isFloating) return 'voice-assistant-floating'
+      if (this.isTab) return 'voice-assistant-tab'
+      return 'voice-assistant-modal'
     }
   },
   mounted() {
     window.addEventListener('keydown', this.onKeyDown)
+    window.addEventListener('resize', this.onViewportResize)
     this.ensureProfiles()
   },
   beforeUnmount() {
     window.removeEventListener('keydown', this.onKeyDown)
+    window.removeEventListener('resize', this.onViewportResize)
+    this.stopDragging()
   },
   methods: {
+    // --- Placement controls (desktop) -------------------------------------
+    /** A backdrop only exists on the modal surface; nothing else closes on it. */
+    onOverlayClick() {
+      if (this.isModal) this.$voice.close()
+    },
+    dockAssistant() {
+      return this.$storex.ui.dockVoiceAssistant()
+    },
+    undockAssistant() {
+      return this.$storex.ui.undockVoiceAssistant()
+    },
+    openAssistantTab() {
+      return this.$storex.ui.openVoiceAssistantTab()
+    },
+    // --- Dragging the undocked window --------------------------------------
+    initialFloatPosition() {
+      const viewport = viewportSize(window)
+      const saved = readFloatingPosition(window.localStorage)
+      if (!saved) return defaultFloatingPosition({ viewport })
+      return clampFloatingPosition({ ...saved, viewport })
+    },
+    onViewportResize() {
+      if (!this.isFloating) return
+      this.floatPosition = clampFloatingPosition({
+        ...this.floatPosition,
+        viewport: viewportSize(window)
+      })
+    },
+    onChromePointerDown(event) {
+      if (!this.isFloating) return
+      // The buttons of the bar are controls, never a drag handle.
+      if (event?.target?.closest?.('button, input, textarea, select, a')) return
+      this.dragState = {
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: this.floatPosition.x,
+        originY: this.floatPosition.y
+      }
+      window.addEventListener('pointermove', this.onDragMove)
+      window.addEventListener('pointerup', this.onDragEnd)
+      window.addEventListener('pointercancel', this.onDragEnd)
+    },
+    onDragMove(event) {
+      if (!this.dragState) return
+      const { startX, startY, originX, originY } = this.dragState
+      this.floatPosition = clampFloatingPosition({
+        x: originX + (event.clientX - startX),
+        y: originY + (event.clientY - startY),
+        viewport: viewportSize(window)
+      })
+    },
+    onDragEnd() {
+      if (!this.dragState) return
+      this.stopDragging()
+      writeFloatingPosition(window.localStorage, this.floatPosition)
+    },
+    stopDragging() {
+      this.dragState = null
+      window.removeEventListener('pointermove', this.onDragMove)
+      window.removeEventListener('pointerup', this.onDragEnd)
+      window.removeEventListener('pointercancel', this.onDragEnd)
+    },
     async ensureProfiles() {
       const project = this.$storex?.projects?.activeProject
       if (!project) return []
@@ -842,6 +1140,7 @@ export default {
       }
     },
     onKeyDown(event) {
+      if (!this.isActiveSurface) return
       if (event.key !== 'Escape') return
       const tag = String(event.target?.tagName || '').toUpperCase()
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return

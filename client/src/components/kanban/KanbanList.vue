@@ -256,6 +256,13 @@ import moment from 'moment'
                 <i class="fa-solid fa-layer-group text-[8px]"></i> sprint
               </span>
               <span
+                v-if="ticketNotificationCount(board)"
+                class="badge badge-xs badge-error gap-0.5 shrink-0 mt-0.5"
+                :title="`${ticketNotificationCount(board)} ticket notification(s) waiting: a ticket this project placed was delivered, declined or withdrawn`"
+              >
+                <i class="fa-solid fa-bell text-[8px]"></i> {{ ticketNotificationCount(board) }}
+              </span>
+              <span
                 v-if="board.manager?.enabled"
                 class="badge badge-xs badge-success badge-outline gap-0.5 shrink-0 mt-0.5"
                 :title="`Board manager: ${board.manager.profile || board.assignee || 'ProjectManager'}`"
@@ -407,7 +414,10 @@ export default {
         to: ''
       },
       priorityOptions: PRIORITIES,
-      timeOptions: TIME_FILTERS
+      timeOptions: TIME_FILTERS,
+      // Ticket notifications waiting for THIS project as the requester of a
+      // ticket (see api/modules/tickets.js).
+      ticketNotifications: []
     }
   },
   computed: {
@@ -424,6 +434,11 @@ export default {
     // Boards offered by the board filter
     boardTitles() {
       return this.displayBoards.map(board => board.title)
+    },
+    // A ticket is done/declined when the target says so: until this project
+    // consumes the notification it stays pending.
+    pendingTicketNotifications() {
+      return (this.ticketNotifications || []).filter(item => item.pending)
     },
     statusOptions() {
       return this.$storex.chats.statusList || []
@@ -518,7 +533,31 @@ export default {
         .sort((a, b) => compareActivity(this.boardLastActivity(a), this.boardLastActivity(b)))
     }
   },
+  async mounted() {
+    await this.loadTicketNotifications()
+  },
   methods: {
+    // Pending ticket notifications of this project as the REQUESTER: a ticket
+    // it placed was delivered, declined or withdrawn and nobody consumed it.
+    // The endpoint is project-scoped and cheap (nothing when the project never
+    // placed a ticket), so it is read once when the board list is shown.
+    async loadTicketNotifications() {
+      const project = this.project
+      const reference = project && (project.codx_path || project.project_id || project.id || project.project_name)
+      if (!reference) return
+      try {
+        const API = await this.$storex.api.project(reference)
+        this.ticketNotifications = (await API.tickets.notifications()) || []
+      } catch (e) {
+        // No ticket queue yet, or an API without the route: no counter.
+        this.ticketNotifications = []
+      }
+    },
+    // Pending notifications shown next to the `tickets` board.
+    ticketNotificationCount(board) {
+      if (!board || !sameKey(board.title, 'tickets')) return 0
+      return this.pendingTicketNotifications.length
+    },
     boardLastActivity(board) {
       if (board.virtual) return this.virtualLastActivity || board.last_update || null
       return this.boardActivityMap[board.title] || board.last_update || null

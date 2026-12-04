@@ -33,6 +33,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from codx.junior.ticketing.model import (
     TICKET_BOARD,
     TICKET_KINDS,
+    TICKET_NOTIFY_DEFAULT_STATUSES,
+    TICKET_NOTIFY_MODES,
+    TICKET_NOTIFY_NONE,
+    TICKET_NOTIFY_STATUSES,
     TICKET_SIDE_SOURCE,
     TICKET_SIDE_TARGET,
     TICKET_STATUSES,
@@ -432,6 +436,11 @@ def ticket_create(
     assignees: Optional[List[str]] = None,
     autonomous: bool = False,
     autonomy_profile: Optional[str] = None,
+    notify_mode: Optional[str] = None,
+    notify_statuses: Optional[List[str]] = None,
+    notify_chat: Optional[str] = None,
+    notify_note: Optional[str] = None,
+    notify_wake_at: Optional[str] = None,
     settings: Optional["CODXJuniorSettings"] = None,
     session: Any = None,
 ) -> ToolResponse:
@@ -456,6 +465,15 @@ def ticket_create(
             queue; the target owns the profile and the validation gate.
         autonomy_profile: Optional profile (agent) for the autonomous run (must
             exist in the target project).
+        notify_mode: How this project wants to be told the ticket moved:
+            ``none`` (default), ``comment`` or ``resume``.
+        notify_statuses: Statuses that fire the notification (default ``done``
+            and ``declined``).
+        notify_chat: Task/chat of THIS project that receives the outcome. It is
+            what makes a task wait for the ticket.
+        notify_note: Extra context posted with the outcome.
+        notify_wake_at: Alarm clock armed on the task for ``resume`` (an ISO
+            instant or a relative expression like ``+0``); empty means "now".
         settings: Project settings (injected by the agent runtime).
         session: Active session (injected by the agent runtime).
 
@@ -481,17 +499,35 @@ def ticket_create(
             assignees=assignees,
             autonomous=autonomous,
             autonomy_profile=autonomy_profile,
+            notify_mode=notify_mode,
+            notify_statuses=notify_statuses,
+            notify_chat=notify_chat,
+            notify_note=notify_note,
+            notify_wake_at=notify_wake_at,
         )
     except TicketError as ex:
         logger.warning("ticket_create: %s", ex)
         raise ValueError(str(ex)) from ex
 
     user_lines = [
-        f"✅ Ticket placed: **{record.name}**",
+        f"✅ Ticket **created**: {record.name}",
         f"- id: `{record.ticket_id}`",
         f"- project: **{record.target_project_name}** → board `{record.board}` / "
         f"`{record.column}`",
-        f"- kind: {record.kind} · status: {record.status}",
+        f"- kind: {record.kind} · status: **{record.status}**",
+        "",
+        "⚠️ **Created, not accepted yet.** A ticket starts `open`: the target "
+        f"project **{record.target_project_name}** must accept it before any work "
+        "happens. Only the target project can accept, decline or close a ticket; "
+        "this project comments on it and can withdraw it.",
+        "",
+        "**How to see the status**",
+        f"- tool: `ticket_query(ticket_id='{record.ticket_id}')` (or "
+        "`ticket_query(direction='outgoing')` for the whole queue)",
+        f"- http: `GET /api/tickets/{record.ticket_id}` · "
+        "`GET /api/tickets?direction=outgoing`",
+        f"- board: the `tickets` board of **{record.target_project_name}**, column "
+        f"`{record.column}` (Inbox → Accepted → Done / Declined / Abandoned)",
     ]
     if autonomous:
         autonomy = record.autonomy or {}
@@ -502,10 +538,19 @@ def ticket_create(
     user_lines += [
         "",
         "The target project owns the queue now: it reviews, accepts or declines the "
-        "ticket and implements it with its own profiles. Follow it with "
-        f"`ticket_query(ticket_id='{record.ticket_id}')`, answer with "
+        "ticket and implements it with its own profiles. Answer with "
         "`ticket_update(comment=...)` and withdraw it with `ticket_abandon`.",
     ]
+    if notify_mode and notify_mode != TICKET_NOTIFY_NONE and notify_chat:
+        watched = ", ".join(notify_statuses or TICKET_NOTIFY_DEFAULT_STATUSES)
+        user_lines += [
+            "",
+            f"🔔 **Notification contract**: `{notify_mode}` on {watched} → "
+            f"task `{notify_chat}`.",
+            "Read it with `ticket_notifications(action='list')` and continue the "
+            "task with `ticket_notifications(action='acknowledge', "
+            f"ticket_id='{record.ticket_id}')`.",
+        ]
     if autonomous:
         user_lines.append(
             "Track the autonomous run with "
@@ -826,6 +871,138 @@ TICKET_AUTONOMY_TOOL_JSON = {
         },
     },
 }
+
+
+TICKET_NOTIFICATIONS_TOOL_JSON = {
+    "type": "function",
+    "function": {
+        "name": "ticket_notifications",
+        "description": (
+            "Read and consume the notifications of the tickets THIS project placed on "
+            "other projects. A ticket can carry a notification contract declared when "
+            "it was created (notify_mode / notify_statuses / notify_chat): when the "
+            "target project closes it (done = delivered, declined = refused, abandoned "
+            "= withdrawn) the contract fires and this tool reports it. "
+            "action='list' shows what is waiting; action='acknowledge' consumes one "
+            "notification, posts the outcome on the linked task and, with "
+            "notify_mode='resume', puts that task back to work (onhold -> todo and its "
+            "wake_at armed) so the local work continues. "
+            "Only the requesting project can acknowledge: the target project owns the "
+            "queue and the status decisions."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "acknowledge"],
+                    "description": "'list' (default) or 'acknowledge'.",
+                },
+                "ticket_id": {
+                    "type": "string",
+                    "description": "Ticket id (required by 'acknowledge').",
+                },
+                "include_acknowledged": {
+                    "type": "boolean",
+                    "description": "On 'list', also return the ones already consumed.",
+                },
+                "note": {
+                    "type": "string",
+                    "description": "Extra context posted with the outcome.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+
+def _render_notifications(items: List[Dict[str, Any]]) -> str:
+    """
+    Render ticket notifications as a markdown table.
+
+    Args:
+        items: Payloads returned by ``TicketService.notifications``.
+
+    Returns:
+        The markdown block shown to the user.
+    """
+    if not items:
+        return "No ticket notifications waiting."
+    lines = [
+        f"> {len(items)} ticket notification(s)",
+        "",
+        "**Ticket** | **Outcome** | **Mode** | **Target** | **Name**",
+        "---|---|---|---|---",
+    ]
+    for item in items:
+        target = item.get("target_project_name") or item.get("target_project_id") or "?"
+        lines.append(
+            f"`{item.get('ticket_id')}` | **{item.get('delivered_status')}** | "
+            f"{item.get('notify_mode')} | {target} | {item.get('name')}"
+        )
+    return "\n".join(lines)
+
+
+def ticket_notifications(
+    action: str = "list",
+    ticket_id: Optional[str] = None,
+    include_acknowledged: bool = False,
+    note: Optional[str] = None,
+    settings: Optional["CODXJuniorSettings"] = None,
+    session: Any = None,
+) -> ToolResponse:
+    """
+    List and consume the notifications of the tickets this project placed.
+
+    Args:
+        action: ``list`` or ``acknowledge``.
+        ticket_id: Ticket id (required by ``acknowledge``).
+        include_acknowledged: Also list the notifications already consumed.
+        note: Extra context posted with the outcome.
+        settings: Project settings (injected by the agent runtime).
+        session: Active session (injected by the agent runtime).
+
+    Returns:
+        ToolResponse with the pending notifications or the applied continuation.
+    """
+    service = _service(settings=settings, session=session)
+    wanted = (action or "list").strip().lower()
+    try:
+        if wanted == "list":
+            items = service.notifications(
+                ticket_id=ticket_id, include_acknowledged=include_acknowledged
+            )
+            return ToolResponse(
+                user_response=_render_notifications(items),
+                llm_response=_json(
+                    {"status": "ok", "notifications": items, "count": len(items)}
+                ),
+            )
+        if wanted == "acknowledge":
+            if not ticket_id:
+                raise ValueError("acknowledge requires a 'ticket_id'")
+            payload = service.acknowledge(ticket_id=ticket_id, note=note)
+            applied = payload.get("applied") or []
+            lines = [
+                f"✅ Ticket notification consumed: **{ticket_id}**",
+                f"- status: **{payload.get('delivered_status')}** · mode: "
+                f"{payload.get('notify_mode')}",
+            ]
+            if payload.get("already_acknowledged"):
+                lines.append("- it was already acknowledged: nothing to redo")
+            lines += [f"- {line}" for line in applied]
+            return ToolResponse(
+                user_response="\n".join(lines),
+                llm_response=_json({"status": "acknowledged", "notification": payload}),
+            )
+        raise ValueError(f"unknown action '{action}'. Available: list, acknowledge")
+    except (ValueError, TicketError) as ex:
+        logger.warning("ticket_notifications: %s", ex)
+        return ToolResponse(
+            user_response=f"⚠️ {ex}",
+            llm_response=_json({"error": str(ex)}),
+        )
 
 
 def _autonomy_service(**kwargs) -> Any:

@@ -1954,6 +1954,10 @@ class Company(BaseModel):
             "auto_sync_projects": self.auto_sync_projects,
             "all_projects": self.all_projects,
             "project_ids": [project.project_id for project in self.projects],
+            # The owner: a project-owned container is attributed to it even
+            # before the first link is written, and the scope check reads the
+            # summary of ``/companies`` (see ``company_project_ids``).
+            "project_id": self.project_id,
             "color": self.color,
             "logo": self.logo,
             "counts": self.counts(),

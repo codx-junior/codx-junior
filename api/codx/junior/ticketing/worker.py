@@ -36,12 +36,14 @@ from typing import Any, Dict, List, Optional
 from codx.junior.globals import RUNTIME_FOLDER
 
 from .autonomy import TicketAutonomyService, autonomy_enabled
+from .service import TicketService
 
 logger = logging.getLogger(__name__)
 
 ENV_WORKER = "CODX_JUNIOR_TICKET_AUTONOMY_WORKER"
 ENV_TICK_SECONDS = "CODX_JUNIOR_TICKET_AUTONOMY_TICK_SECONDS"
 ENV_MAX_WORKERS = "CODX_JUNIOR_TICKET_AUTONOMY_MAX"
+ENV_NOTIFY_SWEEP = "CODX_JUNIOR_TICKET_NOTIFY_SWEEP"
 
 DEFAULT_TICK_SECONDS = 20
 MIN_TICK_SECONDS = 5
@@ -80,6 +82,16 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 def worker_enabled() -> bool:
     """Return True when autonomous tickets and their worker are enabled."""
     return autonomy_enabled() and _env_bool(ENV_WORKER, True)
+
+
+def notify_sweep_enabled() -> bool:
+    """
+    Return True when the tick also consumes the requester's notifications.
+
+    A ``resume`` notification means "the task that waits for this ticket can go
+    on", so the sweep applies it without an agent asking.
+    """
+    return _env_bool(ENV_NOTIFY_SWEEP, True)
 
 
 def _write_json(path: str, payload: Dict[str, Any]) -> None:
@@ -285,6 +297,29 @@ class TicketAutonomyWorker:
         return results
 
     @staticmethod
+    def _sweep_notifications(settings: Any) -> List[Dict[str, Any]]:
+        """
+        Continue the tasks of *settings* that were waiting for a ticket.
+
+        It runs INSIDE the project that placed the ticket: the notification is
+        read from the ticket chat and applied to the project's own tasks, so no
+        project ever writes another one's control plane.
+        """
+        if not notify_sweep_enabled():
+            return []
+        try:
+            return TicketService(settings=settings).sweep_notifications(
+                by="ticket-worker"
+            )
+        except Exception as ex:  # pragma: no cover - never break the tick
+            logger.exception(
+                "Ticket notifications: sweep failed for project '%s': %s",
+                getattr(settings, "project_name", ""),
+                ex,
+            )
+            return []
+
+    @staticmethod
     def _process_project(settings: Any) -> List[Dict[str, Any]]:
         """Run the due tickets of one project in its own event loop."""
         _write_project_heartbeat(settings, {"state": "scanning"})
@@ -308,6 +343,9 @@ class TicketAutonomyWorker:
                         "Ticket autonomy: ticket '%s' failed to run: %s", ticket_id, ex
                     )
                     results.append({"ticket_id": ticket_id, "error": str(ex)})
+            # A ticket the target closed continues the requester's own task
+            # without an agent asking (see TicketService.sweep_notifications).
+            results.extend(TicketAutonomyWorker._sweep_notifications(settings))
         except Exception as ex:  # pragma: no cover - defensive
             logger.exception(
                 "Ticket autonomy failed for project '%s': %s",
@@ -361,6 +399,7 @@ __all__ = [
     "get_ticket_worker",
     "start_ticket_worker",
     "stop_ticket_worker",
+    "notify_sweep_enabled",
     "worker_enabled",
     "worker_present",
     "write_global_worker_heartbeat",

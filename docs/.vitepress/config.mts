@@ -48,6 +48,7 @@ export default defineConfig({
           items: [
             { text: 'Overview', link: '/features/' },
             { text: 'Chats and agents', link: '/features/chats-and-agents' },
+            { text: 'Quick chat mode', link: '/features/quick-chat-mode' },
             { text: 'Agent team & profiles', link: '/features/profiles' },
             { text: 'Knowledge (RAG)', link: '/features/knowledge' },
             { text: 'Vibe coding', link: '/features/vibe-coding' },

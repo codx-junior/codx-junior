@@ -46,7 +46,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -75,16 +75,16 @@ jobs:
           echo "Publishing ${tags} (version ${version}, ref ${ref_name}, commit ${commit})"
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: codx-junior-installer/demo/Dockerfile
@@ -110,6 +110,17 @@ jobs:
 
       # A tag that publishes an image which does not answer, or answers with
       # another ref, is worse than no tag at all: the pipeline would accept it.
+      #
+      # Three details, learned from the 2026-12-03 release ("/api/health never
+      # answered" after five silent minutes, exit code 1):
+      #   * supervisord writes the API and nginx output to FILES under
+      #     CODX_SUPERVISOR_LOG_FOLDER, so `docker logs` alone reports
+      #     "exited: api (exit status 1)" and hides the traceback that explains
+      #     it -> the process logs are dumped on failure;
+      #   * a container that has exited never becomes healthy, so waiting the
+      #     full window only delays the diagnosis -> the run state is checked;
+      #   * `curl` without --max-time can hang on a port nginx accepts while the
+      #     API never answers -> every request is bounded.
       - name: Smoke test the published image
         env:
           EXPECTED_REF: ${{ steps.meta.outputs.ref }}
@@ -117,18 +128,43 @@ jobs:
         run: |
           set -eu
           image="$(printf '%s\n' '${{ steps.meta.outputs.tags }}' | head -n1)"
-          docker run -d --name release-smoke -p 19981:19981 "${image}"
+          dump_logs() {
+            echo "::group::release-smoke process logs"
+            docker logs release-smoke 2>&1 || true
+            for log in supervisord api api-background web nginx-error; do
+              echo "--- ${log}.log"
+              docker exec release-smoke sh -c \
+                "tail -n 80 /var/log/codx-junior-supervisor/${log}.log" 2>&1 || true
+            done
+            echo "::endgroup::"
+          }
+          docker rm -f release-smoke >/dev/null 2>&1 || true
+          docker run -d --name release-smoke -p 19981:19981 "${image}" >/dev/null
           body=""
+          code="000"
           for _ in $(seq 1 60); do
-            if body="$(curl -fsS http://127.0.0.1:19981/api/health 2>/dev/null)"; then
+            if [ "$(docker inspect -f '{{.State.Running}}' release-smoke 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::the release container exited during boot"
+              dump_logs
+              docker rm -f release-smoke >/dev/null 2>&1 || true
+              exit 1
+            fi
+            code="$(curl -sS -o /tmp/health.json -w '%{http_code}' \
+                      --max-time 5 http://127.0.0.1:19981/api/health 2>/dev/null || true)"
+            if [ "${code}" = "200" ]; then
+              body="$(cat /tmp/health.json)"
               break
             fi
             sleep 5
           done
-          docker logs release-smoke || true
+          if [ -z "${body}" ]; then
+            dump_logs
+            docker rm -f release-smoke >/dev/null 2>&1 || true
+            echo "::error::/api/health never answered (last HTTP status: ${code})"
+            exit 1
+          fi
           docker rm -f release-smoke >/dev/null 2>&1 || true
           echo "health: ${body}"
-          [ -n "${body}" ] || { echo "::error::/api/health never answered"; exit 1; }
           printf '%s' "${body}" | grep -q "\"ref\":\"${EXPECTED_REF}\"" \
             || { echo "::error::/api/health does not report ref ${EXPECTED_REF}"; exit 1; }
           printf '%s' "${body}" | grep -q "\"commit\":\"${EXPECTED_COMMIT}\"" \
@@ -136,7 +172,7 @@ jobs:
 
       - name: Publish the GitHub release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           body: |

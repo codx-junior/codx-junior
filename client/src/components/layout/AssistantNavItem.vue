@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { $storex } from '@/store'
+import { openDesktopVoiceAssistant } from '@/utils/voice/openAssistant'
 
 /**
  * Primary launcher for the codx-junior voice assistant.
@@ -27,12 +28,14 @@ const subtitle = computed(() => {
   return 'Talk to your projects'
 })
 
+/**
+ * Desktop launcher: on the desktop the assistant is EMBEDDED IN THE LEFT BAR by
+ * default (a collapsed rail expands first), can be undocked into a floating
+ * window over a still usable workspace, or moved to its own tab. The opener owns
+ * that decision so this item, the panel chrome and the tab view never drift.
+ */
 function openAssistant() {
-  if (active.value) {
-    $storex.voice.restore()
-    return
-  }
-  $storex.voice.openAssistant()
+  return openDesktopVoiceAssistant($storex)
 }
 </script>
 

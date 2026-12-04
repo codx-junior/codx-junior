@@ -477,12 +477,17 @@ def manual_command(installation: Optional[Installation] = None) -> str:
 def support(installation: Installation, self_container: SelfContainer) -> Support:
     """Decide whether this instance can be updated from the UI."""
     if installation.layout == "dind":
+        restart = f"docker restart {installation.instance}"
+        cli = manual_command(installation)
         return Support(
             False,
-            "This is a Docker-in-Docker instance. Restart the DIND wrapper on the "
-            "host (or re-run the installer's `update`, which recreates it): its "
-            "entrypoint pulls the new app image and recreates the inner stack.",
-            f"docker restart {installation.instance}",
+            "This is a Docker-in-Docker instance: the app runs inside a nested "
+            "daemon, so a helper container on the host cannot recreate it. Run "
+            f"`{cli}` on the host: it refreshes `lib/` and recreates the wrapper, "
+            "whose entrypoint pulls the new app image (and rebuilds a dev image "
+            f"whose baked entrypoint is stale). `{restart}` applies a new app "
+            "image too, but leaves `lib/` as it is.",
+            cli,
         )
     if not os.path.isabs(settings_folder()):
         return Support(False, "The settings folder is not an absolute path.")
@@ -740,9 +745,11 @@ def helper_script(
     """
     install = shlex.quote(installation.installer)
     cli = shlex.quote(installation.cli)
-    upgrade = f"bash {installation.cli} update --non-interactive"
+    # `update` is the installer subcommand: `upgrade` was renamed and is not
+    # accepted any more (the CLI answers "unknown option or command").
+    update_cmd = f"bash {installation.cli} update --non-interactive"
     if image:
-        upgrade += f" --image {image}"
+        update_cmd += f" --image {image}"
     lines = [
         "set -u",
         'mkdir -p "$(dirname "$CODX_JUNIOR_LOG")"',
@@ -758,7 +765,7 @@ def helper_script(
         "  exit 2",
         "fi",
         f"if [ -f {cli} ]; then",
-        f"  UPDATE_CMD={shlex.quote(upgrade)}",
+        f"  UPDATE_CMD={shlex.quote(update_cmd)}",
         "else",
     ]
     fallback = [

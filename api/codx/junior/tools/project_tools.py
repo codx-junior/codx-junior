@@ -25,7 +25,6 @@ import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from codx.junior.settings import CODXJuniorSettings
-from codx.junior.engine import CODXJuniorSession
 from codx.junior.knowledge.knowledge_manager import Knowledge
 from codx.junior.utils.utils import document_to_code_block, exec_command
 from codx.junior.ai import AI
@@ -434,6 +433,10 @@ async def code_block(file_path: str, code: str, code_language: str, **kwargs) ->
     settings: CODXJuniorSettings = kwargs.get("settings", None)
     if not settings:
         raise Exception("Invalid project settings")
+
+    # Imported here on purpose: the engine package imports the tool registry,
+    # so a module level import closes the cycle engine -> chat -> tools -> engine.
+    from codx.junior.engine import CODXJuniorSession
 
     session = CODXJuniorSession(settings=settings)
     processed_code = await session.process_project_file_before_saving(

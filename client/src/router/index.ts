@@ -215,6 +215,10 @@ const PROJECT_ROUTES = [
     meta: { ...mobile('Harness', 'harness', { hideTopBar: true }) }
   },
   { path: '/harness', name: 'harness', component: AppRouteView, meta: { app: 'harness', ...mobile('Harness', 'more') } },
+  // The voice assistant as its own screen: the desktop tab/panel of the
+  // assistant (config/apps.js → 'assistant'). Phones never route here — they
+  // keep the full-screen overlay of the voice call.
+  { path: '/assistant', name: 'assistant', component: AppRouteView, meta: { app: 'assistant' } },
   { path: '/ciso', name: 'ciso', component: AppRouteView, meta: { app: 'ciso', feature: 'company-security', ...mobile('CISO', 'more') } },
   { path: '/qa', name: 'qa', component: AppRouteView, meta: { app: 'qa', feature: 'qa', ...mobile('QA', 'more') } },
   { path: '/knowledge', name: 'knowledge', component: AppRouteView, meta: { app: 'knowledge' } },

@@ -128,18 +128,26 @@ the image; DIND: sets `CODX_DEV_REBUILD=1` so the wrapper rebuilds the nested on
 The installer saves the resolved selections before it builds or pulls the image:
 
 ```
-<target>/installation.env
+<home>/installation.env
 ```
 
-The target defaults to `$PWD`. The file is mode `600` because it may contain the
-provider key. On the next run from the same target its values are used as the
-wizard defaults, even if the previous install was interrupted before the
-instance settings file was written. The instance settings file still wins over
-this state file, and CLI flags win over both.
+It is mode `600` because it may contain the provider key, and it is read from
+wherever the next run can find it:
 
-Override the location with `CODX_JUNIOR_INSTALLER_STATE=/path/to/file`; delete
-the file to start from clean defaults. The old global
-`~/.config/codx-junior/installer.env` is no longer read.
+| How the installer is started | Selections are read from |
+|---|---|
+| `bin/codx-junior-<instance> update` | the CLI exports `CODX_JUNIOR_INSTALLER_STATE=<home>/installation.env` |
+| `install.sh --home X` | `X/installation.env` |
+| `install.sh` run inside the instance home | `./installation.env` (the file above) |
+| `CODX_JUNIOR_INSTALLER_STATE=/path/file` | that file; an explicit override always wins |
+
+The instance settings file `<home>/config/<instance>.env` is loaded first and
+wins over the state file, and CLI flags win over both. A re-run — including
+`update --non-interactive` — therefore only asks for what neither file knows.
+
+Delete the file (or point `CODX_JUNIOR_INSTALLER_STATE` elsewhere) to start from
+clean defaults. The old global `~/.config/codx-junior/installer.env` is no
+longer read.
 
 ## One line: install or update
 

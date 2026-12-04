@@ -45,6 +45,42 @@ def settings():
     return FakeSettings()
 
 
+#: Summary the harness session service returns for a task created by voice.
+HARNESS_SESSION = {
+    "session_id": "h9",
+    "name": "Fix login",
+    "board": "Harness",
+    "column": "Working",
+    "status": "doing",
+    "phase": "running",
+}
+
+
+@pytest.fixture
+def harness_sessions(monkeypatch):
+    """Create every voice task through the harness service (the real path).
+
+    Patches :func:`codx.junior.tools.assistant_workspace._harness_session`, the
+    only seam between the voice tool and ``HarnessSessionService``, and records
+    what the tool asked the harness to create.
+    """
+    calls = []
+
+    def fake_harness_session(project, *, name="", description="", profiles=None):
+        calls.append(
+            {
+                "project": project,
+                "name": name,
+                "description": description,
+                "profiles": profiles,
+            }
+        )
+        return dict(HARNESS_SESSION, name=name or HARNESS_SESSION["name"])
+
+    monkeypatch.setattr(workspace, "_harness_session", fake_harness_session)
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_overview_reports_projects_and_active_task_counts(monkeypatch, settings):
     other = FakeSettings("p2", "Website")
@@ -83,15 +119,11 @@ async def test_project_status_resolves_a_project_by_name(monkeypatch, settings):
 
 
 @pytest.mark.asyncio
-async def test_create_task_delegates_to_the_project_manager(monkeypatch, settings):
-    calls = []
+async def test_create_task_is_a_harness_session(monkeypatch, settings, harness_sessions):
+    """A task created by voice lands in the harness, not on a plain board."""
 
     async def fake_project_manager(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(
-            user_response="Task created",
-            llm_response=json.dumps({"count": 1, "tasks": [{"id": "t9"}]}),
-        )
+        raise AssertionError("a voice task must not create a plain board card")
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
     monkeypatch.setattr(workspace, "_tasks", lambda _settings: [])
@@ -101,27 +133,61 @@ async def test_create_task_delegates_to_the_project_manager(monkeypatch, setting
         settings=settings,
         name="Fix login",
         description="The login form times out after 30s.",
+    )
+
+    assert harness_sessions[0]["project"] is settings
+    assert harness_sessions[0]["name"] == "Fix login"
+    assert harness_sessions[0]["description"] == "The login form times out after 30s."
+    assert harness_sessions[0]["profiles"] == ["codx-junior"]
+
+    body = json.loads(result.llm_response)
+    assert body["status"] == "created"
+    assert body["task"]["id"] == "h9"
+    assert body["task"]["harness"] is True
+    assert "harness view" in result.user_response
+
+
+@pytest.mark.asyncio
+async def test_create_task_honours_an_explicit_destination(
+    monkeypatch, settings, harness_sessions
+):
+    """An explicit board/column/priority moves the created session there."""
+    calls = []
+
+    async def fake_project_manager(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(user_response="Moved", llm_response='{"ok": true}')
+
+    monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
+    monkeypatch.setattr(workspace, "_tasks", lambda _settings: [])
+
+    await workspace.assistant_workspace(
+        "create_task",
+        settings=settings,
+        name="Fix login",
+        description="The login form times out after 30s.",
         board="Bugs",
         column="Backlog",
         priority="high",
     )
 
-    assert calls[0]["action"] == "create_task"
+    assert harness_sessions[0]["project"] is settings
+    assert calls[0]["action"] == "update_task"
+    assert calls[0]["chat_id"] == "h9"
     assert calls[0]["settings"] is settings
-    assert calls[0]["name"] == "Fix login"
     assert calls[0]["board"] == "Bugs"
-    assert calls[0]["profiles"] == ["codx-junior"]
-    assert "Task created" in result.user_response
+    assert calls[0]["column"] == "Backlog"
+    assert calls[0]["priority"] == "high"
 
 
 @pytest.mark.asyncio
-async def test_created_tasks_always_carry_the_codx_junior_profile(monkeypatch, settings):
-    """A spoken turn delegates the work: the task runs the codx-junior profile."""
-    calls = []
+async def test_created_tasks_always_carry_the_codx_junior_profile(
+    monkeypatch, settings, harness_sessions
+):
+    """A spoken turn delegates the work: the session runs the codx-junior profile."""
 
     async def fake_project_manager(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(user_response="Task created", llm_response='{"ok": true}')
+        return SimpleNamespace(user_response="✅ started", llm_response='{"ok": true}')
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
     monkeypatch.setattr(workspace, "_tasks", lambda _settings: [])
@@ -133,15 +199,14 @@ async def test_created_tasks_always_carry_the_codx_junior_profile(monkeypatch, s
         description="The login form times out after 30s.",
     )
 
-    assert calls[0]["profiles"] == ["codx-junior"]
+    assert harness_sessions[0]["profiles"] == ["codx-junior"]
 
 
 @pytest.mark.asyncio
-async def test_extra_profiles_are_kept_after_codx_junior(monkeypatch, settings):
-    calls = []
-
+async def test_extra_profiles_are_kept_after_codx_junior(
+    monkeypatch, settings, harness_sessions
+):
     async def fake_project_manager(**kwargs):
-        calls.append(kwargs)
         return SimpleNamespace(user_response="Task created", llm_response='{"ok": true}')
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
@@ -156,20 +221,19 @@ async def test_extra_profiles_are_kept_after_codx_junior(monkeypatch, settings):
     )
 
     # codx-junior drives the background turn and is never duplicated.
-    assert calls[0]["profiles"] == ["codx-junior", "qa"]
+    assert harness_sessions[0]["profiles"] == ["codx-junior", "qa"]
 
 
 @pytest.mark.asyncio
 async def test_start_task_creates_the_task_with_the_codx_junior_profile(
-    monkeypatch, settings
+    monkeypatch, settings, harness_sessions
 ):
     calls = []
 
     async def fake_project_manager(**kwargs):
         calls.append(kwargs)
         return SimpleNamespace(
-            user_response="✅ started" if kwargs["action"] != "create_task" else "Task created",
-            llm_response=json.dumps({"task": {"id": "t9"}, "ok": True}),
+            user_response="✅ started", llm_response=json.dumps({"task": {"id": "h9"}})
         )
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
@@ -182,9 +246,9 @@ async def test_start_task_creates_the_task_with_the_codx_junior_profile(
         description="The login form times out after 30s.",
     )
 
-    create_calls = [call for call in calls if call["action"] == "create_task"]
-    assert create_calls[0]["profiles"] == ["codx-junior"]
-    assert [call["action"] for call in calls] == ["create_task", "request_changes"]
+    assert harness_sessions[0]["profiles"] == ["codx-junior"]
+    assert [call["action"] for call in calls] == ["request_changes"]
+    assert calls[0]["chat_id"] == "h9"
 
 
 @pytest.mark.asyncio
@@ -285,25 +349,17 @@ async def test_support_searches_the_bundled_docs(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_create_task_starts_the_task_immediately(monkeypatch, settings):
-    """A spoken "create X" also runs X: the card carries codx-junior and starts."""
+async def test_create_task_starts_the_task_immediately(
+    monkeypatch, settings, harness_sessions
+):
+    """A spoken "create X" also runs X: the session carries codx-junior."""
     calls = []
 
     async def fake_project_manager(**kwargs):
         calls.append(kwargs)
-        if kwargs["action"] == "create_task":
-            return SimpleNamespace(
-                user_response="✅ Task created: Fix login",
-                llm_response=json.dumps(
-                    {
-                        "status": "created",
-                        "task": {"id": "t9", "profiles": ["codx-junior"]},
-                    }
-                ),
-            )
         return SimpleNamespace(
             user_response="⏳ processing started in the background.",
-            llm_response=json.dumps({"status": "queued", "task_id": "t9"}),
+            llm_response=json.dumps({"status": "queued", "task_id": "h9"}),
         )
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
@@ -316,32 +372,25 @@ async def test_create_task_starts_the_task_immediately(monkeypatch, settings):
         description="The login form times out after 30s.",
     )
 
-    # The card is created and its first turn is queued right away.
-    assert [call["action"] for call in calls] == ["create_task", "request_changes"]
-    assert calls[0]["profiles"] == ["codx-junior"]
-    assert calls[1]["chat_id"] == "t9"
-    assert calls[1]["wait"] is False
-    assert calls[1]["comment"] == "The login form times out after 30s."
+    # The session is created and its first turn is queued right away.
+    assert [call["action"] for call in calls] == ["request_changes"]
+    assert calls[0]["chat_id"] == "h9"
+    assert calls[0]["wait"] is False
 
     body = json.loads(result.llm_response)
     assert body["started"] is True
-    assert body["task_id"] == "t9"
+    assert body["task_id"] == "h9"
     assert "Started in the background" in result.user_response
 
 
 @pytest.mark.asyncio
 async def test_create_task_survives_a_start_that_cannot_be_queued(
-    monkeypatch, settings
+    monkeypatch, settings, harness_sessions
 ):
     """A failing start is reported, never raised: the call keeps going."""
 
     async def fake_project_manager(**kwargs):
-        if kwargs["action"] == "create_task":
-            return SimpleNamespace(
-                user_response="✅ Task created: Fix login",
-                llm_response=json.dumps({"status": "created", "task": {"id": "t9"}}),
-            )
-        raise ValueError("task 't9' not found")
+        raise ValueError("task 'h9' not found")
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
     monkeypatch.setattr(workspace, "_tasks", lambda _settings: [])
@@ -360,7 +409,9 @@ async def test_create_task_survives_a_start_that_cannot_be_queued(
 
 
 @pytest.mark.asyncio
-async def test_start_task_does_not_start_a_created_task_twice(monkeypatch, settings):
+async def test_start_task_does_not_start_a_created_task_twice(
+    monkeypatch, settings, harness_sessions
+):
     """`start_task` queues one turn: creating for it must not start the task."""
     calls = []
 
@@ -368,7 +419,7 @@ async def test_start_task_does_not_start_a_created_task_twice(monkeypatch, setti
         calls.append(kwargs)
         return SimpleNamespace(
             user_response="✅ started",
-            llm_response=json.dumps({"status": "created", "task": {"id": "t9"}}),
+            llm_response=json.dumps({"status": "created", "task": {"id": "h9"}}),
         )
 
     monkeypatch.setattr(workspace, "project_manager", fake_project_manager)
@@ -381,4 +432,4 @@ async def test_start_task_does_not_start_a_created_task_twice(monkeypatch, setti
         description="The login form times out after 30s.",
     )
 
-    assert [call["action"] for call in calls] == ["create_task", "request_changes"]
+    assert [call["action"] for call in calls] == ["request_changes"]

@@ -50,6 +50,13 @@ from codx.junior.chat.chat_prompt_builder import (
     new_chat_message,
     strip_response_options,
 )
+from codx.junior.ai.smol.constants import (
+    QUICK_MAX_TOOL_CALLS,
+    QUICK_MAX_TOOL_ROUNDS,
+    QUICK_SYSTEM_SECTION,
+    QUICK_WALL_CLOCK_SECONDS,
+)
+from codx.junior.ai.smol.effort import QUICK_NAME
 from codx.junior.context import AICodeGenerator
 from codx.junior.db import Chat, Message, ChatHistoryEntry, ChatAttachment
 from codx.junior.model.agent import AgentRunResult
@@ -82,6 +89,9 @@ logger = logging.getLogger(__name__)
 CHAT_MODE_TASK = "task"
 CHAT_MODE_TUTORIAL = "tutorial"
 CHAT_MODE_VIBE = "vibe"
+# QUICK: "answer me now". No RAG, no post-turn summary call, no harness
+# contract and an ENFORCED effort budget (see smol.effort.quick_policy).
+CHAT_MODE_QUICK = "quick"
 TASK_ITEM_SEARCH = "search"
 TASK_ITEM_ANALYSIS = "analysis"
 
@@ -125,7 +135,32 @@ CHAT_DESCRIPTION_MAX_MESSAGE_CHARS = 3000
 CHAT_INIT_MAX_MESSAGES = 6
 
 def _is_refine(mode) -> bool:
-    return mode in [CHAT_MODE_TASK, CHAT_MODE_TUTORIAL] 
+    return mode in [CHAT_MODE_TASK, CHAT_MODE_TUTORIAL]
+
+
+def _is_quick(mode) -> bool:
+    """True when the turn runs the QUICK chat mode (fast, bounded answer)."""
+    return mode == CHAT_MODE_QUICK
+
+
+def quick_effort_budget() -> Dict[str, Any]:
+    """
+    Return the effort payload a QUICK turn declares to the agent.
+
+    The engine does not own the budget numbers: it only NAMES the tier and
+    ``codx.junior.ai.smol.effort.quick_policy`` resolves it, so quick mode is
+    tuned in one place (constants) for the engine, the agent and the tests.
+    """
+    return {"name": QUICK_NAME}
+
+
+def quick_system_section() -> str:
+    """Render the QUICK prompt section with the real budget numbers."""
+    return QUICK_SYSTEM_SECTION.format(
+        max_calls=QUICK_MAX_TOOL_CALLS,
+        max_rounds=QUICK_MAX_TOOL_ROUNDS,
+        seconds=QUICK_WALL_CLOCK_SECONDS,
+    ) 
 
 
 def _is_orchestration_owned(chat: Any) -> bool:
@@ -585,28 +620,54 @@ class ChatEngine:
         :param chat: The current chat object.
         :param chat_mode: Explicit mode override (may be None).
         :param task_item: Task item from the latest user message.
-        :return: Dict with keys: chat_mode, is_refine, is_vibe, is_search,
-                 needs_pre_search.
+        :return: Dict with keys: chat_mode, is_refine, is_vibe, is_quick,
+                 is_search, needs_pre_search.
         """
         resolved_mode = chat_mode or chat.mode or "chat"
         is_refine: bool = _is_refine(resolved_mode)
         is_vibe: bool = resolved_mode == CHAT_MODE_VIBE
+        is_quick: bool = _is_quick(resolved_mode)
         is_search: bool = task_item == TASK_ITEM_SEARCH
         needs_pre_search: bool = False # Deprecatred, use tools
 
         logger.info(
             "Resolved chat mode flags: mode=%s is_refine=%s "
-            "is_vibe=%s is_search=%s needs_pre_search=%s",
-            resolved_mode, is_refine, is_vibe, is_search, needs_pre_search
+            "is_vibe=%s is_quick=%s is_search=%s needs_pre_search=%s",
+            resolved_mode, is_refine, is_vibe, is_quick, is_search,
+            needs_pre_search
         )
 
         return {
             "chat_mode": resolved_mode,
             "is_refine": is_refine,
             "is_vibe": is_vibe,
+            "is_quick": is_quick,
             "is_search": is_search,
             "needs_pre_search": needs_pre_search,
         }
+
+    # -------------------------------------------------------------------------
+    # Helper: declare the QUICK effort tier on the turn
+    # -------------------------------------------------------------------------
+    def _apply_quick_effort(
+        self,
+        chat_effort: Dict[str, Any],
+        is_quick: bool
+    ) -> Dict[str, Any]:
+        """
+        Return the effort payload of the turn, declaring QUICK when it applies.
+
+        A quick chat DECLARES its tier: the agent resolves ``quick`` instead of
+        the tier inferred from the profiles taking part in the turn, so the
+        profile effort values tune it on top of the enforced budget.
+
+        :param chat_effort: Effort budget resolved from the active profiles.
+        :param is_quick: Whether the turn runs the QUICK chat mode.
+        :return: The effort payload forwarded to the agent.
+        """
+        if not is_quick:
+            return chat_effort
+        return {**chat_effort, **quick_effort_budget()}
 
     # -------------------------------------------------------------------------
     # Helper: collect all files referenced across visible messages
@@ -1285,7 +1346,8 @@ class ChatEngine:
         chat: Chat,
         disable_knowledge: bool,
         search_projects: List[CODXJuniorSettings],
-        user_message: Message
+        user_message: Message,
+        quick: bool = False
     ) -> bool:
         """
         Determine whether knowledge search should be disabled, emitting events as needed.
@@ -1296,6 +1358,16 @@ class ChatEngine:
         :param user_message: The latest user message.
         :return: True if knowledge should be disabled, False otherwise.
         """
+        if quick:
+            # QUICK mode answers from the request and the tools: a RAG search
+            # costs an embedding call, a vector scan and file reads on EVERY
+            # turn, which is a large part of the latency it is meant to remove.
+            self.event_manager.chat_event(
+                chat=chat,
+                message="Knowledge search is disabled: quick mode answers directly"
+            )
+            return True
+
         if disable_knowledge:
             self.event_manager.chat_event(
                 chat=chat,
@@ -3131,6 +3203,11 @@ class ChatEngine:
             chat_mode = mode_flags["chat_mode"]
             is_refine: bool = mode_flags["is_refine"]
             is_vibe: bool = mode_flags["is_vibe"]
+            # QUICK is resolved ONCE, here, from the chat mode. A later
+            # re-assignment (a literal ``is_quick = False``) silently disabled
+            # the whole mode: the RAG skip, the prompt budget and the effort
+            # header all read this flag.
+            is_quick: bool = mode_flags["is_quick"]
             is_search: bool = mode_flags["is_search"]
             needs_pre_search: bool = mode_flags["needs_pre_search"]
 
@@ -3403,7 +3480,10 @@ class ChatEngine:
             chat_team_names: List[str] = profile_result["chat_team_names"]
             chat_model: Optional[str] = profile_result["chat_model"]
             chat_tools: List[str] = profile_result["chat_tools"]
-            chat_effort: Dict[str, Any] = profile_result.get("chat_effort") or {}
+            chat_effort: Dict[str, Any] = self._apply_quick_effort(
+                chat_effort=profile_result.get("chat_effort") or {},
+                is_quick=is_quick,
+            )
             is_refine = profile_result["is_refine"]
 
             if chat_profile_names:
@@ -3586,7 +3666,8 @@ class ChatEngine:
                 chat=chat,
                 disable_knowledge=disable_knowledge,
                 search_projects=search_projects,
-                user_message=user_message
+                user_message=user_message,
+                quick=is_quick
             )
 
             # ------------------------------------------------------------------
@@ -3702,6 +3783,14 @@ class ChatEngine:
                     final_system_prompt += "\n\n" + guardrail_scope_instructions
                 else:
                     final_system_prompt = guardrail_scope_instructions
+
+            # QUICK mode: tell the model its budget BEFORE it plans. Planning
+            # and surveying are what turned a one-file answer into minutes.
+            if is_quick:
+                if final_system_prompt:
+                    final_system_prompt += "\n\n" + quick_system_section()
+                else:
+                    final_system_prompt = quick_system_section()
 
             # PHASE 1: guardrail so the model treats prior turns as inert
             # context and acts only on the wrapped <current_request>.
@@ -4047,7 +4136,10 @@ class ChatEngine:
                 or getattr(chat, "run_step_id", None)
                 or getattr(chat, "mode", "") == ORCHESTRATION.CHAT_MODE_DELEGATE
             )
-            if not is_search and not is_orchestration_chat:
+            # QUICK mode skips the post-turn summary/auto-init AI calls: an
+            # extra model request after EVERY turn is latency the user pays
+            # without asking for it.
+            if not is_search and not is_orchestration_chat and not is_quick:
                 await self._generate_chat_description(
                     chat=chat,
                     messages=messages,

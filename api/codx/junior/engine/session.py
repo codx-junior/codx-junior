@@ -37,6 +37,7 @@ from codx.junior.profiling.profiler import profile_function
 from codx.junior.project.project_discover import (
     find_project_by_id,
     find_project_by_name,
+    remove_project_snapshot,
 )
 from codx.junior.settings import CODXJuniorSettings
 from codx.junior.sio.session_channel import SessionChannel
@@ -204,13 +205,49 @@ class CODXJuniorSession:
             self.event_manager.chat_event(chat=chat, message=f"{event} done")
             self.log_info(f"Chat done {chat.name}")
 
-    def delete_project(self) -> None:
-        """Delete the project directory."""
+    def delete_project(self) -> dict:
+        """
+        Delete the control plane of this project.
+
+        The project is *unregistered*: its control plane folder (chats, boards,
+        profiles, knowledge and the project settings) is removed, the discovery
+        cache drops it so ``GET /api/projects`` stops listing it, and every
+        client is told to refresh. The code of the project is never touched.
+
+        Returns:
+            Dict with the removed ``project_id``, ``project_name`` and
+            ``codx_path``.
+
+        Raises:
+            ValueError: When the project has no usable control plane folder: an
+                empty or missing path, or a path that contains the project
+                itself (deleting it would delete the code).
+        """
         project_id = self.settings.project_id
         project_name = self.settings.project_name
-        codx_path = self.settings.codx_path
+        codx_path = (self.settings.codx_path or "").rstrip("/")
+        abs_project_path = (self.settings.abs_project_path or "").rstrip("/")
+
+        if not codx_path:
+            raise ValueError("The project has no control plane folder to delete")
+        if not os.path.isdir(codx_path):
+            raise ValueError(f"The project control plane does not exist: {codx_path}")
+        # A `codx_path` pointing at the project folder (or at one of its
+        # parents) would delete the code instead of the project registration.
+        if abs_project_path and (
+            codx_path == abs_project_path
+            or abs_project_path.startswith(f"{codx_path}/")
+        ):
+            raise ValueError(
+                f"Refusing to delete {codx_path}: it is not a project control plane"
+            )
+
         shutil.rmtree(codx_path)
         logger.error("PROJECT REMOVED %s", codx_path)
+
+        # The discovery cache is what `GET /api/projects` answers: the project
+        # must leave it now, not after the next full scan or a restart.
+        remove_project_snapshot(project_id)
 
         # The project is gone: every client must drop it from its cached list
         # (and leave the screen when it was the active one). Best effort: the
@@ -223,6 +260,12 @@ class CODXJuniorSession:
             project_id=project_id,
             source="session",
         )
+        return {
+            "ok": 1,
+            "project_id": project_id,
+            "project_name": project_name,
+            "codx_path": codx_path,
+        }
 
     # -------------------------------------------------------------------------
     # Manager factories

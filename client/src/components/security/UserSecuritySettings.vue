@@ -57,14 +57,20 @@ import UserWalletSettings from './UserWalletSettings.vue'
             </div>
             <div class="form-control">
               <label class="label py-1">
-                <span class="label-text text-xs">Role</span>
+                <span class="label-text text-xs">What can this person do?</span>
               </label>
-              <select class="select select-bordered select-sm" v-model="user.role">
-                <option value="admin">admin</option>
-                <option value="company_admin">company admin</option>
-                <option value="manager">company manager</option>
-                <option value="user">user</option>
+              <select class="select select-bordered select-sm" v-model="user.role" data-ui="user-role-select">
+                <option v-for="option in roleOptions" :key="option.id" :value="option.id">
+                  {{ option.name }}
+                </option>
               </select>
+              <span v-if="selectedRole" class="label-text-alt text-[11px] text-base-content/50 pt-1 leading-snug">
+                {{ selectedRole.description }}
+              </span>
+              <span class="label-text-alt text-[11px] text-base-content/40 pt-1">
+                <i class="fa-solid fa-user-shield mr-1"></i>What each role allows is set in
+                <strong>Roles &amp; permissions</strong>.
+              </span>
             </div>
           </div>
           <div class="form-control">
@@ -181,7 +187,7 @@ import UserWalletSettings from './UserWalletSettings.vue'
               <i class="fa-solid fa-minus"></i>
             </button>
           </div>
-          <div v-if="!user.projects?.length" class="text-xs text-base-content-ERROR-40 italic text-center py-3">
+          <div v-if="!user.projects?.length" class="text-xs text-base-content/40 italic text-center py-3">
             No projects assigned
           </div>
         </div>
@@ -213,7 +219,7 @@ import UserWalletSettings from './UserWalletSettings.vue'
                 <i class="fa-solid fa-times"></i>
               </button>
             </span>
-            <span v-if="!user.apps?.length" class="text-xs text-base-content-ERROR-40 italic">No apps assigned</span>
+            <span v-if="!user.apps?.length" class="text-xs text-base-content/40 italic">No apps assigned</span>
           </div>
         </div>
       </div>
@@ -221,7 +227,7 @@ import UserWalletSettings from './UserWalletSettings.vue'
 
     <!-- Wallet Tab: delegate entirely to UserWalletSettings -->
     <div v-if="activeTab === 'wallet'" class="w-full grow flex flex-col gap-3">
-      <div v-if="!user.wallet" class="flex flex-col items-center justify-center h-full gap-3 text-base-content-ERROR-40">
+      <div v-if="!user.wallet" class="flex flex-col items-center justify-center h-full gap-3 text-base-content/40">
         <i class="fa-solid fa-wallet text-4xl"></i>
         <span class="text-sm italic">No wallet associated with this user</span>
         <button class="btn btn-sm btn-secondary" @click="createWallet">
@@ -244,15 +250,45 @@ import UserWalletSettings from './UserWalletSettings.vue'
 <script>
 import { languageLabel, USER_LANGUAGES } from '@/config/languages'
 
+const FALLBACK_ROLES = [
+  { id: 'admin', name: 'Administrator', description: 'Owns the installation: settings, people and every tool.' },
+  { id: 'company_admin', name: 'Company admin', description: 'Runs the company without reaching the instance settings.' },
+  { id: 'manager', name: 'Company manager', description: 'Runs the work through the assistant and the boards.' },
+  { id: 'user', name: 'User', description: 'Every feature and every tool, without administration.' },
+  { id: 'external_collaborator', name: 'External collaborator', description: 'Guest: channels, meetings, calendar and voice only.' }
+]
+
 export default {
   props: ['user', 'settings'],
   data() {
     return {
       activeTab: 'general',
-      newApp: ''
+      newApp: '',
+      // Roles come from the catalogue (the very document the API enforces), so
+      // the select can never offer a role the backend does not know.
+      roles: []
     }
   },
+  mounted() {
+    this.loadRoles()
+  },
   computed: {
+    roleOptions() {
+      const source = this.roles.length ? this.roles : FALLBACK_ROLES
+      const options = source.map((role) => ({
+        id: role.id,
+        name: role.name || role.id,
+        description: role.description || ''
+      }))
+      const current = this.user?.role
+      if (current && !options.some((option) => option.id === current)) {
+        options.push({ id: current, name: current, description: '' })
+      }
+      return options
+    },
+    selectedRole() {
+      return this.roleOptions.find((option) => option.id === this.user?.role) || null
+    },
     allProjects() {
       return this.$storex.api.allProjects || []
     },
@@ -266,6 +302,17 @@ export default {
     }
   },
   methods: {
+    async loadRoles() {
+      try {
+        const { userRolesModule } = await import('@/api/modules/userRoles')
+        const catalog = await userRolesModule(this.$api).catalog()
+        this.roles = catalog?.roles || []
+      } catch (ex) {
+        // Not an administrator, or the catalogue is unreachable: the shipped
+        // roles still let an account be edited.
+        this.roles = []
+      }
+    },
     addProject() {
       if (!this.user.projects) this.user.projects = []
       this.user.projects.push({ project_id: '', permissions: 'user' })

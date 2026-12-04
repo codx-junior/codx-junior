@@ -7,27 +7,53 @@ import RoleProfiles from './RoleProfiles.vue'
   <div class="w-full h-full">
     <div class="flex flex-col gap-5 p-5">
       <!-- Header -->
-      <div class="flex items-center justify-between bg-gradient-to-r from-primary/10 to-transparent rounded-2xl p-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-primary/10 to-transparent rounded-2xl p-4">
         <div class="flex items-center gap-3">
           <div class="bg-primary/20 rounded-xl p-3">
             <i class="fa-solid fa-users text-primary text-xl"></i>
           </div>
           <div>
-            <h1 class="text-lg font-bold">Security Users</h1>
-            <p class="text-xs text-base-content-ERROR-40">Manage user access and wallets</p>
+            <h1 class="text-lg font-bold">Users</h1>
+            <p class="text-xs text-base-content/40">
+              People of this workspace, and what each role is allowed to use.
+            </p>
           </div>
         </div>
-        <button class="btn btn-primary btn-sm gap-1" @click="addNewUser">
-          <i class="fa-solid fa-plus"></i> New User
+        <button v-if="activeTab === 'people'" class="btn btn-primary btn-sm gap-1" @click="addNewUser">
+          <i class="fa-solid fa-plus"></i> New person
         </button>
+      </div>
+
+      <!-- Two questions, two tabs: WHO is here, and WHAT a role may use.
+           Mixing both on one page buried the people list under 49 switches. -->
+      <div role="tablist" class="tabs tabs-border">
+        <a
+          role="tab"
+          class="tab gap-1"
+          :class="activeTab === 'people' && 'tab-active'"
+          data-ui="users-people-tab"
+          @click="activeTab = 'people'"
+        >
+          <i class="fa-solid fa-user-group"></i> People
+          <span class="badge badge-ghost badge-xs">{{ users.length }}</span>
+        </a>
+        <a
+          role="tab"
+          class="tab gap-1"
+          :class="activeTab === 'roles' && 'tab-active'"
+          data-ui="users-roles-tab"
+          @click="activeTab = 'roles'"
+        >
+          <i class="fa-solid fa-user-shield"></i> Roles &amp; permissions
+        </a>
       </div>
 
       <!-- Role profiles: feature access, tool restrictions, chat security and
            limits per role (the API enforces what this screen edits). -->
-      <RoleProfiles />
+      <RoleProfiles v-if="activeTab === 'roles'" />
 
       <!-- Stats bar -->
-      <div class="grid grid-cols-3 gap-3">
+      <div v-if="activeTab === 'people'" class="grid grid-cols-3 gap-3">
         <div class="bg-base-200 rounded-xl p-3 text-center">
           <div class="text-2xl font-bold text-primary">{{ users.length }}</div>
           <div class="text-xs text-base-content/50">Total</div>
@@ -43,7 +69,7 @@ import RoleProfiles from './RoleProfiles.vue'
       </div>
 
       <!-- Cards Grid -->
-      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+      <div v-if="activeTab === 'people'" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
         <div
           v-for="(user, index) in users"
           :key="user.username"
@@ -94,7 +120,7 @@ import RoleProfiles from './RoleProfiles.vue'
               <span v-if="user.wallet" class="flex items-center gap-1">
                 <i class="fa-solid fa-wallet text-success"></i>
                 <span class="text-success font-semibold">{{ user.wallet.balance_cxjcoins?.toFixed(4) ?? '0.0000' }}</span>
-                <span class="text-base-content-ERROR-40">cxj</span>
+                <span class="text-base-content/40">cxj</span>
               </span>
               <span v-else class="flex items-center gap-1 text-base-content/30">
                 <i class="fa-solid fa-wallet"></i> No wallet
@@ -107,7 +133,7 @@ import RoleProfiles from './RoleProfiles.vue'
             </div>
 
             <!-- Spending limit preview -->
-            <div v-if="user.wallet?.spending_limits?.length" class="flex items-center gap-1 text-xs text-base-content-ERROR-40">
+            <div v-if="user.wallet?.spending_limits?.length" class="flex items-center gap-1 text-xs text-base-content/40">
               <i class="fa-solid fa-gauge-high text-warning"></i>
               <span>{{ user.wallet.spending_limits.length }} spending limit(s)</span>
               <span class="ml-auto text-warning">
@@ -174,6 +200,8 @@ export default {
   },
   data() {
     return {
+      // 'people' answers "who is here", 'roles' answers "what may they use".
+      activeTab: 'people',
       userSelected: null,
       userSelectedIx: -1,
       userToDelete: null

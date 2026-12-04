@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09 · Rich references — mockup</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d222b; --line:#2a303b;
+    --text:#e6e9ef; --muted:#9aa4b2; --accent:#4ea1ff; --ok:#34d399;
+    --warn:#fbbf24; --danger:#f87171; --radius:10px;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:1040px;margin:0 auto;padding:32px 24px 96px}
+  h1{font-size:22px;margin:0 0 6px}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);
+     margin:36px 0 12px;font-weight:600}
+  p.lead{color:var(--muted);margin:0 0 8px}
+  .msg{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+       padding:18px 20px;margin:14px 0}
+  .msg .who{font-size:12px;color:var(--muted);margin-bottom:8px;display:flex;gap:8px;align-items:center}
+  .avatar{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#4ea1ff,#a855f7)}
+  code.src{font-family:var(--mono);font-size:12px;color:#8fb6ff;background:#11151c;
+           border:1px solid var(--line);border-radius:6px;padding:1px 5px}
+  /* ── chip ───────────────────────────────────────────── */
+  .chip{display:inline-flex;align-items:center;gap:6px;vertical-align:baseline;
+        background:var(--panel2);border:1px solid var(--line);border-radius:999px;
+        padding:1px 9px 1px 7px;font-size:13.5px;color:var(--text);
+        text-decoration:none;cursor:pointer;transition:.12s;max-width:100%}
+  .chip:hover{border-color:var(--accent);background:#20293a}
+  .chip .ic{font-size:11px;opacity:.9}
+  .chip .badge{font-size:10px;font-weight:700;letter-spacing:.04em;padding:0 5px;
+               border-radius:999px;background:#2b3a55;color:#a9c7ff}
+  .chip .sub{color:var(--muted);font-size:12px}
+  .chip.ghost{border-style:dashed;opacity:.55;cursor:not-allowed}
+  /* ── card ───────────────────────────────────────────── */
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;margin:12px 0}
+  .card{background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius);
+        padding:13px 14px;cursor:pointer;transition:.12s}
+  .card:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .card .top{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:11px;
+             text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}
+  .card .title{font-weight:600;font-size:14px;margin-bottom:6px}
+  .card .meta{color:var(--muted);font-size:12px;display:flex;gap:10px;flex-wrap:wrap}
+  .card .foot{margin-top:10px;display:flex;gap:8px;align-items:center}
+  .tag{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;
+       background:#22314a;color:#a9c7ff;text-transform:uppercase;letter-spacing:.04em}
+  .tag.hi{background:#4a2323;color:#ff9d9d}
+  .tag.ok{background:#163a2c;color:#6ee7b7}
+  .btn{border:1px solid var(--line);background:#232a36;color:var(--text);
+       border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer}
+  .btn:hover{border-color:var(--accent)}
+  .btn.primary{background:#1d4ed8;border-color:#1d4ed8}
+  .filepre{font-family:var(--mono);font-size:11.5px;background:#11151c;border:1px solid var(--line);
+           border-radius:8px;padding:8px 10px;margin-top:8px;color:#c3cbd8;overflow:auto}
+  .filepre .ln{color:#5b6676;user-select:none}
+  /* ── misc ───────────────────────────────────────────── */
+  .note{color:var(--muted);font-size:12.5px;margin-top:10px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+  .promptbox{font-family:var(--mono);font-size:12px;white-space:pre-wrap;background:#11151c;
+             border:1px solid var(--line);border-radius:10px;padding:14px;color:#b9c6d8}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,120%);
+         background:#0b1220;border:1px solid var(--accent);color:var(--text);
+         padding:10px 16px;border-radius:10px;font-family:var(--mono);font-size:12.5px;
+         box-shadow:0 12px 30px rgba(0,0,0,.5);transition:.25s;max-width:90vw}
+  .toast.show{transform:translate(-50%,0)}
+  .k{color:var(--accent)}
+  .strike{text-decoration:line-through;color:var(--muted)}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:720px){.cols{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Rich references in conversations</h1>
+  <p class="lead">Mockup for <code class="src">design/09-rich-links</code>. Click any chip,
+  card or button: the toast shows the <code class="src">openApp()</code> descriptor the resolver
+  produced — no navigation happens in this static page.</p>
+
+  <h2>1 · Chips — a reference inside a sentence</h2>
+  <div class="msg">
+    <div class="who"><span class="avatar"></span> codx-junior · assistant</div>
+    <p>I created
+      <a class="chip" data-cxj="cxj:task/9b21f0?board=kanban"><span class="ic">▦</span>CXJ-142 · Fix login redirect<span class="badge">todo</span></a>
+      on the board and linked it to
+      <a class="chip" data-cxj="cxj:chat/8f3a2c"><span class="ic">💬</span>Chat · Login bug</a>.
+      The failure is in
+      <a class="chip" data-cxj="cxj:file/api/auth.py#42"><span class="ic">▤</span>api/auth.py:42</a>
+      and the review is
+      <a class="chip" data-cxj="cxj:event/ev_77?date=2026-02-12"><span class="ic">▦</span>Thu 10:00 · Sprint review</a>.
+      Join the call here:
+      <a class="chip" data-cxj="cxj:meet/mt_5"><span class="ic">●</span>Meet · Daily</a>
+      — running as
+      <a class="chip" data-cxj="cxj:profile/software_developer"><span class="ic">◆</span>@software_developer</a>.</p>
+    <p class="note">Source: <code class="src">[CXJ-142 · Fix login redirect](cxj:task/9b21f0?board=kanban)</code> …</p>
+  </div>
+
+  <h2>2 · Cards — a reference that is alone in its paragraph</h2>
+  <div class="msg">
+    <div class="who"><span class="avatar"></span> codx-junior · assistant</div>
+    <p>Here is the task I opened and the meeting I booked:</p>
+    <div class="cards">
+      <div class="card" data-cxj="cxj:task/9b21f0?board=kanban&view=card">
+        <div class="top"><span>▦ task</span><span class="tag hi">high</span></div>
+        <div class="title">CXJ-142 · Fix login redirect</div>
+        <div class="meta"><span>kanban / doing</span><span>@software_developer</span><span>due 2026-02-14</span></div>
+        <div class="foot"><button class="btn primary">Open in Task Manager</button><button class="btn">Open in new tab</button></div>
+      </div>
+      <div class="card" data-cxj="cxj:event/ev_77?date=2026-02-12&view=card">
+        <div class="top"><span>▦ event</span><span class="tag ok">confirmed</span></div>
+        <div class="title">Sprint review</div>
+        <div class="meta"><span>Thu 12 Feb · 10:00–11:00</span><span>4 attendees</span></div>
+        <div class="foot"><button class="btn primary">Open in Calendar</button><button class="btn">Join meet</button></div>
+      </div>
+      <div class="card" data-cxj="cxj:file/api/auth.py#30-48&view=card">
+        <div class="top"><span>▤ file</span><span>python</span></div>
+        <div class="title">api/auth.py:30-48</div>
+        <div class="filepre"><span class="ln">30</span> def check_user_wallet(user):<br><span class="ln">31</span>     wallet = get_wallet(user.id)<br><span class="ln">32</span> -   if wallet.balance &lt; 0:<br><span class="ln">33</span> +   if wallet.balance &lt;= 0:</div>
+        <div class="foot"><button class="btn primary">Open file at line</button></div>
+      </div>
+      <div class="card" data-cxj="cxj:meet/mt_5?view=card">
+        <div class="top"><span>● meet</span><span class="tag ok">live</span></div>
+        <div class="title">Daily</div>
+        <div class="meta"><span>2 participants</span><span>started 4 min ago</span></div>
+        <div class="foot"><button class="btn primary">Join</button></div>
+      </div>
+    </div>
+    <p class="note">Source: <code class="src">[Fix login redirect](cxj:task/9b21f0?board=kanban&amp;view=card)</code>
+      — same carrier, one parameter.</p>
+  </div>
+
+  <h2>3 · Actions — <code class="src">cxj:do/…</code>, always confirmed</h2>
+  <div class="msg">
+    <div class="who"><span class="avatar"></span> codx-junior · assistant</div>
+    <p>I can close the loop for you:</p>
+    <p>
+      <button class="btn" data-cxj="cxj:do/task.create?title=Fix%20login&board=kanban">＋ Create task from this</button>
+      <button class="btn" data-cxj="cxj:do/event.create?title=Sprint%20review&start=2026-02-12T10:00">▦ Book Thursday 10:00</button>
+      <button class="btn" data-cxj="cxj:do/meet.start?topic=Login%20bug">● Start meet</button>
+      <button class="btn" data-cxj="cxj:do/tests.run?paths=api/auth">▤ Run tests</button>
+    </p>
+    <p class="note">Deny-by-default: <code class="src">aiAllowed</code> + permission + a confirmation modal
+      showing the resolved intent (“Create task <i>Fix login</i> on board <em>kanban</em>”).</p>
+  </div>
+
+  <h2>4 · Degradation & guards</h2>
+  <div class="cols">
+    <div class="msg">
+      <div class="who">unknown kind → plain text</div>
+      <p>Nothing dead: <span class="chip ghost"><span class="ic">?</span>deploy checklist</span>
+        renders with a dashed border and is not clickable (API linter already tried to fix it).</p>
+      <p class="note"><code class="src">[deploy checklist](cxj:deploy/42)</code></p>
+    </div>
+    <div class="msg">
+      <div class="who">never inside code</div>
+      <div class="filepre"># not linkified<br>curl -H "ref: cxj:task/9b21f0" …</div>
+      <p class="note">Rule 4 of the prompt block: <code class="src">cxj:</code> inside code is escaped.</p>
+    </div>
+  </div>
+
+  <h2>5 · Autocomplete (composer)</h2>
+  <div class="msg">
+    <div class="who">you · typing “the login” then <code class="src">#logi</code></div>
+    <table>
+      <tr><th>kind</th><th>suggestion</th><th>inserts</th></tr>
+      <tr><td>task</td><td>▦ CXJ-142 · Fix login redirect <span class="chip ghost">kanban / doing</span></td>
+          <td><code class="src">[CXJ-142 · Fix login redirect](cxj:task/9b21f0?board=kanban)</code></td></tr>
+      <tr><td>chat</td><td>💬 Login bug</td>
+          <td><code class="src">[Chat · Login bug](cxj:chat/8f3a2c)</code></td></tr>
+      <tr><td>file</td><td>▤ api/auth.py <span class="chip ghost">python</span></td>
+          <td><code class="src">[api/auth.py](cxj:file/api/auth.py)</code></td></tr>
+    </table>
+    <p class="note">Triggers: <code class="src">@</code> mentions · <code class="src">#</code> entities ·
+      <code class="src">/</code> commands · <code class="src">[</code> and <code class="src">cxj:</code> completion ·
+      <code class="src">⌘K</code> “insert reference”. Monaco also gets hover preview and ⌘-click to open.</p>
+  </div>
+
+  <h2>6 · The prompt block models receive</h2>
+  <div class="promptbox">## References in your answers
+When you mention something that already exists in this platform, wrap it in a markdown link
+whose target is a cxj: URI. The client turns it into a chip (inline) or a card (own paragraph).
+Syntax: [human label](cxj:&lt;kind&gt;/&lt;id&gt;[?view=card][&amp;project=&lt;name&gt;])
+
+| kind    | id            | example                                     |
+|---------|---------------|---------------------------------------------|
+| task    | task id       | [CXJ-142 · Fix login](cxj:task/9b21f0)      |
+| chat    | chat id       | [Chat · Login bug](cxj:chat/8f3a2c)         |
+| file    | path[#line]   | [api/auth.py:42](cxj:file/api/auth.py#42)   |
+| event   | event id      | [Review · Thu 10:00](cxj:event/ev_77)       |
+| meet    | meet id       | [Meet · Daily](cxj:meet/mt_5)               |
+| profile | profile name  | [@software_developer](cxj:profile/software_developer) |
+
+Rules:
+1. Use only ids you were given (context, conversation, tool results). Never invent or guess.
+2. Always write a human label.
+3. Inline = chip; alone in a paragraph + ?view=card = card.
+4. Never write cxj: inside code fences or shell commands.
+5. Never paste internal routes as raw URLs; real https:// links stay normal links.
+Tool results include ready-made links in `refs`; copy them verbatim.</div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // Tiny stand-in for client/src/richlinks/{parser,resolver}.js — enough to show the
+  // descriptor the real resolver hands to openApp(appKey, payload).
+  const TARGET = {
+    task:     u => ({ appKey: 'tasks',    payload: { board: u.p.board || null }, focus: { taskId: u.ids[0] } }),
+    chat:     u => ({ appKey: 'chat',     payload: { chat: u.ids[0] },             focus: null }),
+    message:  u => ({ appKey: 'chat',     payload: { chat: u.ids[0] },             focus: { messageId: u.ids[1] } }),
+    file:     u => ({ appKey: 'file-viewer', payload: { filePath: u.ids[0] },      focus: { line: u.hash } }),
+    event:    u => ({ appKey: 'calendar', payload: {},                             focus: { eventId: u.ids[0] } }),
+    meet:     u => ({ appKey: 'meet',     payload: { meetId: u.ids[0] },           focus: null }),
+    profile:  u => ({ appKey: 'settings', payload: { tab: 'profiles' },            focus: { profile: u.ids[0] } }),
+    do:       u => ({ appKey: 'action',   payload: u.ids[0],                        focus: u.p })
+  }
+  function parse(uri){
+    if (!uri || !uri.startsWith('cxj:')) return null
+    let rest = uri.slice(4), hash = null
+    const h = rest.indexOf('#'); if (h !== -1) { hash = rest.slice(h + 1); rest = rest.slice(0, h) }
+    const q = rest.indexOf('?'), p = {}
+    if (q !== -1) {
+      rest.slice(q + 1).split('&').forEach(kv => {
+        const [k, v] = kv.split('='); if (k) p[k] = decodeURIComponent(v || '')
+      })
+      rest = rest.slice(0, q)
+    }
+    const parts = rest.split('/')
+    return { kind: parts[0], ids: parts.slice(1), p, hash, raw: uri }
+  }
+  const toast = document.getElementById('toast')
+  let t
+  function show(text){
+    toast.textContent = text
+    toast.classList.add('show')
+    clearTimeout(t); t = setTimeout(() => toast.classList.remove('show'), 3200)
+  }
+  document.querySelectorAll('[data-cxj]').forEach(el => {
+    el.addEventListener('click', ev => {
+      ev.preventDefault()
+      const u = parse(el.dataset.cxj)
+      const target = (TARGET[u.kind] || (() => null))(u)
+      show(target
+        ? `${u.kind}  →  openApp('${target.appKey}', ${JSON.stringify(target.payload)})  focus=${JSON.stringify(target.focus)}`
+        : `${u.kind}  →  unknown kind · degrade to text`)
+    })
+  })
+</script>
+</body>
+</html>

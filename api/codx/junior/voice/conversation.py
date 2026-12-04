@@ -792,13 +792,30 @@ class ConversationService:
         stored = manager.find_by_id(chat_id=chat.id)
         return manager, (stored or chat)
 
+    @staticmethod
+    def _profile_name(value: Any) -> str:
+        """Normalized profile name (``@Name`` -> ``Name``, blank -> ``''``)."""
+        return str(value or "").strip().lstrip("@")
+
     def _profiles(self, chat, requested: str = "") -> List[Any]:
-        """Resolve the profile(s) whose voice/behaviour this turn uses."""
+        """Resolve the profile(s) whose voice/behaviour this turn uses.
+
+        The profile is a **hint**, never a hard requirement. A call can be pinned
+        to a profile this project cannot resolve — the chat was created in
+        another project, the profile was renamed or deleted, or the visual
+        router used a stale list — and that must not kill the turn: the call
+        keeps answering with the chat's own profiles (or the project default)
+        instead of failing with ``profile '<x>' not found``.
+        """
+        wanted = self._profile_name(requested)
+        chat_names = [
+            self._profile_name(name)
+            for name in (getattr(chat, "profiles", None) or [])
+        ]
         names: List[str] = []
-        if requested:
-            names = [requested]
-        else:
-            names = list(getattr(chat, "profiles", None) or [])
+        for name in ([wanted] if wanted else []) + chat_names:
+            if name and name not in names:
+                names.append(name)
         owner = getattr(chat, "owner_project_id", None) or getattr(
             chat, "project_id", None
         )
@@ -808,18 +825,22 @@ class ConversationService:
         )()
         profiles = []
         for name in names:
-            value = str(name or "").strip().lstrip("@")
-            if not value or manager is None:
+            if manager is None:
                 continue
             try:
-                profile = manager.read_profile(value)
+                profile = manager.read_profile(name)
             except Exception as ex:  # noqa: BLE001 - a broken profile must not kill the call
-                logger.warning("Voice conversation: cannot read profile '%s': %s", value, ex)
+                logger.warning("Voice conversation: cannot read profile '%s': %s", name, ex)
                 profile = None
             if profile is not None:
                 profiles.append(profile)
-        if requested and not profiles:
-            raise ValueError(f"profile '{requested}' not found")
+            elif name == wanted:
+                # The requested role is unavailable here: answer as the chat does.
+                logger.warning(
+                    "Voice conversation: requested profile '%s' is not available in "
+                    "this project; the turn keeps the chat's profile",
+                    name,
+                )
         return profiles
 
     @staticmethod

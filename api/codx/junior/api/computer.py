@@ -1384,7 +1384,7 @@ async def join_computer_session(
         # is what turns "still preparing" into the embedded IDE without waiting
         # for a /browser/{id} read that this screen never makes.
         await asyncio.to_thread(
-            browser_manager.refresh_web_app_sessions, [browser_session]
+            manager.refresh_web_app_sessions, [browser_session]
         )
     requested_mode = getattr(req, "control_mode", None) if req else None
     if requested_mode and requested_mode != browser_session.control_mode:
